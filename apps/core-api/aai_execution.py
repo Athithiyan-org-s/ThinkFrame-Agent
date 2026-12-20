@@ -912,14 +912,14 @@ class AAIExecutionEngine:
             # Persist durable execution-step artifacts (best effort).
             await self._record_execution_artifacts(plan, allocations, results)
 
-            # Synthesize and persist deliverable-associated artifacts (best effort).
-            await self._synthesize_artifacts(plan, results)
+            saved = await self._synthesize_artifacts(plan, results)
+            evaluation["artifacts_saved"] = saved
 
             return {
                 "results": results,
                 "observations": observations,
                 "evaluation": evaluation,
-                "success": evaluation["complete"],
+                "success": evaluation["complete"] and saved,
             }
         finally:
             for resource in reversed(acquired):
@@ -965,26 +965,26 @@ class AAIExecutionEngine:
             except Exception:
                 pass
 
-    async def _synthesize_artifacts(self, plan: StructuredPlan, results: list) -> None:
+    async def _synthesize_artifacts(self, plan: StructuredPlan, results: list) -> bool:
         """Persist deliverable-associated artifacts from actual execution
         results: one intermediate artifact per executed step (tied to its
         deliverable) plus a final synthesis artifact binding the authoritative
         outcome.
 
-        Best effort: a persistence rejection never aborts or fabricates
-        execution. Completion is never inferred from a bare model response —
+        A missing receipt prevents reporting successful delivery. Completion is never inferred from a bare model response —
         each artifact binds the authoritative per-deliverable execution
         outcome, and the synthesis records the real per-deliverable success
         state. Publication remains an owner-authorized, receipted action.
         """
         objective_id = plan.objective_id
         steps_by_id = {str(s.get("id")): s for s in plan.steps}
+        persisted = True
         succeeded = 0
         deliverable_outcomes = []
         for result in results:
             step = steps_by_id.get(str(result.step_id), {})
             deliverable_id = str(result.step_id)
-            title = str(step.get("name") or deliverable_id)[:200]
+            title = str(step.get("name") or deliverable_id).encode("utf-8")[:200].decode("utf-8", "ignore").strip() or "Step result"
             content = {
                 "step_id": str(result.step_id),
                 "success": bool(result.success),
@@ -999,7 +999,7 @@ class AAIExecutionEngine:
                 "success": bool(result.success),
             })
             try:
-                await self._integrations.record_deliverable_artifact(
+                receipt = await self._integrations.record_deliverable_artifact(
                     plan_id=plan.plan_id,
                     objective_id=objective_id,
                     deliverable_id=deliverable_id,
@@ -1011,8 +1011,10 @@ class AAIExecutionEngine:
                     storage_ref=None,
                     provenance={"plan_id": plan.plan_id, "artifact_origin": "execution_step"},
                 )
-            except Exception:
-                pass
+                if not isinstance(receipt, dict) or not receipt.get("artifact_id"):
+                    persisted = False
+            except (httpx.HTTPError, ValueError, TypeError, KeyError):
+                persisted = False
 
         final_content = {
             "objective_id": str(objective_id),
@@ -1020,10 +1022,11 @@ class AAIExecutionEngine:
             "steps_total": len(plan.steps),
             "steps_succeeded": succeeded,
             "deliverable_outcomes": deliverable_outcomes,
+            "step_artifacts_saved": persisted,
             "execution_complete": len(plan.steps) > 0 and succeeded == len(plan.steps),
         }
         try:
-            await self._integrations.record_deliverable_artifact(
+            receipt = await self._integrations.record_deliverable_artifact(
                 plan_id=plan.plan_id,
                 objective_id=objective_id,
                 deliverable_id=None,
@@ -1035,8 +1038,9 @@ class AAIExecutionEngine:
                 storage_ref=None,
                 provenance={"plan_id": plan.plan_id, "artifact_origin": "synthesis"},
             )
-        except Exception:
-            pass
+            return persisted and isinstance(receipt, dict) and bool(receipt.get("artifact_id"))
+        except (httpx.HTTPError, ValueError, TypeError, KeyError):
+            return False
 
 
 async def get_aai_execution_engine(
