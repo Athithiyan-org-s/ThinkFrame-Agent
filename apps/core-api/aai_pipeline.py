@@ -421,9 +421,9 @@ class PlanValidator:
 
         # Check for cycles
         cycle_result = await self._integrations.validate_dependency_graph(plan.steps)
-        if not cycle_result.get("valid", True):
+        if cycle_result.get("valid") is not True:
             validation_results["valid"] = False
-            validation_results["errors"].append("Cycle detected in plan dependencies")
+            validation_results["errors"].extend(cycle_result.get("errors") or ["Invalid plan dependencies"])
 
         # Check capability eligibility
         for step in plan.steps:
@@ -447,7 +447,7 @@ class PlanValidator:
             "steps": plan.steps,
             "total_vram_mb": plan.total_estimated_vram_mb,
         })
-        if not runtime_check.get("compatible", True):
+        if runtime_check.get("compatible") is not True:
             validation_results["valid"] = False
             validation_results["errors"].extend(runtime_check.get("reasons", []))
 
