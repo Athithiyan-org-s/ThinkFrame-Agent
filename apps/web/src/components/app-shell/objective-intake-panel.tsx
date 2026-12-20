@@ -490,7 +490,7 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
   </details>;
 }
 
-type ObjectiveArtifact = { id: string; title: string; status: string; content: unknown; created_at: string };
+type ObjectiveArtifact = { id: string; title: string; status: string; content: unknown; created_at: string; receipt?: string };
 
 function ObjectiveResults({ workspace, objective }: { workspace: string; objective: string }) {
   const [items, setItems] = useState<ObjectiveArtifact[]>();
@@ -499,21 +499,28 @@ function ObjectiveResults({ workspace, objective }: { workspace: string; objecti
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => { active.current?.abort(); }, []);
 
-  async function refresh() {
+  async function refresh(item?: ObjectiveArtifact) {
     if (active.current) return;
+    if (item && !window.confirm('Publish this saved result and record an immutable receipt?')) return;
     const controller = new AbortController();
     active.current = controller;
     setLoading(true);
     setError(false);
-    setItems(undefined);
+    if (!item) setItems(undefined);
     try {
       const response = await fetch('/api/ai/objective-results', {
         method: 'POST', cache: 'no-store', signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workspace_id: workspace, objective_id: objective, operation: 'read', limit: 25 }),
+        body: JSON.stringify({ workspace_id: workspace, objective_id: objective, operation: item ? 'publish' : 'read', artifact_id: item?.id, limit: 25 }),
       });
       if (!response.ok) throw Error();
       const rows = await response.json();
+      if (item) {
+        if (rows.id !== item.id || typeof rows.receipt !== 'string') throw Error();
+        setItems(current => current?.map(row => row.id === item.id
+          ? { ...row, status: 'published', receipt: rows.receipt } : row));
+        return;
+      }
       if (!Array.isArray(rows)) throw Error();
       setItems(rows);
     } catch {
@@ -528,13 +535,16 @@ function ObjectiveResults({ workspace, objective }: { workspace: string; objecti
     <button type="button" disabled={loading} onClick={() => void refresh()}>
       {loading ? 'Loading results…' : items ? 'Refresh results' : 'View autonomous results'}
     </button>
-    {error && <p role="alert">Could not load results. Try again.</p>}
+    {error && <p role="alert">Could not confirm the result. Refresh before retrying.</p>}
     {items?.length === 0 && <p role="status">No saved results for this objective yet.</p>}
     {items?.map(item => <details key={item.id}>
       <summary>{item.title} · {item.status} · {new Date(item.created_at).toLocaleString()}</summary>
       <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
         {JSON.stringify(item.content, null, 2)}
       </pre>
+      {item.status === 'draft' && <button type="button" disabled={loading || error}
+        onClick={() => void refresh(item)}>Publish result</button>}
+      {item.receipt && <p role="status">Publication receipt <code style={{ overflowWrap: 'anywhere' }}>{item.receipt}</code></p>}
     </details>)}
   </section>;
 }
