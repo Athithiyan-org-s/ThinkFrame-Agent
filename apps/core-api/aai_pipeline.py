@@ -122,29 +122,17 @@ class IntentAssessor:
         context: list[dict],
     ) -> IntentAssessment:
         """Assess the intent and complexity of an objective."""
-        # Use MCP tool for intent assessment if available
-        try:
-            result = await self._integrations.execute_mcp_tool(
-                tool_id="intent_assessment",
-                arguments={"objective": objective_text, "context": context},
-                workspace_id=str(self._integrations.workspace),
-                actor_id=str(self._integrations.actor),
-            )
-            if result.success and result.result:
-                return IntentAssessment(**result.result)
-        except Exception:
-            pass
-
-        # Fallback: heuristic assessment
+        # No intent_assessment handler is registered. Derive a bounded
+        # estimate locally without sending objective text or memory to tools.
         complexity = self._heuristic_complexity(objective_text)
         required_caps = self._infer_capabilities(objective_text, complexity)
-        
+        weight = list(IntentComplexity).index(complexity) + 1
         return IntentAssessment(
             complexity=complexity,
             required_capabilities=required_caps,
             estimated_steps=len(required_caps) + 2,
-            estimated_tokens=500 * (1 + complexity.value.index if hasattr(complexity, 'value') else 1),
-            estimated_vram_mb=1024 * (1 + list(IntentComplexity).index(complexity)),
+            estimated_tokens=500 * weight,
+            estimated_vram_mb=1024 * weight,
             confidence=0.7,
             reasoning=f"Heuristic assessment based on objective text analysis",
         )
@@ -193,7 +181,7 @@ class IntentAssessor:
         elif complexity == IntentComplexity.moderate:
             capabilities.append("analysis")
         
-        return list(set(capabilities))
+        return list(dict.fromkeys(capabilities))
 
 
 class CapabilityRegistry:
@@ -219,9 +207,12 @@ class CapabilityRegistry:
         try:
             mcp_tools = await list_mcp_tools()
             for t in mcp_tools:
+                if t.status.value != 'available':
+                    continue
                 category = getattr(t, "category", None)
                 all_caps.append({
-                    "name": t.name,
+                    "name": t.tool_id,
+                    "display_name": t.name,
                     "description": t.description,
                     "category": getattr(category, "value", str(category)) if category is not None else "",
                     "source": "mcp",
@@ -249,8 +240,9 @@ class CapabilityRegistry:
         for req_cap in required_caps:
             matches[req_cap] = [
                 cap for cap in all_caps
-                if req_cap.lower() in cap.get("name", "").lower()
-                or req_cap.lower() in cap.get("description", "").lower()
+                # Descriptive keyword overlap is not authority to execute a
+                # write tool. Rust inputs require an explicit deliverable.
+                if cap.get("source") == "mcp" and cap.get("name") == req_cap
             ]
         
         return matches
