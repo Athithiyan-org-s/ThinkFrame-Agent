@@ -483,6 +483,8 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
             }
           }}>{operation === 'accept' ? 'Accept plan' : 'Reject plan'}</button>)}
       </details>)}
+      {open.state === 'ready_for_planning' &&
+        <ObjectiveRun key={workspace + ':' + id} workspace={workspace} objective={id} />}
       <ObjectiveResults key={workspace + ':' + id} workspace={workspace} objective={id} />
     </>}
   </details>;
@@ -534,5 +536,64 @@ function ObjectiveResults({ workspace, objective }: { workspace: string; objecti
         {JSON.stringify(item.content, null, 2)}
       </pre>
     </details>)}
+  </section>;
+}
+
+type RunState = {
+  status: string;
+  job_state?: string;
+  cancel_requested?: boolean;
+  execution_status?: string;
+  execution_success?: boolean;
+};
+
+function ObjectiveRun({ workspace, objective }: { workspace: string; objective: string }) {
+  const [run, setRun] = useState<RunState>();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const active = useRef<AbortController | null>(null);
+  // Reuse the objective UUID in the separate request namespace. A repeated
+  // click, reload or ambiguous network response cannot start another job.
+  async function send(operation: 'read' | 'submit' | 'cancel') {
+    if (active.current) return;
+    if (operation === 'submit' && !window.confirm(
+      'Authorize one autonomous run for this saved objective using available agent tools?'
+    )) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setBusy(true);
+    setFailed(false);
+    try {
+      const response = await fetch('/api/ai/objective-run', {
+        method: 'POST', signal: controller.signal, cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspace_id: workspace, operation, id: objective, objective_id: objective }),
+      });
+      if (!response.ok) throw Error();
+      const value: RunState = await response.json();
+      if (!controller.signal.aborted) setRun(value);
+    } catch {
+      if (!controller.signal.aborted) setFailed(true);
+    } finally {
+      if (active.current === controller) {
+        active.current = null;
+        setBusy(false);
+      }
+    }
+  }
+  useEffect(() => () => { active.current?.abort(); }, []);
+  const state = run?.job_state ?? run?.status;
+  const running = ['pending', 'queued', 'running', 'dispatched', 'CANCEL_REQUESTED'].includes(state ?? '');
+  const label = state === 'succeeded'
+    ? run?.execution_status === 'limited' ? 'Capability unavailable'
+      : run?.execution_success === true ? 'Completed' : 'Review execution outcome'
+    : run?.cancel_requested && running ? 'Cancellation requested' : state;
+  return <section aria-label="Autonomous execution" aria-busy={busy}>
+    {!run && <button type="button" disabled={busy} onClick={() => void send('submit')}>Run objective once</button>}
+    <button type="button" disabled={busy} onClick={() => void send('read')}>Check run status</button>
+    {running && !run?.cancel_requested && state !== 'CANCEL_REQUESTED' &&
+      <button type="button" disabled={busy} onClick={() => void send('cancel')}>Cancel run</button>}
+    {label && <p role="status">Autonomous run · {label}</p>}
+    {failed && <p role="alert">Run status unavailable. Check again before retrying.</p>}
   </section>;
 }
