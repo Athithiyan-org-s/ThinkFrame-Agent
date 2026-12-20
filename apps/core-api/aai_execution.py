@@ -38,6 +38,15 @@ from autonomous_executor_integrations import ExecutorIntegrations, get_executor_
 from mcp_tools import execute_mcp_tool, list_mcp_tools
 
 
+async def _dispatch_step(scope, step):
+    if step.get("source") == "rust":
+        return await scope.run_sandbox(step)
+    return await execute_mcp_tool(
+        tool_id=step["capability"], arguments=step.get("arguments", {}),
+        workspace_id=str(scope.workspace), actor_id=str(scope.actor),
+    )
+
+
 class ExecutionPhase(StrEnum):
     initialization = "initialization"
     team_allocation = "team_allocation"
@@ -211,13 +220,7 @@ class TeamAllocator:
         arguments = step.get("arguments", {})
 
         try:
-            # Execute via MCP tool
-            result = await execute_mcp_tool(
-                tool_id=capability,
-                arguments=arguments,
-                workspace_id=str(integrations.workspace),
-                actor_id=str(integrations.actor),
-            )
+            result = await _dispatch_step(integrations, step)
 
             exec_time = int((datetime.now(timezone.utc) - start_time).total_seconds() * 1000)
 
@@ -316,12 +319,7 @@ class SequentialExecutor:
             # Execution is scoped to the originating objective's trusted
             # workspace/actor from the durable record, never the agent identity.
             scope = integrations or self._integrations
-            result = await execute_mcp_tool(
-                tool_id=capability,
-                arguments=arguments,
-                workspace_id=str(scope.workspace),
-                actor_id=str(scope.actor),
-            )
+            result = await _dispatch_step(scope, step)
 
             exec_time = int((datetime.now(timezone.utc) - start_time).total_seconds() * 1000)
 

@@ -229,6 +229,14 @@ class CapabilityRegistry:
         except Exception:
             pass
 
+        # Sandbox tools are available only inside a fenced worker.
+        from tool_registry import CAPABILITIES, enabled
+        if enabled() and callable(getattr(self._integrations, "run_sandbox", None)):
+            all_caps.extend(
+                {"name": name, "description": cap.description,
+                 "category": "sandbox", "source": "rust"}
+                for name, cap in CAPABILITIES.items() if cap.agent_grant
+            )
         self._cache = {"all": all_caps}
         self._cache_time = datetime.now(timezone.utc)
         return all_caps

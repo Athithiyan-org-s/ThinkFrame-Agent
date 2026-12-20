@@ -132,7 +132,7 @@ async def read_worker_objective(
     )
 
 
-def make_aai_handler(client: httpx.AsyncClient, headers: dict):
+def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStore, worker_id: UUID):
     """Build the durable-job handler for AAI ``team_run`` execution.
 
     Each job carries its originating workspace, actor and objective identity.
@@ -142,6 +142,14 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict):
     expired objective, or a plan that fails authoritative validation) is a
     terminal job failure, never a silent success.
     """
+    from types import SimpleNamespace
+    from uuid import uuid5
+    from objective_intake import ToolOutput
+    from tool_registry import CAPABILITIES, ToolRegistry, ToolRequest, ToolUnavailable
+    from durable_worker import WorkerUnavailable
+
+    registry = ToolRegistry()
+
     async def handler(job):
         objective = await read_worker_objective(
             client, headers, job.workspace_id, job.actor_id, job.resource_id
@@ -149,6 +157,49 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict):
         if objective is None:
             raise JobFailure("AAI_OBJECTIVE_NOT_FOUND")
         integrations = ExecutorIntegrations(client, headers, job.workspace_id, job.actor_id)
+        transient_failure = False
+
+        async def run_sandbox(step):
+            nonlocal transient_failure
+            denied = SimpleNamespace(success=False, result=None, error="AAI_TOOL_DENIED")
+            try:
+                operation = ToolOutput.model_validate(step["arguments"]["operation"])
+                if operation.tool != step["capability"] or not CAPABILITIES[operation.tool].agent_grant:
+                    return denied
+
+                async def authorize(workspace):
+                    if workspace != job.workspace_id:
+                        raise PermissionError
+                    current = await read_worker_objective(
+                        client, headers, workspace, job.actor_id, job.resource_id
+                    )
+                    if current is None or current.version != objective.version or not any(
+                        isinstance(item, dict) and str(item.get("id")) == step["id"]
+                        and item.get("operation") == step["arguments"]["operation"]
+                        for item in (current.intake or {}).get("deliverables", [])
+                    ):
+                        raise PermissionError
+                    eligibility = await integrations.evaluate_capability_eligibility(operation.tool)
+                    if eligibility.get("eligible") is not True:
+                        raise PermissionError
+                    if not await store.heartbeat(job, worker_id, 30):
+                        raise PermissionError
+
+                reply = await registry.execute(
+                    ToolRequest(invocation_id=uuid5(job.id, step["id"]),
+                                workspace_id=job.workspace_id, name=operation.tool,
+                                input=operation.input),
+                    authorize=authorize,
+                )
+                return SimpleNamespace(success=reply.error is None and reply.data is not None,
+                                       result=reply.data, error=reply.error)
+            except (PermissionError, ValueError, KeyError, TypeError):
+                return denied
+            except (ToolUnavailable, TimeoutError, WorkerUnavailable, httpx.HTTPError):
+                transient_failure = True
+                return SimpleNamespace(success=False, result=None, error="AAI_TOOL_UNAVAILABLE")
+
+        integrations.run_sandbox = run_sandbox
         orchestrator = AAIOrchestrator(integrations)
         bundle = await orchestrator.prepare_execution(
             objective, str(job.workspace_id), str(job.actor_id)
@@ -170,6 +221,8 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict):
         execution = await engine.execute_plan(
             bundle["plan"], bundle["agents"], bundle["dependency_graph"], bundle["budget"]
         )
+        if transient_failure and all(s.get("source") == "rust" for s in bundle["plan"].steps):
+            raise JobFailure("AAI_TOOL_UNAVAILABLE", retryable=True)
         return {
             "status": "executed",
             "plan_id": bundle["plan"].plan_id,
@@ -230,7 +283,7 @@ async def main():
         worker_id = uuid4()
         worker = DurableWorker(
             store,
-            {"team_run": make_aai_handler(client, headers)},
+            {"team_run": make_aai_handler(client, headers, store, worker_id)},
             lease_seconds=30,
             worker_id=worker_id,
         )
