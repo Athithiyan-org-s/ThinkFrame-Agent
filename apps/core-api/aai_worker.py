@@ -200,10 +200,16 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 return SimpleNamespace(success=False, result=None, error="AAI_TOOL_UNAVAILABLE")
 
         integrations.run_sandbox = run_sandbox
-        orchestrator = AAIOrchestrator(integrations)
-        bundle = await orchestrator.prepare_execution(
-            objective, str(job.workspace_id), str(job.actor_id)
-        )
+        orchestrator = AAIOrchestrator(integrations, require_persistence=True)
+        try:
+            bundle = await orchestrator.prepare_execution(
+                objective, str(job.workspace_id), str(job.actor_id)
+            )
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code
+            raise JobFailure("AAI_PLAN_RPC_REJECTED", retryable=code >= 500 or code == 429) from None
+        except (httpx.TransportError, TimeoutError):
+            raise JobFailure("AAI_PLAN_RPC_UNAVAILABLE", retryable=True) from None
         status = bundle.get("status") if isinstance(bundle, dict) else None
         if status == "failed":
             # Authoritative validation failure; a retry cannot fix it.

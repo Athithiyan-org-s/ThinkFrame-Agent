@@ -9,7 +9,7 @@ All operations are caller-authenticated, workspace-scoped, and PostgreSQL-author
 No Ollama dependency.
 """
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Any, Literal, Optional
@@ -465,17 +465,16 @@ class PlanValidator:
 class PlanPersistence:
     """Persists plan revisions and metadata."""
 
-    def __init__(self, integrations: ExecutorIntegrations):
+    def __init__(self, integrations: ExecutorIntegrations, *, required: bool = False):
+        self.required = required
         self._integrations = integrations
 
     async def save_plan(self, plan: StructuredPlan, intent: Optional["IntentAssessment"] = None) -> str:
         """Save a plan (creates initial revision) through the authoritative RPCs.
 
         Records the structured plan together with its originating intent and
-        the initial revision. Every persistence call is fault-tolerant: a
-        rejection (for example a service-role-gated RPC under user-scoped
-        credentials) is recorded, not raised, so a persistence boundary never
-        aborts plan construction.
+        the initial revision. Worker execution requires persistence. User-scoped planning
+        may proceed when privileged persistence is unavailable.
         """
         intent_dict = None
         if intent is not None:
@@ -500,7 +499,8 @@ class PlanPersistence:
                 intent=intent_dict,
             )
         except Exception:
-            pass
+            if self.required:
+                raise
 
         revision = PlanRevision(
             revision_id=str(uuid4()),
@@ -521,7 +521,8 @@ class PlanPersistence:
                 change_reason=revision.change_reason,
             )
         except Exception:
-            pass
+            if self.required:
+                raise
         return revision.revision_id
 
     async def save_revision(
@@ -551,7 +552,8 @@ class PlanPersistence:
                 change_reason=change_reason,
             )
         except Exception:
-            pass
+            if self.required:
+                raise
         return revision
 
     async def save_agent_identities(
@@ -573,7 +575,8 @@ class PlanPersistence:
                     budget_vram_mb=agent.budget_vram_mb,
                 )
             except Exception:
-                pass
+                if self.required:
+                    raise
             agent_ids.append(agent.agent_id)
         return agent_ids
 
@@ -587,7 +590,8 @@ class PlanPersistence:
                 topological_order=graph.topological_order,
             )
         except Exception:
-            pass
+            if self.required:
+                raise
         return graph.plan_id
 
     async def save_root_budget(self, budget: RootBudget) -> str:
@@ -604,20 +608,21 @@ class PlanPersistence:
                 shared_reserve_vram_mb=budget.shared_reserve_vram_mb,
             )
         except Exception:
-            pass
+            if self.required:
+                raise
         return budget.budget_id
 
 
 class AAIOrchestrator:
     """Orchestrates the AAI pipeline for objectives."""
 
-    def __init__(self, integrations: ExecutorIntegrations):
+    def __init__(self, integrations: ExecutorIntegrations, *, require_persistence: bool = False):
         self._integrations = integrations
         self._intent_assessor = IntentAssessor(integrations)
         self._capability_registry = CapabilityRegistry(integrations)
         self._plan_builder = PlanBuilder(integrations, self._capability_registry)
         self._plan_validator = PlanValidator(integrations)
-        self._plan_persistence = PlanPersistence(integrations)
+        self._plan_persistence = PlanPersistence(integrations, required=require_persistence)
 
     async def process_objective(
         self,
@@ -671,7 +676,6 @@ class AAIOrchestrator:
         await self._record_plan_validation(plan, validation)
 
         if not validation["valid"]:
-            plan.status = PlanStatus.failed
             return {
                 "error": "Plan validation failed",
                 "plan_id": plan.plan_id,
@@ -693,7 +697,7 @@ class AAIOrchestrator:
                 },
             }
 
-        plan.status = PlanStatus.validated
+        plan = replace(plan, status=PlanStatus.validated)
         dep_graph, budget, agents = self._build_execution_objects(plan)
 
         await self._plan_persistence.save_plan(plan, intent)
@@ -751,7 +755,6 @@ class AAIOrchestrator:
         await self._record_plan_validation(plan, validation)
 
         if not validation["valid"]:
-            plan.status = PlanStatus.failed
             return {
                 "status": "failed",
                 "error": "Plan validation failed",
@@ -767,7 +770,7 @@ class AAIOrchestrator:
                 "detail": self._plan_limitation_detail(plan),
             }
 
-        plan.status = PlanStatus.validated
+        plan = replace(plan, status=PlanStatus.validated)
         dep_graph, budget, agents = self._build_execution_objects(plan)
 
         await self._plan_persistence.save_plan(plan, intent)
