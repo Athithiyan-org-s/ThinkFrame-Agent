@@ -30,6 +30,27 @@ REPAIRED_BLOBS = {
 # Delimiter repairs have no replacement migration body: retain all historical
 # statements and change only the identified function delimiters in an unapplied
 # offline copy. The complete original blob must match before touching bytes.
+WORKSPACE_REPLAY_SOURCES = {
+    "20261216012000_objective_capability_registry.sql": "d29d52d5137585fb6a33f671460f180f9a0deaaf",
+    "20261216012800_agent_team_coordination.sql": "12e1711e2f07533cfdab186a485f0d33253e138e",
+    "20261216012900_hf_model_registry.sql": "64a1cb1c65ac5e219ad709a3a0ddf028bd1aeb0a",
+    "20261216013000_compute_optimizer_hardware.sql": "29e7d6172d8ccf987ec78b252ade9a0906f827ad",
+    "20261216013100_model_router_routing.sql": "3afec2ca32dcb3c8f39ca52eebb134fcdee32d37",
+    "20261216013200_autonomous_execution.sql": "c8cf8285ed204fefa36e64fcfd3e6544567cef2b",
+    "20261216013300_persistent_memory_system.sql": "c97017ff2c267106b3748add3aec0e3fb1e1492f",
+    "20261216013400_context_engineering.sql": "6fc6c34802b38f9a4e43034b4039eb263edefead",
+    "20261216013500_workflow_scheduler.sql": "fc63e2d4ad202193c54a818eabcad8e11afe41fc",
+    "20261216013600_document_intelligence_artifacts.sql": "c464b446c714a2a6152463d72aa3b83c34afec5c",
+    "20261216013700_data_analysis_visualization.sql": "4ed87ecd5fd2f0811b7acc470aac3fd3c0902461",
+    "20261216013800_image_intelligence_vision.sql": "c716e367b82b3cefc848ea7795f54f5620c56541",
+    "20261216013900_audio_intelligence_voice.sql": "0002eb7656e6ec3f5c38674c1902f464414d5239",
+    "20261216014000_video_intelligence.sql": "051f4b94b59412b3035f32e2885dc53b666269f0",
+    "20261216014100_mcp_tools_integration.sql": "40459c399fda4d5bbcdb978ab7fdbfc9358a193d",
+    "20261216014300_aai_pipeline.sql": "bc97b614e6f26a39903df8a70b9a242c71dd1e9c",
+    "20261216014400_aai_execution.sql": "abb81b2138ffbd0c5b16027c4d65f06ee9d7460e",
+    "20261216014500_autonomous_execution_lifecycle.sql": "a3beb2cd6758b32b4ba88da9987416b5e8847cb1",
+}
+
 HISTORICAL_SOURCE_PATCHES = {
     "20261214061000_specialist_prompt_dispatch.sql": (
         "2ebc3a5caedd4c1a1afd8d7502b96808a28475a0",
@@ -204,6 +225,28 @@ def prepare_sources(migrations: Path, history: History | None, empty: bool) -> l
             data = data.replace(original, replacement, 1)
         patched[name] = data
         source_repairs[name] = repair
+    # Foreign keys must target the foundational relation before the first
+    # affected migration runs. Never restage a recorded identity differently.
+    for name, expected in WORKSPACE_REPLAY_SOURCES.items():
+        if name not in sources or (history is not None and name.split("_", 1)[0] in history.rows):
+            continue
+        if git_blob(sources[name]) != expected:
+            raise ValueError(f"Workspace replay source changed: {name}")
+        data = sources[name].replace(b"\r\n", b"\n")
+        data = data.replace(b"references private.workspaces(id)", b"references public.workspaces(id)")
+        data = data.replace(
+            b"from private.workspaces w\n        where w.id = p_workspace and w.actor_id = p_actor",
+            b"from public.workspaces w\n        where w.id = p_workspace and private.is_workspace_member(w.id)",
+        )
+        data = data.replace(
+            b"owner_id = auth.uid() or workspace_id = (\n"
+            b"        select workspace_id from private.workspaces where id = workspace_id and actor_id = auth.uid()\n    )",
+            b"owner_id = auth.uid() and (workspace_id is null or private.is_workspace_member(workspace_id))",
+        )
+        if b"private.workspaces" in data:
+            raise ValueError(f"Unexpected workspace reference: {name}")
+        patched[name] = data
+        source_repairs[name] = "canonical-workspace-replay-v1"
     # The original media file contains an interrupted seed predicate and
     # a second complete media arm. Check the history-selected output identity,
     # including the case where credentials already occupy the original slot.
