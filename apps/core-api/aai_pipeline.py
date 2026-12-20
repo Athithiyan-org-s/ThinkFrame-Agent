@@ -413,6 +413,20 @@ class PlanValidator:
             "warnings": [],
         }
 
+        from graphlib import CycleError, TopologicalSorter
+
+        ids = [step["id"] for step in plan.steps]
+        if (len(ids) != len(set(ids)) or set(ids) != set(plan.dependencies)
+                or any(step.get("depends_on", []) != plan.dependencies[step["id"]]
+                       for step in plan.steps)
+                or any(dep not in plan.dependencies
+                       for deps in plan.dependencies.values() for dep in deps)):
+            return {"valid": False, "errors": ["Invalid dependency references"], "warnings": []}
+        try:
+            TopologicalSorter(plan.dependencies).prepare()
+        except CycleError:
+            return {"valid": False, "errors": ["Cyclic plan dependencies"], "warnings": []}
+
         # Check for cycles
         cycle_result = await self._integrations.validate_dependency_graph(plan.steps)
         if not cycle_result.get("valid", True):
@@ -894,27 +908,13 @@ class AAIOrchestrator:
 
     def _topological_sort(self, dependencies: dict[str, list[str]]) -> list[str]:
         """Topological sort of dependency graph."""
-        # Kahn's algorithm
-        in_degree = {node: 0 for node in dependencies}
-        for node, deps in dependencies.items():
-            for dep in deps:
-                if dep in in_degree:
-                    in_degree[dep] += 1
-        
-        queue = [node for node, degree in in_degree.items() if degree == 0]
-        result = []
-        
-        while queue:
-            node = queue.pop(0)
-            result.append(node)
-            # Find nodes that depend on this node
-            for n, deps in dependencies.items():
-                if node in deps:
-                    in_degree[n] -= 1
-                    if in_degree[n] == 0:
-                        queue.append(n)
-        
-        return result
+        from graphlib import TopologicalSorter
+
+        # The mapping contains predecessors, not outgoing edges. Reject
+        # undeclared predecessors instead of creating implicit work items.
+        if any(dep not in dependencies for deps in dependencies.values() for dep in deps):
+            raise ValueError("Unknown plan dependency")
+        return list(TopologicalSorter(dependencies).static_order())
 
 
 async def get_aai_orchestrator(
