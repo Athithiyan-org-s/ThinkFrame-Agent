@@ -9,7 +9,10 @@ import asyncio
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+
+import httpx
+from fastapi import HTTPException
 from enum import StrEnum
 from hashlib import sha256
 from pathlib import Path
@@ -74,35 +77,79 @@ class ModelRegistry:
     async def discover_models(self, workspace_id: str, actor_id: str) -> list[ModelDiscovery]:
         """Discover all Hugging Face models from configured directories."""
         async with self._lock:
-            discovered = []
-            search_dirs = [
-                HF_HOME, HF_HUB_CACHE, TRANSFORMERS_CACHE,
-                SENTENCE_TRANSFORMERS_HOME,
-            ]
-            # Also check external SSD mounts
-            for mount in ["/mnt", "/media", "/Volumes"]:
-                if os.path.isdir(mount):
-                    for entry in os.listdir(mount):
-                        if "huggingface" in entry.lower() or "models" in entry.lower():
-                            search_dirs.append(os.path.join(mount, entry))
+            scan = asyncio.create_task(asyncio.to_thread(self._scan))
+            try:
+                models = await asyncio.shield(scan)
+            except asyncio.CancelledError:
+                await asyncio.gather(scan, return_exceptions=True)
+                raise
+            self._models = models
+            return list(models.values())
 
-            seen = set()
-            for search_dir in search_dirs:
-                if not os.path.isdir(search_dir):
+    def _scan(self) -> dict[str, ModelDiscovery]:
+        roots = [HF_HOME, HF_HUB_CACHE, TRANSFORMERS_CACHE, SENTENCE_TRANSFORMERS_HOME]
+        roots.extend(os.getenv("THINKFRAME_MODEL_DIRS", "").split(os.pathsep))
+        models = {}
+        seen = set()
+        for directory in filter(None, roots):
+            try:
+                root = Path(directory).expanduser().resolve(strict=True)
+                if not root.is_dir() or root == root.parent:
                     continue
-                try:
-                    for entry in os.listdir(search_dir):
-                        entry_path = os.path.join(search_dir, entry)
-                        if not os.path.isdir(entry_path):
+                for folder, children, files in os.walk(root, followlinks=False):
+                    base = Path(folder)
+                    depth = len(base.relative_to(root).parts)
+                    children[:] = sorted(d for d in children if d not in
+                        {"blobs", "refs", ".git", ".locks"} and depth < 5)
+                    if base in seen:
+                        continue
+                    seen.add(base)
+                    if len(seen) > 4096:
+                        return models
+                    try:
+                        for name in sorted(files):
+                            file = base / name
+                            if not name.lower().endswith(".gguf"):
+                                continue
+                            if not file.resolve().is_relative_to(root) or not file.is_file():
+                                continue
+                            with file.open("rb") as stream:
+                                header = stream.read(24)
+                            if (len(header) != 24 or header[:4] != b"GGUF"
+                                    or int.from_bytes(header[4:8], "little") not in (2, 3)
+                                    or not int.from_bytes(header[8:16], "little")):
+                                continue
+                            size = file.stat().st_size
+                            identity = sha256(str(file).encode()).hexdigest()[:16]
+                            projector = file.stem.lower().startswith("mmproj")
+                            quant = re.search(r"(?i)(?:^|[-.])(Q[0-9][A-Z0-9_]*|F16)$", file.stem)
+                            models[identity] = ModelDiscovery(
+                                model_id=identity, alias=file.stem, engine=ModelEngine.llamacpp,
+                                model_type=ModelType.multimodal if projector else ModelType.text_generation,
+                                format=ModelFormat.gguf, path=str(file), size_bytes=size,
+                                config_hash=sha256(header + str(size).encode()).hexdigest()[:16],
+                                quantization=quant.group(1) if quant else None,
+                                capabilities=["vision_projector"] if projector else ["text_generation"],
+                            )
+                        if "config.json" not in files or not any(
+                            f.endswith((".safetensors", ".bin", ".onnx")) for f in files
+                        ):
                             continue
-                        model = self._discover_model(entry_path)
-                        if model and model.model_id not in seen:
-                            seen.add(model.model_id)
-                            discovered.append(model)
-                except OSError:
-                    continue
-            self._models.update({m.model_id: m for m in discovered})
-            return discovered
+                        if any(not (base / f).resolve().is_relative_to(root) for f in files):
+                            continue
+                        if (base / "config.json").stat().st_size > 1048576:
+                            continue
+                        model = self._discover_model(str(base))
+                        if model:
+                            key = model.model_id
+                            if key in models:
+                                key += "-" + sha256(str(base).encode()).hexdigest()[:12]
+                            models[key] = replace(model, model_id=key)
+                    except (OSError, RuntimeError, TypeError, ValueError, AttributeError, OverflowError):
+                        continue
+            except (OSError, RuntimeError):
+                continue
+        return models
 
     def _discover_model(self, path: str) -> ModelDiscovery | None:
         """Discover a single model from a directory."""
@@ -174,7 +221,6 @@ class ModelRegistry:
             # Capabilities
             capabilities = [model_type_enum.value]
             if model_type_enum == ModelType.text_generation:
-                capabilities.append("text_generation")
                 capabilities.append("chat_completion")
 
             # LoRA/PEFT detection
@@ -227,7 +273,14 @@ class ModelRegistry:
 _model_registry = ModelRegistry()
 
 
-async def install_hf_model_routes(app, credentials, authenticated_user, client):
+def install_hf_model_routes(app, credentials, authenticated_user, client):
+    from offline_api import Bearer
+
+    def authorize_catalog(actor):
+        allowed = os.getenv("THINKFRAME_MODEL_CATALOG_ACTORS", "").split(",")
+        if str(actor) not in {value.strip() for value in allowed}:
+            raise HTTPException(403, "Local model catalog access required")
+
     registry = _model_registry
 
     @app.post("/v1/models/discover", response_model=list[dict])
@@ -236,7 +289,8 @@ async def install_hf_model_routes(app, credentials, authenticated_user, client):
         try:
             async with asyncio.timeout(30), client(origin) as upstream:
                 actor = await authenticated_user(upstream, headers)
-                # Check workspace access via first workspace
+                authorize_catalog(actor)
+                # Discovery is local to this server and explicitly operator-scoped.
                 models = await registry.discover_models(str(actor), str(actor))
                 return [
                     {
@@ -245,7 +299,7 @@ async def install_hf_model_routes(app, credentials, authenticated_user, client):
                         "engine": m.engine.value,
                         "model_type": m.model_type.value,
                         "format": m.format.value,
-                        "path": m.path,
+                        "path": "catalog:" + m.model_id,
                         "size_bytes": m.size_bytes,
                         "config_hash": m.config_hash,
                         "context_length": m.context_length,
@@ -266,8 +320,9 @@ async def install_hf_model_routes(app, credentials, authenticated_user, client):
         try:
             async with asyncio.timeout(10), client(origin) as upstream:
                 actor = await authenticated_user(upstream, headers)
+                authorize_catalog(actor)
                 model = registry.get_model(model_id)
-                if model is None:
+                if model is None or not os.path.exists(model.path):
                     raise HTTPException(404, "Model not found")
                 return {
                     "model_id": model.model_id,
@@ -275,7 +330,7 @@ async def install_hf_model_routes(app, credentials, authenticated_user, client):
                     "engine": model.engine.value,
                     "model_type": model.model_type.value,
                     "format": model.format.value,
-                    "path": model.path,
+                    "path": "catalog:" + model.model_id,
                     "size_bytes": model.size_bytes,
                     "config_hash": model.config_hash,
                     "context_length": model.context_length,
