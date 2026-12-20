@@ -181,12 +181,19 @@ class TeamAllocator:
         integrations: ExecutorIntegrations,
     ) -> list[ExecutionResult]:
         """Execute allocated steps in parallel."""
+        slots = {}
+        async def run(agent, step):
+            async with slots.setdefault(agent.agent_id, asyncio.Lock()):
+                return await self._execute_step(agent, step, integrations)
+
         tasks = []
+        task_ids = []
         for step_id, agents in step_allocations.items():
             if agents:
                 agent = agents[0]  # Use first assigned agent
                 step = next(s for s in plan.steps if s["id"] == step_id)
-                tasks.append(self._execute_step(agent, step, integrations))
+                task_ids.append(step_id)
+                tasks.append(run(agent, step))
 
         if not tasks:
             return []
@@ -195,8 +202,10 @@ class TeamAllocator:
         
         results_list = []
         for i, result in enumerate(results):
+            if isinstance(result, asyncio.CancelledError):
+                raise result
             if isinstance(result, Exception):
-                step_id = list(step_allocations.keys())[i]
+                step_id = task_ids[i]
                 results_list.append(ExecutionResult(
                     step_id=step_id,
                     success=False,
@@ -275,7 +284,7 @@ class SequentialExecutor:
             deps = dependency_graph.edges
             step_deps = [dep for dep, target in dependency_graph.edges if target == step_id]
             if not all(dep in completed_steps for dep in step_deps):
-                # Dependencies not met, skip for now (shouldn't happen with proper topological sort)
+                # Keep independent branches runnable after a predecessor fails.
                 continue
 
             # Get assigned agent
@@ -297,9 +306,6 @@ class SequentialExecutor:
 
             if result.success:
                 completed_steps.add(step_id)
-            else:
-                # Stop on failure
-                break
 
         return results
 
@@ -855,14 +861,25 @@ class AAIExecutionEngine:
         # AAI-05: Team allocation over the plan's actual agent identities.
         allocations = await self._team_allocator.allocate_team(plan, agents)
 
-        # Acquire fences for resources
-        for step in plan.steps:
-            cap = step.get("capability", "")
-            await self._fence.acquire_fence(f"capability:{cap}", plan.plan_id)
+        step_ids = [step["id"] for step in plan.steps]
+        if not step_ids or len(set(step_ids)) != len(step_ids):
+            raise ValueError("Invalid execution step identities")
 
+        resources = list(dict.fromkeys(
+            f"capability:{step['capability']}" for step in plan.steps
+        ))
+        acquired = []
         try:
+            for resource in resources:
+                # A cancellation can arrive during the ledger write, after
+                # the local fence has been installed. Release checks ownership.
+                acquired.append(resource)
+                if not await self._fence.acquire_fence(resource, plan.plan_id):
+                    acquired.pop()
+                    raise RuntimeError("AAI_RESOURCE_BUSY")
+
             # Determine execution strategy based on dependencies
-            if plan.dependencies:
+            if dependency_graph.edges:
                 # Sequential execution with dependencies
                 results = await self._sequential_executor.execute(
                     plan, dependency_graph, allocations
@@ -872,6 +889,16 @@ class AAIExecutionEngine:
                 results = await self._team_allocator.execute_parallel(
                     allocations, plan, self._integrations
                 )
+
+            reported = {r.step_id for r in results}
+            if len(reported) != len(results) or not reported.issubset(step_ids):
+                raise ValueError("Unexpected execution result identities")
+            for step_id in step_ids:
+                if step_id not in reported:
+                    results.append(ExecutionResult(
+                        step_id=step_id, success=False,
+                        error="DEPENDENCY_BLOCKED" if allocations.get(step_id) else "NO_AGENT_ASSIGNED",
+                    ))
 
             # Observe results
             observations = []
@@ -888,24 +915,15 @@ class AAIExecutionEngine:
             # Synthesize and persist deliverable-associated artifacts (best effort).
             await self._synthesize_artifacts(plan, results)
 
-            # Release fences
-            for step in plan.steps:
-                cap = step.get("capability", "")
-                await self._fence.release_fence(f"capability:{cap}", plan.plan_id)
-
             return {
                 "results": results,
                 "observations": observations,
                 "evaluation": evaluation,
-                "success": all(r.success for r in results),
+                "success": evaluation["complete"],
             }
-
-        except Exception as exc:
-            # Release fences on error
-            for step in plan.steps:
-                cap = step.get("capability", "")
-                await self._fence.release_fence(f"capability:{cap}", plan.plan_id)
-            raise
+        finally:
+            for resource in reversed(acquired):
+                await self._fence.release_fence(resource, plan.plan_id)
 
     async def _record_execution_artifacts(
         self,
