@@ -138,7 +138,58 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
   }
 
   const open = view?.id === id ? view : undefined;
-  return <details>
+  const [expanded, setExpanded] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const job = open && (launch?.job ?? open.execution);
+  const jobId = job?.id;
+  const live = !!job && (['queued', 'running'].includes(job.state) ||
+    (open?.execution?.graph_active ?? 0) > 0);
+  useEffect(() => {
+    setFailed(false);
+    setPaused(false);
+  }, [workspace, id, jobId]);
+  useEffect(() => {
+    if (!expanded || !live || busy || paused || failed || !jobId) return;
+    const controller = new AbortController();
+    let disposed = false;
+    let timer: number;
+    async function refresh() {
+      if (document.visibilityState === 'visible' && !pending.current) {
+        const timeout = window.setTimeout(() => controller.abort(), 15000);
+        try {
+          const response = await fetch('/api/ai/objectives', {
+            method: 'POST', cache: 'no-store', signal: controller.signal,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id, workspace_id: workspace, operation: 'read' }),
+          });
+          if (!response.ok) throw Error();
+          const value = await response.json();
+          if (disposed || pending.current) return;
+          if (value.id !== id || value.workspace_id !== workspace ||
+              value.execution_authorized !== false || value.execution?.id !== jobId ||
+              typeof value.execution.state !== 'string' || typeof value.state !== 'string') throw Error();
+          setView(value);
+          setLaunch(current => current?.job && current.job.id === jobId
+            ? { ...current, job: { ...current.job, state: value.execution.state } } : current);
+        } catch {
+          if (!disposed && !pending.current) setFailed(true);
+          return;
+        } finally {
+          window.clearTimeout(timeout);
+        }
+      }
+      if (!disposed) timer = window.setTimeout(refresh, 5000);
+    }
+    timer = window.setTimeout(refresh, 2500);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [expanded, live, busy, paused, failed, id, workspace, jobId]);
+
+  return <details onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary>Plan an objective</summary>
     {draft && <button type="button" disabled={busy || !!id || draft.length > 2400}
       onClick={() => setInstructions(draft)}>Use current draft text only</button>}
@@ -249,8 +300,12 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
     <p role="status">{notice}</p>
     {open && <>
       <p>{label(open.state)} · revision {open.version}</p>
-      {open.execution && <p>Objective job {open.execution.id} · {label(open.execution.state)}
-        {open.execution.cancellation_requested ? ' · cancellation requested' : ''}</p>}
+      {job && <p role="status">Objective job {job.id} · {label(job.state)}
+        {open.execution?.cancellation_requested ? ' · cancellation requested' : ''}</p>}
+      {live && <button type="button" disabled={busy} onClick={() => {
+        setPaused(!paused && !failed); setFailed(false);
+      }}>{failed ? 'Retry status updates' : paused ? 'Resume status updates' : 'Pause status updates'}</button>}
+      {live && failed && <p role="alert">Showing the last known job status. Live updates are unavailable.</p>}
       {open.execution?.graph_revision && <p>Graph revision {open.execution.graph_revision} · {open.execution.graph_active} active jobs ·
         {open.execution.graph_open ? ' open for review' : ' closed'}</p>}
       {open.intake && <p>{open.intake.instructions}</p>}

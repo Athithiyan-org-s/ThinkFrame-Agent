@@ -294,16 +294,38 @@ class LocalInference:
                 if (active_route(request.workspace_id,request.max_output_tokens)!=route
                         or await require_listener_profile(client,alias,key)!=profile):
                     raise LocalUnavailable("LOCAL_CONTEXT_CHANGED")
-                async with client.stream("POST", "/v1/chat/completions", headers={
-                    "Authorization": "Bearer " + key, "Accept-Encoding": "identity",
-                }, json=completion_payload(alias,request)) as response:
-                    if response.status_code != 200:
-                        raise LocalUnavailable("LOCAL_MODEL_UNAVAILABLE")
-                    raw = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        if len(raw) + len(chunk) > 256 * 1024:
-                            raise LocalUnavailable("LOCAL_RESPONSE_LIMIT")
-                        raw.extend(chunk)
+                async def read_completion():
+                    async with client.stream("POST", "/v1/chat/completions", headers={
+                        "Authorization": "Bearer " + key, "Accept-Encoding": "identity",
+                    }, json=completion_payload(alias,request)) as response:
+                        if response.status_code != 200:
+                            raise LocalUnavailable("LOCAL_MODEL_UNAVAILABLE")
+                        raw = bytearray()
+                        async for chunk in response.aiter_bytes():
+                            if len(raw) + len(chunk) > 256 * 1024:
+                                raise LocalUnavailable("LOCAL_RESPONSE_LIMIT")
+                            raw.extend(chunk)
+                    return raw
+
+                if reauthorize is None:
+                    raw = await read_completion()
+                else:
+                    # The local listener may send nothing until generation is
+                    # complete. Keep the worker fence live even during silence.
+                    pending = asyncio.create_task(read_completion())
+                    try:
+                        while not pending.done():
+                            done, _ = await asyncio.wait({pending}, timeout=5)
+                            if not done:
+                                await reauthorize()
+                        raw = pending.result()
+                        await reauthorize()
+                    finally:
+                        # Join the HTTP reader before giving up the capacity
+                        # slot. Socket closure is not proof of GPU release.
+                        if not pending.done():
+                            pending.cancel()
+                        await asyncio.gather(pending, return_exceptions=True)
                 value = json.loads(raw)
                 choices = value["choices"]
                 usage = value["usage"]
