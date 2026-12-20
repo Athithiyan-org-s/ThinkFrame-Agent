@@ -189,15 +189,9 @@ class CapabilityRegistry:
 
     def __init__(self, integrations: ExecutorIntegrations):
         self._integrations = integrations
-        self._cache: dict[str, list[dict]] = {}
-        self._cache_time: datetime | None = None
 
     async def get_all_capabilities(self) -> list[dict]:
         """Get all available capabilities from all sources."""
-        if self._cache and self._cache_time:
-            if (datetime.now(timezone.utc) - self._cache_time).seconds < 300:  # 5 min cache
-                return self._cache.get("all", [])
-
         all_caps = []
 
         # The in-process MCP tool server is the authoritative capability
@@ -221,15 +215,15 @@ class CapabilityRegistry:
             pass
 
         # Sandbox tools are available only inside a fenced worker.
-        from tool_registry import CAPABILITIES, enabled
-        if enabled() and callable(getattr(self._integrations, "run_sandbox", None)):
+        from pathlib import Path
+        from tool_registry import CAPABILITIES, SOCKET, enabled
+        if (enabled() and callable(getattr(self._integrations, "run_sandbox", None))
+                and Path(SOCKET).is_socket()):
             all_caps.extend(
                 {"name": name, "description": cap.description,
                  "category": "sandbox", "source": "rust"}
                 for name, cap in CAPABILITIES.items() if cap.agent_grant
             )
-        self._cache = {"all": all_caps}
-        self._cache_time = datetime.now(timezone.utc)
         return all_caps
 
     async def find_capabilities_for_task(self, required_caps: list[str]) -> dict[str, list[dict]]:
@@ -430,7 +424,7 @@ class PlanValidator:
             cap_name = step.get("capability")
             if cap_name:
                 eligibility = await self._integrations.evaluate_capability_eligibility(cap_name)
-                if not eligibility.get("eligible", False):
+                if eligibility.get("eligible") is not True:
                     validation_results["valid"] = False
                     validation_results["errors"].append(
                         f"Capability '{cap_name}' not eligible: {eligibility.get('reason', 'unknown')}"

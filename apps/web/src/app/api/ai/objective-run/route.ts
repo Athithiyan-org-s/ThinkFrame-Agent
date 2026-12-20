@@ -14,14 +14,29 @@ export async function POST(request: Request) {
   try {
     const body = await boundedText(request, 32768);
     const command = JSON.parse(body);
-    if (!['submit', 'read', 'cancel'].includes(command.operation) || typeof command.id !== 'string' || typeof command.workspace_id !== 'string' ||
-        typeof command.objective_id !== 'string') return unavailable(400);
+    if (command.operation !== 'permission' && (!['submit', 'read', 'cancel'].includes(command.operation) || typeof command.id !== 'string' || typeof command.workspace_id !== 'string' ||
+        typeof command.objective_id !== 'string')) return unavailable(400);
     const supabase = await createSupabaseServerClient();
     const { data: { user }, error } = await supabase.auth.getUser();
     if (error || !user?.email_confirmed_at) return unavailable(401);
     const { data: { session }, error: sessionError } = await supabase.auth.getSession();
     if (sessionError || session?.user.id !== user.id) return unavailable(401);
 
+    if (command.operation === 'permission') {
+      const response = await fetch(new URL('/v1/aai/sandbox-permission',
+        privateCoreOrigin(process.env.PYTHON_CORE_URL ?? '')), {
+        method: 'POST', redirect: 'error', cache: 'no-store',
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(20000)]),
+        headers: { Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspace_id: command.workspace_id, enabled: command.enabled,
+          capability: command.capability }),
+      });
+      if (!response.ok) return unavailable(response.status === 403 ? 403 : 503);
+      const grant = JSON.parse(await boundedText(response, 2048));
+      if (grant.capability !== command.capability || grant.enabled !== command.enabled ||
+          typeof grant.expires_at !== 'string') return unavailable(502);
+      return Response.json(grant, { headers });
+    }
     const response = await fetch(
       new URL('/v1/aai/execution-requests', privateCoreOrigin(process.env.PYTHON_CORE_URL ?? '')),
       {

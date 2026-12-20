@@ -485,6 +485,7 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
       </details>)}
       {open.state === 'ready_for_planning' &&
         <ObjectiveRun key={workspace + ':' + id} workspace={workspace} objective={id} />}
+      <SandboxPermission key={workspace} workspace={workspace} />
       <ObjectiveResults key={workspace + ':' + id} workspace={workspace} objective={id} />
     </>}
   </details>;
@@ -606,4 +607,44 @@ function ObjectiveRun({ workspace, objective }: { workspace: string; objective: 
     {label && <p role="status">Autonomous run · {label}</p>}
     {failed && <p role="alert">Run status unavailable. Check again before retrying.</p>}
   </section>;
+}
+
+function SandboxPermission({ workspace }: { workspace: string }) {
+  const [tool, setTool] = useState('text_stats');
+  const [pending, setPending] = useState(false);
+  const [notice, setNotice] = useState('');
+  async function change(enabled: boolean) {
+    if (!window.confirm((enabled ? 'Allow ' : 'Revoke ') + tool +
+        ' for authorized autonomous jobs across this workspace' + (enabled ? ' for one hour?' : '?'))) return;
+    setPending(true);
+    setNotice('');
+    try {
+      const response = await fetch('/api/ai/objective-run', {
+        method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operation: 'permission', workspace_id: workspace, capability: tool, enabled }),
+      });
+      if (response.status === 403) return setNotice('Only workspace owners can change permissions.');
+      if (!response.ok) throw Error();
+      const result = await response.json();
+      setNotice(enabled ? 'Permission granted until ' + new Date(result.expires_at).toLocaleString()
+        : 'Permission revoked for future dispatches.');
+    } catch {
+      setNotice('Permission change could not be confirmed.');
+    } finally {
+      setPending(false);
+    }
+  }
+  return <details>
+    <summary>Workspace sandbox permissions</summary>
+    <p>Owners can authorize a tool for all eligible workspace jobs. The worker must also support it.</p>
+    <label>Tool <select disabled={pending} value={tool}
+      onChange={event => { setTool(event.target.value); setNotice(''); }}>
+      <option value="text_stats">Text statistics</option>
+      <option value="sha256">SHA-256 digest</option>
+      <option value="line_diff">Line comparison</option>
+    </select></label>
+    <button type="button" disabled={pending} onClick={() => void change(true)}>Allow for one hour</button>
+    <button type="button" disabled={pending} onClick={() => void change(false)}>Revoke</button>
+    <p role="status">{notice}</p>
+  </details>;
 }

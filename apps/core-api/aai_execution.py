@@ -1120,6 +1120,27 @@ def install_aai_execution_routes(
         except (TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError):
             raise HTTPException(503, "AAI execution unavailable") from None
 
+    class SandboxPermission(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        workspace_id: UUID
+        capability: Literal["text_stats", "sha256", "line_diff"]
+        enabled: bool = Field(strict=True)
+
+    @app.post("/v1/aai/sandbox-permission")
+    async def sandbox_permission(command: SandboxPermission, authorization: Bearer):
+        origin, headers = credentials(authorization)
+        try:
+            async with asyncio.timeout(15), client(origin) as upstream:
+                await authenticated_user(upstream, headers)
+                response = await upstream.post(
+                    "/rest/v1/rpc/set_aai_sandbox_permission", headers=headers,
+                    json={"p_workspace": str(command.workspace_id),
+                          "p_capability": command.capability, "p_enabled": command.enabled},
+                )
+                return await _aai_rpc_json(response)
+        except (TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError):
+            raise HTTPException(503, "Sandbox permission unavailable") from None
+
     class AAIExecutionRequestCommand(BaseModel):
         model_config = ConfigDict(extra="forbid")
         workspace_id: str
