@@ -159,6 +159,43 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
         integrations = ExecutorIntegrations(client, headers, job.workspace_id, job.actor_id)
         transient_failure = False
 
+        from copy import deepcopy
+        from mcp_tools import get_mcp_tool_definition, ToolStatus, AuthType
+
+        approved_steps = {}
+
+        async def authorize_step(step, workspace):
+            if workspace != job.workspace_id or approved_steps.get(step["id"]) != step:
+                raise PermissionError("AAI_TOOL_DENIED")
+            current = await read_worker_objective(
+                client, headers, workspace, job.actor_id, job.resource_id
+            )
+            if (current is None or current.version != objective.version
+                    or current.id != objective.id or current.intake != objective.intake):
+                raise PermissionError("AAI_OBJECTIVE_CHANGED")
+            capability = step["capability"]
+            if step["source"] == "rust":
+                if not any(
+                    isinstance(item, dict) and str(item.get("id")) == step["id"]
+                    and item.get("operation") == step["arguments"]["operation"]
+                    for item in (current.intake or {}).get("deliverables", [])
+                ):
+                    raise PermissionError("AAI_TOOL_DENIED")
+            elif step["source"] == "mcp":
+                definition = await get_mcp_tool_definition(capability)
+                # A worker service credential is never a delegated user grant.
+                if (definition is None or definition.tool_id != capability
+                        or definition.status != ToolStatus.available
+                        or definition.auth_type != AuthType.none or definition.required_scopes):
+                    raise PermissionError("AAI_TOOL_DENIED")
+            else:
+                raise PermissionError("AAI_UNKNOWN_BACKEND")
+            eligibility = await integrations.evaluate_capability_eligibility(capability)
+            if eligibility.get("eligible") is not True:
+                raise PermissionError("AAI_TOOL_DENIED")
+            if not await store.heartbeat(job, worker_id, 30):
+                raise PermissionError("AAI_LEASE_LOST")
+
         async def run_sandbox(step):
             nonlocal transient_failure
             denied = SimpleNamespace(success=False, result=None, error="AAI_TOOL_DENIED")
@@ -168,22 +205,7 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                     return denied
 
                 async def authorize(workspace):
-                    if workspace != job.workspace_id:
-                        raise PermissionError
-                    current = await read_worker_objective(
-                        client, headers, workspace, job.actor_id, job.resource_id
-                    )
-                    if current is None or current.version != objective.version or not any(
-                        isinstance(item, dict) and str(item.get("id")) == step["id"]
-                        and item.get("operation") == step["arguments"]["operation"]
-                        for item in (current.intake or {}).get("deliverables", [])
-                    ):
-                        raise PermissionError
-                    eligibility = await integrations.evaluate_capability_eligibility(operation.tool)
-                    if eligibility.get("eligible") is not True:
-                        raise PermissionError
-                    if not await store.heartbeat(job, worker_id, 30):
-                        raise PermissionError
+                    await authorize_step(step, workspace)
 
                 reply = await registry.execute(
                     ToolRequest(invocation_id=uuid5(job.id, step["id"]),
@@ -223,6 +245,8 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
         # Execute only the validated, fully capability-resolved plan; the
         # PlanValidator, capability eligibility and runtime compatibility have
         # already been enforced and persisted before this point.
+        approved_steps = {s["id"]: deepcopy(s) for s in bundle["plan"].steps}
+        integrations.authorize_step = authorize_step
         engine = AAIExecutionEngine(integrations)
         execution = await engine.execute_plan(
             bundle["plan"], bundle["agents"], bundle["dependency_graph"], bundle["budget"]

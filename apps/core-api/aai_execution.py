@@ -41,6 +41,13 @@ from mcp_tools import execute_mcp_tool, list_mcp_tools
 async def _dispatch_step(scope, step):
     if step.get("source") == "rust":
         return await scope.run_sandbox(step)
+    authorize = getattr(scope, "authorize_step", None)
+    if step.get("source") != "mcp" or not callable(authorize):
+        raise PermissionError("AAI_TOOL_DENIED")
+    try:
+        await authorize(step, scope.workspace)
+    except Exception:
+        raise PermissionError("AAI_TOOL_DENIED") from None
     return await execute_mcp_tool(
         tool_id=step["capability"], arguments=step.get("arguments", {}),
         workspace_id=str(scope.workspace), actor_id=str(scope.actor),
@@ -451,12 +458,7 @@ class DelegationManager:
         arguments = step.get("arguments", {})
 
         try:
-            result = await execute_mcp_tool(
-                tool_id=capability,
-                arguments=arguments,
-                workspace_id="",  # Would use actual workspace
-                actor_id="",
-            )
+            result = await _dispatch_step(self._integrations, step)
 
             exec_time = int((datetime.now(timezone.utc) - start_time).total_seconds() * 1000)
 
