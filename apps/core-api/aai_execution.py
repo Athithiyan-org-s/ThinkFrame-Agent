@@ -1074,7 +1074,7 @@ async def _aai_rpc_json(response: httpx.Response):
     raise HTTPException(503, "AAI service unavailable")
 
 
-async def install_aai_execution_routes(
+def install_aai_execution_routes(
     app,
     credentials,
     authenticated_user,

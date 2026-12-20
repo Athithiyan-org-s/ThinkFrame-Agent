@@ -483,6 +483,56 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
             }
           }}>{operation === 'accept' ? 'Accept plan' : 'Reject plan'}</button>)}
       </details>)}
+      <ObjectiveResults key={workspace + ':' + id} workspace={workspace} objective={id} />
     </>}
   </details>;
+}
+
+type ObjectiveArtifact = { id: string; title: string; status: string; content: unknown; created_at: string };
+
+function ObjectiveResults({ workspace, objective }: { workspace: string; objective: string }) {
+  const [items, setItems] = useState<ObjectiveArtifact[]>();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => { active.current?.abort(); }, []);
+
+  async function refresh() {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setLoading(true);
+    setError(false);
+    setItems(undefined);
+    try {
+      const response = await fetch('/api/ai/objective-results', {
+        method: 'POST', cache: 'no-store', signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspace_id: workspace, objective_id: objective, operation: 'read', limit: 25 }),
+      });
+      if (!response.ok) throw Error();
+      const rows = await response.json();
+      if (!Array.isArray(rows)) throw Error();
+      setItems(rows);
+    } catch {
+      if (!controller.signal.aborted) setError(true);
+    } finally {
+      active.current = null;
+      setLoading(false);
+    }
+  }
+
+  return <section aria-label="Autonomous results" aria-busy={loading}>
+    <button type="button" disabled={loading} onClick={() => void refresh()}>
+      {loading ? 'Loading results…' : items ? 'Refresh results' : 'View autonomous results'}
+    </button>
+    {error && <p role="alert">Could not load results. Try again.</p>}
+    {items?.length === 0 && <p role="status">No saved results for this objective yet.</p>}
+    {items?.map(item => <details key={item.id}>
+      <summary>{item.title} · {item.status} · {new Date(item.created_at).toLocaleString()}</summary>
+      <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+        {JSON.stringify(item.content, null, 2)}
+      </pre>
+    </details>)}
+  </section>;
 }
