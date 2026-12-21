@@ -8,8 +8,6 @@ approval. No Ollama dependency.
 import asyncio
 import json
 import os
-import re
-import struct
 from dataclasses import dataclass, replace
 
 import httpx
@@ -19,6 +17,8 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 from uuid import UUID, uuid4
+
+from gguf_metadata import read_gguf
 
 
 HF_HOME = os.getenv("HF_HOME", os.path.expanduser("~/.cache/huggingface"))
@@ -74,93 +74,22 @@ class ModelDiscovery:
 
 
 def _gguf(file: Path, root: Path) -> ModelDiscovery | None:
-    """Read bounded v2/v3 metadata only. Never load tensor weights."""
-    target = file.resolve(strict=True)
-    if not target.is_relative_to(root) or not target.is_file():
+    metadata = read_gguf(file, root)
+    if metadata is None:
         return None
-    with target.open("rb") as stream:
-        size = os.fstat(stream.fileno()).st_size
-        limit = min(size, 64 << 20)
-        digest = sha256()
-
-        def read(n):
-            if n < 0 or stream.tell() + n > limit:
-                raise ValueError("GGUF metadata limit")
-            raw = stream.read(n)
-            if len(raw) != n:
-                raise ValueError("Truncated GGUF")
-            digest.update(raw)
-            return raw
-
-        def integer(n):
-            return int.from_bytes(read(n), "little")
-
-        def string(maximum):
-            n = integer(8)
-            if n > maximum:
-                raise ValueError("GGUF string limit")
-            return read(n)
-
-        magic, version, tensors, count = struct.unpack("<4sIQQ", read(24))
-        if magic != b"GGUF" or version not in (2, 3) or not 0 < tensors <= 100000 or not 0 < count <= 4096:
-            return None
-        widths = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
-        fields = {}
-        for _ in range(count):
-            key = string(1024).decode("utf-8")
-            if key in fields:
-                return None
-            kind = integer(4)
-            value = None
-            if kind == 8:
-                raw = string(8 << 20)
-                if key == "general.architecture":
-                    value = raw.decode("ascii")
-            elif kind == 9:
-                element, length = integer(4), integer(8)
-                if length > 2000000:
-                    return None
-                if element == 8:
-                    for _ in range(length):
-                        string(1 << 20)
-                elif element in widths:
-                    remaining = widths[element] * length
-                    while remaining:
-                        chunk = min(remaining, 65536)
-                        read(chunk)
-                        remaining -= chunk
-                else:
-                    return None
-            elif kind in widths:
-                raw = read(widths[kind])
-                if kind in (0, 2, 4, 7, 10):
-                    value = int.from_bytes(raw, "little")
-            else:
-                return None
-            fields[key] = value
-        if stream.tell() + tensors * 32 >= size:
-            return None
-
-    arch = fields.get("general.architecture")
-    if not isinstance(arch, str) or not re.fullmatch(r"[a-z0-9_-]{1,64}", arch):
-        return None
-    projector = arch == "clip" and fields.get("clip.has_vision_encoder") == 1
-    if (file.stem.lower().startswith("mmproj") or arch == "clip") and not projector:
-        return None
-    width = fields.get("clip.vision.projection_dim" if projector else arch + ".embedding_length")
-    context = fields.get(arch + ".context_length")
-    if not projector and (not context or not width):
-        return None
-    embedding = arch in {"bert", "nomic-bert", "jina-bert-v2"} or fields.get(arch + ".pooling_type") in (1, 2, 3)
-    kind = ModelType.multimodal if projector else ModelType.embeddings if embedding else ModelType.text_generation
-    quant = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 7: "Q8_0", 15: "Q4_K_M", 17: "Q5_K_M", 18: "Q6_K"}
+    if metadata.projector:
+        kind = ModelType.multimodal
+    elif metadata.embedding:
+        kind = ModelType.embeddings
+    else:
+        kind = ModelType.text_generation
     return ModelDiscovery(
         model_id=sha256(str(file).encode()).hexdigest()[:16], alias=file.stem,
         engine=ModelEngine.llamacpp, model_type=kind, format=ModelFormat.gguf,
-        path=str(target), size_bytes=size, config_hash=digest.hexdigest()[:16],
-        architecture=arch, embedding_width=width, context_length=context,
-        quantization=quant.get(fields.get("general.file_type")),
-        capabilities=["vision_projector"] if projector else [kind.value],
+        path=metadata.path, size_bytes=metadata.size_bytes, config_hash=metadata.config_hash,
+        architecture=metadata.architecture, embedding_width=metadata.embedding_width,
+        context_length=metadata.context_length, quantization=metadata.quantization,
+        capabilities=["vision_projector"] if metadata.projector else [kind.value],
     )
 
 
