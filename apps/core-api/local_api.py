@@ -172,6 +172,34 @@ class ContextChatResult(BaseModel):
     tool_activity: ToolActivity | None = None
 
 
+def rank_memories(rows, question, actor):
+    """Prefer distinctive matching terms, then recency, within the visible page."""
+    from collections import Counter
+    import math
+    import unicodedata
+
+    def terms(text):
+        return set(re.findall(r"[^\W_]{2,}", unicodedata.normalize("NFKC", text).casefold()))
+
+    query = terms(question)
+    indexed = []
+    counts = Counter()
+    seen = set()
+    for row in sorted(rows, key=lambda item: (item.created_at, str(item.id)), reverse=True):
+        if row.visibility == "private" and row.author_id != actor:
+            raise HTTPException(403, "Invalid memory visibility")
+        normalized = " ".join(row.content.split())
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        overlap = query & terms(normalized)
+        counts.update(overlap)
+        indexed.append((row, overlap))
+    weights = {word: math.log1p(len(indexed) / n) for word, n in counts.items()}
+    indexed.sort(key=lambda item: math.fsum(weights[word] for word in item[1]), reverse=True)
+    return [row for row, _ in indexed]
+
+
 async def retrieve_context(upstream, headers, body: ContextChatRequest, user_id, *, durable_refs=None):
     """Only caller-visible, unexpired data enters the operator-owned local model.
 
@@ -238,9 +266,7 @@ async def retrieve_context(upstream, headers, body: ContextChatRequest, user_id,
             references.append(ref)
     # Only the caller's own saved preferences, plus explicitly shared workspace
     # memories. Do not disclose unrelated private records from malformed RPCs.
-    for memory in sorted(mems.values(), key=lambda row: (row.created_at, str(row.id)), reverse=True):
-        if memory.visibility == "private" and memory.author_id != user_id:
-            raise HTTPException(403, "Invalid memory visibility")
+    for memory in rank_memories(mems.values(), body.messages[-1].content, user_id):
         if len(selected_memories) >= 2:
             break
         if await append({"kind": "memory", "id": str(memory.id), "content": memory.content}):

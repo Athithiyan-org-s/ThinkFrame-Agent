@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { localResult } from '@/lib/local-ai';
+import { directResult, localResult } from '@/lib/local-ai';
 
 const scope = {
   workspace_id: z.string().uuid(),
@@ -9,7 +9,11 @@ const scope = {
 const delta = z
   .object({ ...scope, text: z.string().min(1).max(32768) })
   .strict();
-const complete = z.object({ ...scope, result: localResult }).strict();
+const complete = z.object({
+  ...scope, result: localResult,
+  documents: directResult.shape.documents.optional(),
+  memory_ids: directResult.shape.memory_ids.optional(),
+}).strict();
 
 export async function streamLocalChat(
   input: {
@@ -17,6 +21,9 @@ export async function streamLocalChat(
     request_id: string;
     prompt: string;
     max_output: number;
+    use_documents?: boolean;
+    use_memories?: boolean;
+    collection?: string;
   },
   signal: AbortSignal,
   onDelta: (text: string) => void,
@@ -90,7 +97,12 @@ export async function streamLocalChat(
             row.result.prompt_tokens + row.result.completion_tokens > 4096
           )
             throw Error('Invalid terminal result');
-          return row.result;
+          if ((!input.use_documents && row.documents?.length) ||
+              (!input.use_memories && row.memory_ids?.length))
+            throw Error('Unexpected context');
+          return directResult.parse({
+            result: row.result, documents: row.documents ?? [], memory_ids: row.memory_ids ?? [],
+          });
         } else throw Error('Stream interrupted');
       }
       if (encoder.encode(pending).length > 256 * 1024)

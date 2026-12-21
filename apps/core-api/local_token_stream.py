@@ -13,14 +13,14 @@ from uuid import UUID
 import httpx
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import ConfigDict, StrictBool
+from pydantic import ConfigDict, Field, StrictBool
 from durable_worker import JobFailure
 from local_agent import execute_local_plan, needs_planning
 
 from local_registry import ModelRoute, active_route
 from local_inference import check_resident_capacity, BoundLocalInference, LocalChatRequest, LocalChatResult, LocalUnavailable, ContextProfile, PromptMeasurement, build_prompt_measurement, require_listener_profile, reserve_input, completion_payload, ORIGIN, enabled, model_token
 from local_run_contracts import local_database
-from knowledge_context import authorize_workspace
+from knowledge_context import authorize_workspace, confirm_context
 from workspace_entitlements import require_execution_entitlement
 from offline_api import Bearer
 
@@ -34,6 +34,9 @@ class StreamRequest(LocalChatRequest):
     model_config = ConfigDict(extra="forbid", frozen=True)
     request_id: UUID
     adaptive: StrictBool = False
+    use_documents: StrictBool = False
+    use_memories: StrictBool = False
+    collection: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 def pairs(items):
@@ -308,12 +311,24 @@ def install_local_stream(app, runtime, credentials, authenticated_user, client):
         origin,headers=credentials(authorization)
         if not local_database(origin):
             raise HTTPException(404,"Local stream unavailable")
+        from semantic_embeddings import semantic_enabled
+        selected = body.use_documents or body.use_memories
+        if selected and not semantic_enabled():
+            raise HTTPException(404, "Knowledge unavailable")
+        if body.collection and not body.use_documents:
+            raise HTTPException(400, "Document selection required")
+        refs, memories = [], []
+
         async def authorize(upstream,actor):
             if await authenticated_user(upstream,headers)!=actor:
                 raise HTTPException(403,"Caller changed")
             await authorize_workspace(upstream,headers,body.workspace_id,actor)
             await require_execution_entitlement(upstream,headers,body.workspace_id,actor,
                                                 "local_inference",durable_required=True)
+            if body.use_documents:
+                await require_execution_entitlement(upstream,headers,body.workspace_id,actor,"knowledge")
+            if refs or memories:
+                await confirm_context(upstream,headers,body.workspace_id,refs,memories)
         try:
             async with asyncio.timeout(8),client(origin) as upstream:
                 actor=await authenticated_user(upstream,headers)
@@ -328,9 +343,21 @@ def install_local_stream(app, runtime, credentials, authenticated_user, client):
             try:
                 async with asyncio.timeout(68),client(origin) as upstream:
                     await authorize(upstream,actor)
+                    prompt = body
+                    evidence = {}
+                    if selected:
+                        from local_api import ContextChatRequest, retrieve_context
+                        context = ContextChatRequest.model_validate(body.model_dump(exclude={"adaptive", "request_id"}))
+                        enriched, documents, saved = await retrieve_context(upstream, headers, context, actor)
+                        refs.extend(documents)
+                        memories.extend(saved)
+                        await authorize(upstream, actor)
+                        prompt = body.model_copy(update={"messages": enriched.messages})
+                        evidence = {"documents": [ref.model_dump(mode="json") for ref in refs],
+                                    "memory_ids": [str(item.id) for item in memories]}
                     last=monotonic()
                     async with aclosing(monitored_stream(
-                        runtime, body, lambda: authorize(upstream, actor), request
+                        runtime, prompt, lambda: authorize(upstream, actor), request
                     )) as stream:
                         async for value in stream:
                             if await request.is_disconnected():
@@ -345,7 +372,7 @@ def install_local_stream(app, runtime, credentials, authenticated_user, client):
                             if isinstance(value,str):
                                 yield frame("delta",{**binding,"sequence":sequence,"text":value})
                             else:
-                                yield frame("complete",{**binding,"sequence":sequence,
+                                yield frame("complete",{**binding,**evidence,"sequence":sequence,
                                     "result":value.model_dump(mode="json",exclude_none=True)})
                                 return
             except (JobFailure,LocalUnavailable,HTTPException,TimeoutError,httpx.HTTPError,ValueError,TypeError,AttributeError):

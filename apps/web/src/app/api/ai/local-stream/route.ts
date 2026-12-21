@@ -8,6 +8,9 @@ const input = z
   .object({
     workspace_id: z.string().uuid(),
     request_id: z.string().uuid(),
+    use_documents: z.boolean().optional(),
+    use_memories: z.boolean().optional(),
+    collection: z.string().trim().min(1).max(80).optional(),
     prompt: z.string().min(1).max(8000),
     max_output: z.number().int().min(1).max(512),
   })
@@ -69,6 +72,9 @@ export async function POST(request: Request) {
         },
         body: JSON.stringify({
           adaptive: true,
+          use_documents: command.use_documents,
+          use_memories: command.use_memories,
+          collection: command.collection,
           workspace_id: command.workspace_id,
           request_id: command.request_id,
           messages: [{ role: 'user', content: command.prompt }],

@@ -260,6 +260,9 @@ export default function LocalWorkspace({
         {
           workspace_id: workspaceId,
           request_id: crypto.randomUUID(),
+          use_documents: documents,
+          use_memories: memories,
+          collection: documents && collection.trim() ? collection.trim() : undefined,
           prompt,
           max_output: maximum,
         },
@@ -269,7 +272,7 @@ export default function LocalWorkspace({
         },
       );
       if (!abort.signal.aborted)
-        setDirect({ result, documents: [], memory_ids: [] });
+        setDirect(result);
     } catch {
       if (!abort.signal.aborted)
         setNotice(
@@ -408,7 +411,7 @@ export default function LocalWorkspace({
                 ? { collection: collection.trim() }
                 : {}),
             });
-          } else if (mode === 'chat' && !documents && !memories && !tool) {
+          } else if (mode === 'chat' && !tool) {
             void sendStream();
           } else {
             void send({
