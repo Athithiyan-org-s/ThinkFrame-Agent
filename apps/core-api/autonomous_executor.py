@@ -24,7 +24,7 @@ All operations are caller-authenticated, workspace-scoped, and PostgreSQL-author
 No Ollama dependency. No production inference transport.
 """
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Literal, Optional
@@ -39,9 +39,9 @@ from offline_api import Bearer
 # Import infrastructure modules for real integration
 from objective_intake import ObjectiveRecord, read_objective as read_objective_record
 from model_router import ModelRouter
-from hf_models import get_model_registry
+from local_inference import LocalUnavailable
 from compute_optimizer import get_compute_optimizer
-from agent_team import TeamRegistry, get_team_registry, TeamRole, TeamMember, TeamDefinition
+from agent_team import TeamRegistry, _team_registry, TeamRole, TeamMember, TeamDefinition
 from memory_system import search_memory_content as search_persistent_memory
 from mcp_tools import execute_mcp_tool, list_mcp_tools
 from aai_execution import (
@@ -122,10 +122,10 @@ class ExecutionCommand(BaseModel):
         "retry_execution", "list_executions", "get_execution_evidence"
     ]
     objective_id: UUID | None = None
-    max_steps: int = field(default=25, ge=1, le=100)
-    max_output_bytes: int = field(default=65536, ge=1024, le=1048576)
-    allow_replan: bool = field(default=True)
-    require_consent: bool = field(default=True)
+    max_steps: int = Field(default=25, ge=1, le=100)
+    max_output_bytes: int = Field(default=65536, ge=1024, le=1048576)
+    allow_replan: bool = Field(default=True)
+    require_consent: bool = Field(default=True)
 
 
 class ExecutionStepRecord(BaseModel):
@@ -146,14 +146,14 @@ class ExecutionRecord(BaseModel):
     objective_id: UUID | None = None
     state: ExecutionState
     current_step: ExecutionStep | None = None
-    steps: list[ExecutionStepRecord] = field(default_factory=list)
-    total_units: int = field(default=0, ge=0)
-    total_output_bytes: int = field(default=0, ge=0)
+    steps: list[ExecutionStepRecord] = Field(default_factory=list)
+    total_units: int = Field(default=0, ge=0)
+    total_output_bytes: int = Field(default=0, ge=0)
     created_at: datetime
     updated_at: datetime
     completed_at: datetime | None = None
     final_output: str | None = None
-    cancellation_requested: bool = field(default=False)
+    cancellation_requested: bool = Field(default=False)
 
 
 @dataclass(frozen=True)
@@ -232,7 +232,7 @@ class AutonomousExecutor:
             record = self._executions.get(execution_id)
             if record is None:
                 raise HTTPException(404, "Execution not found")
-            if record.workspace_id != workspace_id:
+            if record.workspace_id != workspace_id or record.actor_id != actor_id:
                 raise HTTPException(403, "Execution workspace mismatch")
             return record
 
@@ -280,7 +280,7 @@ class AutonomousExecutor:
             record = self._executions.get(execution_id)
             if record is None:
                 raise HTTPException(404, "Execution not found")
-            if record.workspace_id != workspace_id:
+            if record.workspace_id != workspace_id or record.actor_id != actor_id:
                 raise HTTPException(403, "Execution workspace mismatch")
             if record.cancellation_requested:
                 record.state = ExecutionState.cancelled
@@ -349,7 +349,7 @@ class AutonomousExecutor:
             record = self._executions.get(execution_id)
             if record is None:
                 raise HTTPException(404, "Execution not found")
-            if record.workspace_id != workspace_id:
+            if record.workspace_id != workspace_id or record.actor_id != actor_id:
                 raise HTTPException(403, "Execution workspace mismatch")
             record.cancellation_requested = True
             record.updated_at = datetime.now(timezone.utc)
@@ -369,7 +369,7 @@ class AutonomousExecutor:
             record = self._executions.get(execution_id)
             if record is None:
                 raise HTTPException(404, "Execution not found")
-            if record.workspace_id != workspace_id:
+            if record.workspace_id != workspace_id or record.actor_id != actor_id:
                 raise HTTPException(403, "Execution workspace mismatch")
             if record.state != ExecutionState.failed:
                 raise HTTPException(409, "Only failed executions can be retried")
@@ -395,7 +395,7 @@ class AutonomousExecutor:
             record = self._executions.get(execution_id)
             if record is None:
                 raise HTTPException(404, "Execution not found")
-            if record.workspace_id != workspace_id:
+            if record.workspace_id != workspace_id or record.actor_id != actor_id:
                 raise HTTPException(403, "Execution workspace mismatch")
 
             return {
@@ -1111,129 +1111,22 @@ class AutonomousExecutor:
                     objective_text = step.evidence.get("objective_text", "")
                     break
             
-            # Discover hardware profile
-            optimizer = await get_compute_optimizer()
-            profile = await optimizer.discover_hardware()
-            
-            # Route model for the task
-            router = None
-            try:
-                from model_router import ModelRouter
-                from hf_models import get_model_registry
-                registry = await get_model_registry()
-                router = ModelRouter(registry, optimizer)
-            except Exception:
-                pass
-            
-            allocation_info = {
-                "profile": {
-                    "gpu_available": profile.gpu.available,
-                    "gpu_name": profile.gpu.name,
-                    "total_vram_mb": profile.gpu.total_vram_bytes // (1024 * 1024) if profile.gpu.total_vram_bytes else 0,
-                    "free_vram_mb": profile.gpu.free_vram_bytes // (1024 * 1024) if profile.gpu.free_vram_bytes else 0,
-                    "cpu_cores": profile.cpu.logical_cores,
-                    "total_ram_mb": profile.cpu.total_ram_bytes // (1024 * 1024) if profile.cpu.total_ram_bytes else 0,
-                    "recommended_engine": profile.recommended_engine,
-                    "recommended_quantization": profile.recommended_quantization,
-                    "max_context_length": profile.max_context_length,
-                },
-                "model_selection": None,
-            }
-            
-            # Use model router if available
-            if router and objective_text:
-                try:
-                    routing_decision = await router.route_model(
-                        task_type="general",
-                        instructions=objective_text,
-                        context_length=2048,
-                        workspace_id=workspace_id,
-                        actor_id=actor_id,
-                        privacy="local_only",
-                    )
-                    allocation_info["model_selection"] = {
-                        "selected_model": routing_decision.selected_model.model_id,
-                        "selected_alias": routing_decision.selected_model.alias,
-                        "reasoning": routing_decision.reasoning,
-                        "confidence": routing_decision.confidence,
-                        "estimated_latency_ms": routing_decision.estimated_latency_ms,
-                        "estimated_vram_mb": routing_decision.estimated_vram_mb,
-                    }
-                except Exception as route_exc:
-                    allocation_info["model_selection"] = {"error": str(route_exc)}
-            
-            # Estimate memory for a default model
-            try:
-                mem_estimate = await optimizer.estimate_model_memory(
-                    profile=profile,
-                    model_params_b=7,  # Default 7B model
-                    quantization="Q4_K_M",
-                    context_length=2048,
-                )
-                allocation_info["memory_estimate"] = mem_estimate
-                
-                # Check resource availability
-                required_bytes = mem_estimate.get("total_required_bytes", 0)
-                availability = await optimizer.check_resource_availability(profile, required_bytes)
-                allocation_info["resource_availability"] = availability
-                
-                resources_ok = availability.get("can_load", False)
-            except Exception as mem_exc:
-                resources_ok = False
-                allocation_info["memory_error"] = str(mem_exc)
-            
-            # Initialize AAI TeamAllocator for team-based resource allocation
-            try:
-                from uuid import UUID
-                import httpx
-                # Create integrations for AAI components
-                # Note: In real implementation, these would come from the request context
-                # For now we use the existing infrastructure
-                pass
-            except Exception:
-                pass
-            
-            if not resources_ok:
-                return {
-                    "result": "Insufficient resources for model allocation.",
-                    "evidence": {
-                        "workspace_id": workspace_id,
-                        "actor_id": actor_id,
-                        "step": "allocate_resources",
-                        "resources_allocated": False,
-                        "allocation": allocation_info,
-                    },
-                    "units_consumed": 1,
-                    "output_bytes": 0,
-                    "next_state": ExecutionState.blocked,
-                }
-            
+            if context is None or not objective_text:
+                raise ValueError("Missing caller or objective")
+            selection = await _resident_preview(context, objective_text)
             return {
-                "result": f"Resources allocated: {allocation_info['profile']['recommended_engine']} on {'GPU' if allocation_info['profile']['gpu_available'] else 'CPU'}.",
-                "evidence": {
-                    "workspace_id": workspace_id,
-                    "actor_id": actor_id,
-                    "step": "allocate_resources",
-                    "resources_allocated": True,
-                    "allocation": allocation_info,
-                },
-                "units_consumed": 1,
-                "output_bytes": 0,
-                "next_state": ExecutionState.selecting_specialists,
-            }
-        except Exception as exc:
-            return {
-                "result": f"Resource allocation error: {str(exc)}",
-                "evidence": {
-                    "workspace_id": workspace_id,
-                    "actor_id": actor_id,
-                    "step": "allocate_resources",
-                    "resources_allocated": False,
-                    "error": str(exc),
-                },
-                "units_consumed": 1,
-                "output_bytes": 0,
+                "result": "Live local deployment identified. Dispatch must reserve resources.",
+                "evidence": {"workspace_id": workspace_id, "actor_id": actor_id,
+                             "step": "allocate_resources", "resources_allocated": False,
+                             "model_selection": selection},
+                "units_consumed": 1, "output_bytes": 0,
                 "next_state": ExecutionState.blocked,
+            }
+        except (ValueError, PermissionError, LocalUnavailable, OSError, KeyError):
+            return {
+                "result": "Authorized local deployment unavailable.",
+                "evidence": {"step": "allocate_resources", "resources_allocated": False},
+                "units_consumed": 1, "output_bytes": 0, "next_state": ExecutionState.blocked,
             }
 
     async def _step_select_specialists(
@@ -1276,7 +1169,7 @@ class AutonomousExecutor:
                 required_roles = ["researcher", "analyst", "coder"]
             
             # Get team registry and register team
-            registry = await get_team_registry()
+            registry = _team_registry
             team_id = f"exec-{record.id[:8]}"
             
             try:
@@ -1893,7 +1786,42 @@ async def get_autonomous_executor() -> AutonomousExecutor:
     return _executor
 
 
-async def install_autonomous_executor_routes(app, credentials, authenticated_user, client):
+class RoutePreview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workspace_id: UUID
+    objective_id: UUID
+
+
+async def _resident_preview(context, text):
+    router = ModelRouter(None, await get_compute_optimizer())
+    decision = await router.route_model("general", text, 1, str(context.workspace), str(context.actor))
+    return {"engine": decision.selected_model.engine, "device": decision.device,
+            "input_tokens": decision.input_tokens, "output_reserved": decision.output_reserved,
+            "context_limit": decision.selected_model.context_length, "capacity_reserved": False}
+
+
+def install_autonomous_executor_routes(app, credentials, authenticated_user, client):
+    """Expose read-only routing. Legacy actions stay outside the registered API."""
+    @app.post("/v1/autonomous/model-route")
+    async def preview(command: RoutePreview, authorization: Bearer):
+        origin, headers = credentials(authorization)
+        try:
+            async with asyncio.timeout(20), client(origin) as upstream:
+                actor = await authenticated_user(upstream, headers)
+                objective = await read_objective_record(
+                    upstream, headers, actor, str(command.workspace_id), str(command.objective_id)
+                )
+                if objective is None:
+                    raise HTTPException(404, "Objective unavailable")
+                context = ExecutionContext(upstream=upstream, headers=headers, workspace=command.workspace_id, actor=actor)
+                return await _resident_preview(context, objective.objective_text)
+        except PermissionError:
+            raise HTTPException(403, "Local catalog permission required") from None
+        except (ValueError, OSError, KeyError, LocalUnavailable, httpx.HTTPError, TimeoutError):
+            raise HTTPException(409, "Approved local route unavailable") from None
+
+
+async def _install_legacy_executor_routes(app, credentials, authenticated_user, client):
     """Install autonomous execution API routes."""
     executor = await get_autonomous_executor()
 

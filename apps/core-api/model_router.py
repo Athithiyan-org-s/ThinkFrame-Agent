@@ -8,9 +8,12 @@ availability, and execution budget.
 
 No mandatory Fast/Standard/Deep reasoning selectors. Automatic selection only.
 """
-import asyncio
+import os
+import time
 from dataclasses import dataclass
-from typing import Literal
+from local_registry import active_route, RegisteredRoute
+from local_inference import LocalInference, LocalChatRequest
+from provider_contracts import Message
 from uuid import UUID
 
 
@@ -21,7 +24,7 @@ class ModelCandidate:
     engine: str
     model_type: str
     format: str
-    size_bytes: int
+    size_bytes: int | None
     context_length: int | None
     capabilities: list[str]
     gpu_required: bool
@@ -37,6 +40,9 @@ class RoutingDecision:
     alternatives: list[ModelCandidate]
     estimated_latency_ms: int | None
     estimated_vram_mb: int | None
+    device: str
+    input_tokens: int
+    output_reserved: int
 
 
 class ModelRouter:
@@ -83,181 +89,55 @@ class ModelRouter:
         budget_tokens: int | None = None,
         deadline_ms: int | None = None,
     ) -> RoutingDecision:
-        """Automatically select the best model for a task."""
-        # Step 1: Determine task complexity
-        complexity = self._assess_complexity(instructions)
-
-        # Step 2: Get available models
-        models = self._registry.get_compatible_models(
-            model_type=self._infer_model_type(task_type),
-            engine=None,
-            cpu_only=(privacy == "local_only"),
-        )
-
-        if not models:
-            raise ValueError("No compatible models available")
-
-        # Step 3: Filter by context length
-        models = [m for m in models if m.context_length is None or m.context_length >= context_length]
-
-        if not models:
-            raise ValueError("No models with sufficient context capacity")
-
-        # Step 4: Score each model
-        scored = []
-        for model in models:
-            score = self._score_model(model, complexity, context_length, privacy, budget_tokens, deadline_ms)
-            scored.append((model, score))
-
-        # Step 5: Sort by score descending
-        scored.sort(key=lambda x: x[1], reverse=True)
-
-        selected = scored[0][0]
-        alternatives = [m for m, _ in scored[1:4]]  # Top 3 alternatives
-
-        # Step 6: Estimate latency and VRAM
-        estimated_latency = self._estimate_latency(selected, complexity)
-        estimated_vram = model.size_bytes // (1024 * 1024) if model.size_bytes else None
-
+        """Probe the authorized resident text listener. This never reserves a slot."""
+        started = time.monotonic()
+        workspace = UUID(str(workspace_id))
+        actor = UUID(str(actor_id))
+        allowed = os.getenv("THINKFRAME_MODEL_CATALOG_ACTORS", "").split(",")
+        if str(actor) not in {item.strip() for item in allowed}:
+            raise PermissionError("Catalog permission required")
+        if privacy != "local_only" or task_type not in {*self.TASK_CAPABILITY_MAP, "general", "chat", "debugging", "text_generation"}:
+            raise ValueError("Unsupported local route")
+        if context_length < 1 or (budget_tokens is not None and budget_tokens < 2):
+            raise ValueError("Invalid request budget")
+        route = active_route(workspace)
+        if not isinstance(route, RegisteredRoute):
+            raise ValueError("Registered deployment required")
+        output = min(256, route.max_output, budget_tokens - 1 if budget_tokens else 256)
+        request = LocalChatRequest(workspace_id=workspace, messages=[Message(role="user", content=instructions)],
+                                   max_output_tokens=output)
+        runtime = LocalInference()
+        profile = await runtime.listener_profile(route.alias)
+        if profile is None or profile.effective < context_length:
+            raise ValueError("Insufficient loaded context")
+        measurement = await runtime.measure_prompt(request, route, profile)
+        if budget_tokens is not None and measurement.input_tokens + output > budget_tokens:
+            raise ValueError("Prompt exceeds authorized budget")
+        hardware = await self._optimizer.discover_hardware()
+        if not hardware.cpu.available or hardware.cpu.logical_cores < 1 or (hardware.cpu.available_ram_bytes or 0) < 128 * 1024**2:
+            raise ValueError("Insufficient CPU or RAM headroom")
+        if route.device == "cuda":
+            gpu = hardware.gpu
+            if (not gpu.available or gpu.device_id != route.device_identity
+                    or (gpu.free_vram_bytes or 0) < 64 * 1024**2):
+                raise ValueError("GPU unavailable or under pressure")
+        if active_route(workspace, output) != route:
+            raise ValueError("Deployment changed")
+        history = self._latency_history.get(route.alias, [])
+        latency = int(sum(history) / len(history)) if history else None
+        if deadline_ms is not None and (latency is None or (time.monotonic() - started) * 1000 + latency > deadline_ms):
+            raise ValueError("Deadline cannot be substantiated")
+        model = ModelCandidate(route.alias, route.alias, route.engine, "text_generation",
+                               "gguf" if route.engine == "llama.cpp" else "registered",
+                               None, profile.effective, ["text_generation", "chat_completion"],
+                               route.device == "cuda", route.device == "cpu", None)
         return RoutingDecision(
-            selected_model=selected,
-            reasoning=self._explain_selection(selected, complexity, context_length),
-            confidence=min(0.95, scored[0][1] / 100.0),
-            alternatives=alternatives,
-            estimated_latency_ms=estimated_latency,
-            estimated_vram_mb=estimated_vram,
+            selected_model=model, alternatives=[],
+            reasoning="Only authorized resident text deployment with measured context and device headroom",
+            confidence=self._reliability_scores.get(route.alias, 0.0),
+            estimated_latency_ms=latency, estimated_vram_mb=None, device=route.device,
+            input_tokens=measurement.input_tokens, output_reserved=output,
         )
-
-    def _assess_complexity(self, instructions: str) -> str:
-        """Assess task complexity from instructions."""
-        text = instructions.lower()
-        scores = {}
-        for task_type, keywords in self.COMPLEXITY_KEYWORDS.items():
-            score = sum(1 for kw in keywords if kw in text)
-            if score > 0:
-                scores[task_type] = score
-
-        if not scores:
-            return "simple"
-
-        max_score = max(scores.values())
-        if max_score >= 3:
-            return "complex"
-        elif max_score == 2:
-            return "moderate"
-        else:
-            return "simple"
-
-    def _infer_model_type(self, task_type: str) -> str:
-        """Infer model type from task type."""
-        type_map = {
-            "reasoning": "text_generation",
-            "coding": "text_generation",
-            "mathematics": "text_generation",
-            "research": "text_generation",
-            "data_analysis": "text_generation",
-            "creative": "text_generation",
-            "document": "text_generation",
-            "writing": "text_generation",
-        }
-        return type_map.get(task_type, "text_generation")
-
-    def _score_model(
-        self,
-        model: ModelCandidate,
-        complexity: str,
-        context_length: int,
-        privacy: str,
-        budget_tokens: int | None,
-        deadline_ms: int | None,
-    ) -> float:
-        """Score a model (0-100) for the given task."""
-        score = 50.0  # Base score
-
-        # Capability match
-        required_caps = self.TASK_CAPABILITY_MAP.get("reasoning", ["text_generation"])
-        cap_match = sum(1 for cap in required_caps if cap in model.capabilities)
-        score += (cap_match / len(required_caps)) * 20.0
-
-        # Context length fit
-        if model.context_length:
-            if model.context_length >= context_length * 2:
-                score += 15.0
-            elif model.context_length >= context_length:
-                score += 10.0
-            else:
-                score -= 20.0
-
-        # Hardware compatibility
-        if model.cpu_compatible:
-            score += 10.0
-        if model.gpu_required and not model.cpu_compatible:
-            score -= 10.0  # GPU-only models are less flexible
-
-        # Reliability score
-        reliability = self._reliability_scores.get(model.model_id, 0.5)
-        score += reliability * 15.0
-
-        # Latency history
-        latencies = self._latency_history.get(model.model_id, [])
-        if latencies:
-            avg_latency = sum(latencies) / len(latencies)
-            if avg_latency < 1000:
-                score += 10.0
-            elif avg_latency < 3000:
-                score += 5.0
-            else:
-                score -= 5.0
-
-        # Budget check
-        if budget_tokens and model.size_bytes:
-            estimated_tokens = model.size_bytes // 1000  # Rough estimate
-            if estimated_tokens > budget_tokens:
-                score -= 30.0
-
-        return max(0.0, min(100.0, score))
-
-    def _estimate_latency(self, model: ModelCandidate, complexity: str) -> int | None:
-        """Estimate inference latency in milliseconds."""
-        base_latency = 500  # Base 500ms
-
-        # Adjust for model size
-        if model.size_bytes:
-            if model.size_bytes > 7 * 1024**3:  # >7B parameters
-                base_latency *= 2
-            elif model.size_bytes > 3 * 1024**3:  # >3B parameters
-                base_latency *= 1.5
-
-        # Adjust for complexity
-        complexity_multiplier = {"simple": 1.0, "moderate": 1.5, "complex": 2.5}
-        base_latency *= complexity_multiplier.get(complexity, 1.0)
-
-        # Adjust for engine
-        if model.engine == "llama.cpp":
-            base_latency *= 0.8  # llama.cpp is typically faster
-        elif model.engine == "diffusers":
-            base_latency *= 3.0  # Image generation is slower
-
-        return int(base_latency)
-
-    def _explain_selection(
-        self,
-        model: ModelCandidate,
-        complexity: str,
-        context_length: int,
-    ) -> str:
-        """Generate human-readable explanation for model selection."""
-        parts = [
-            f"Selected {model.model_id} ({model.alias})",
-            f"Engine: {model.engine}",
-            f"Task complexity: {complexity}",
-            f"Context: {context_length} tokens",
-        ]
-        if model.quantization:
-            parts.append(f"Quantization: {model.quantization}")
-        if model.capabilities:
-            parts.append(f"Capabilities: {', '.join(model.capabilities)}")
-        return "; ".join(parts)
 
     def record_inference_result(
         self,
@@ -311,7 +191,8 @@ async def get_model_router(
     compute_optimizer,
 ) -> ModelRouter:
     global _model_router
-    if _model_router is None:
+    if (_model_router is None or _model_router._registry is not model_registry
+            or _model_router._optimizer is not compute_optimizer):
         _model_router = ModelRouter(model_registry, compute_optimizer)
     return _model_router
 
