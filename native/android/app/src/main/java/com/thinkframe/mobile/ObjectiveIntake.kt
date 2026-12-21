@@ -158,7 +158,8 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                             return@LaunchedEffect
                         }
                     }
-                    routeNotice = "Stopped waiting for the switch. Check local model fit before retrying."
+                    if (currentOwner !== owner || id != target || tracking != ticket) return@LaunchedEffect
+                    routeNotice = "Progress monitoring ended. The switch may still be running. Check local model fit before retrying."
                     tracking = null
                 } catch (error: CancellationException) {
                     throw error
@@ -222,6 +223,49 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 }
             }, enabled = !pending && tracking == null) { Text("Check local model fit") }
             if (routeNotice.isNotEmpty()) Text(routeNotice)
+            tracking?.let { ticket ->
+                var confirmCancel by remember(owner, target, version, routeActor, ticket) { mutableStateOf(false) }
+                OutlinedButton({ confirmCancel = true }, enabled = !pending) { Text("Cancel model switch") }
+                if (confirmCancel) AlertDialog(
+                    onDismissRequest = { confirmCancel = false },
+                    title = { Text("Request cancellation of this switch?") },
+                    text = { Text("Ask the supervisor to select the previous model again. A switch that has completed or is shared with another request cannot be cancelled here.") },
+                    confirmButton = {
+                        Button(onClick = {
+                            confirmCancel = false
+                            if (pending || currentOwner !== owner || intake !== retained || id != target ||
+                                tracking != ticket) return@Button
+                            pending = true
+                            tracking = null
+                            routeNotice = "Requesting switch cancellation…"
+                            scope.launch {
+                                try {
+                                    val receipt = JSONObject(api.templateCommand(workspace, routeActor, "modelTransition",
+                                        JSONObject().put("objective_id", target).put("transition_id", ticket).put("cancel", true)))
+                                    require(api.approvalIdentity() == routeActor)
+                                    currentCoroutineContext().ensureActive()
+                                    if (currentOwner === owner && intake === retained && id == target) {
+                                        routeNotice = when (receipt.opt("state")) {
+                                            "cancellation_requested" -> "Cancellation requested. Check local model fit to confirm which model is loaded."
+                                            "superseded" -> "The selection or objective changed. Check local model fit again."
+                                            else -> error("Unexpected switch cancellation response")
+                                        }
+                                    }
+                                } catch (error: CancellationException) {
+                                    throw error
+                                } catch (_: Exception) {
+                                    currentCoroutineContext().ensureActive()
+                                    if (currentOwner === owner && intake === retained && id == target)
+                                        routeNotice = "Cancellation unconfirmed. The switch may still be running. Check local model fit before retrying."
+                                } finally {
+                                    if (currentOwner === owner) pending = false
+                                }
+                            }
+                        }, enabled = !pending) { Text("Request cancellation") }
+                    },
+                    dismissButton = { TextButton({ confirmCancel = false }) { Text("Keep switching") } }
+                )
+            }
             val terminal = runState in setOf("succeeded", "completed", "failed", "cancelled", "canceled", "expired")
             fun modelCommand(operation: String) {
                 if (pending || currentOwner !== owner || intake !== retained || id != target) return

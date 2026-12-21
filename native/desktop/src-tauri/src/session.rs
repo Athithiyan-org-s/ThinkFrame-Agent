@@ -416,8 +416,11 @@ pub(crate) async fn desktop_request(window:WebviewWindow,state:State<'_,DesktopS
             if resource=="objectiveModelPrepare" {"/v1/autonomous/model-prepare"}
             else {"/v1/autonomous/model-dispatch"}
         },
-        "objectiveModelTransition"=>{
-            if payload.as_object().is_none_or(|fields|fields.len()!=2)
+        "objectiveModelTransition"|"objectiveModelCancel"=>{
+            let cancelling=resource=="objectiveModelCancel";
+            let field_count=if cancelling {3} else {2};
+            if payload.as_object().is_none_or(|fields|fields.len()!=field_count)
+                || (cancelling && payload["cancel"]!=true)
                 || !payload["objective_id"].as_str().is_some_and(uuid)
                 || !payload["transition_id"].as_str().is_some_and(transition_digest){
                 return Err(INVALID.into());
@@ -474,6 +477,13 @@ pub(crate) async fn desktop_request(window:WebviewWindow,state:State<'_,DesktopS
             return Err(UNAVAILABLE.into());
         }
         return Ok(json!({"state":"requested","transition_id":receipt["transition_id"]}));
+    }
+    if resource=="objectiveModelCancel" {
+        let receipt=read(request.timeout(Duration::from_secs(25)),4096).await?;
+        if !matches!(receipt["state"].as_str(),Some("cancellation_requested"|"superseded")){
+            return Err(UNAVAILABLE.into());
+        }
+        return Ok(json!({"state":receipt["state"]}));
     }
     if resource=="objectiveModelTransition" {
         let receipt=read(request.timeout(Duration::from_secs(25)),4096).await?;

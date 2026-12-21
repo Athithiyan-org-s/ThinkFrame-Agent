@@ -2014,8 +2014,11 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             exact(values, 'op', 'id', 'confirm')
             if values['confirm'] != 'yes':
                 raise HTTPException(403, 'Confirm cancellation')
-        elif operation == 'model_transition':
-            exact(values, 'op', 'id', 'version', 'transition_id')
+        elif operation in ('model_transition', 'cancel_transition'):
+            exact(values, 'op', 'id', 'version', 'transition_id',
+                  *(('confirmed',) if operation == 'cancel_transition' else ()))
+            if operation == 'cancel_transition' and values['confirmed'] != 'yes':
+                raise HTTPException(403, 'Confirm model switch cancellation')
             if not re.fullmatch('[0-9a-f]{64}', values['transition_id']):
                 invalid()
             body['operation'] = 'read'
@@ -2113,22 +2116,27 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 'objective_version': version, 'route_token': values['route_token']}))
             if reply.get('state') != 'requested':
                 bad_core()
-        if operation in ('model_prepare', 'model_transition'):
+        if operation in ('model_prepare', 'model_transition', 'cancel_transition'):
             if integer(values['version'], 1, 16) != version:
                 raise HTTPException(409, 'Review the current revision')
             ticket = reply.get('transition_id') if operation == 'model_prepare' else values['transition_id']
             if not isinstance(ticket, str) or not re.fullmatch('[0-9a-f]{64}', ticket):
                 bad_core()
-            if operation == 'model_transition':
+            if operation != 'model_prepare':
                 reply = record(await invoke(session, 'POST', '/v1/autonomous/model-transition', {
-                    'workspace_id': workspace, 'objective_id': identity, 'transition_id': ticket}))
+                    'workspace_id': workspace, 'objective_id': identity, 'transition_id': ticket,
+                    'cancel': operation == 'cancel_transition'}))
             phase = reply.get('state')
-            if phase not in ('requested', 'draining', 'loading', 'ready', 'restored', 'superseded', 'failed'):
+            if phase not in ('requested', 'draining', 'loading', 'ready', 'restored', 'superseded', 'failed', 'cancellation_requested'):
                 bad_core()
             content += '<p role="status">Model switch · ' + e(phase) + '. Check model fit again before execution.</p>'
             if phase in ('requested', 'draining', 'loading'):
                 content += action(request, path, fields_for('model_transition') + with_version
                                   + hidden('transition_id', ticket), 'Refresh switch status')
+                content += action(request, path, fields_for('cancel_transition') + with_version
+                                  + hidden('transition_id', ticket)
+                                  + '<label><input type="checkbox" name="confirmed" value="yes" required>'
+                                  + 'Request restoration of the previous model.</label>', 'Cancel pending switch')
         if operation in ('model_dispatch', 'model_status', 'model_cancel'):
             if operation == 'model_dispatch':
                 if integer(values['version'], 1, 16) != version:

@@ -197,23 +197,57 @@ function objectiveIntake(){
         failed:"Switch failed. Check local model fit before retrying."
       };
       fit.textContent=messages.requested;
-      while(observing()){
-        await new Promise(resolve=>window.setTimeout(resolve,2500));
-        if(!observing())return;
-        if(performance.now()>=deadline){
-          fit.textContent="Progress monitoring timed out. The switch may continue. Check local model fit again.";
-          return;
-        }
-        try{
-          const {state}=await call("objectiveModelTransition",{objective_id:result.id,transition_id});
+      const cancellation=document.createElement("div");
+      dispatch.append(cancellation);
+      const pending=()=>observing()&&cancellation.isConnected&&performance.now()<deadline;
+      function offerCancellation(){
+        cancellation.replaceChildren();
+        button(cancellation,"Cancel model switch",async()=>{
+          if(!pending())return;
+          cancellation.replaceChildren();
+          text(cancellation,"Request the previous model again? Only the owner of an unshared pending switch can cancel it. Restoration may take time.");
+          button(cancellation,"Confirm cancellation",async()=>{
+            if(!pending())return;
+            const cancelling=++review;
+            cancellation.remove();
+            fit.textContent="Requesting cancellation…";
+            try{
+              const {state}=await call("objectiveModelCancel",{objective_id:result.id,transition_id,cancel:true});
+              if(!sameObjective()||review!==cancelling)return;
+              if(state==="superseded")fit.textContent=messages.superseded;
+              else if(state==="cancellation_requested"){
+                fit.textContent="Cancellation requested. Check local model fit to confirm which model is ready.";
+              }else throw Error();
+            }catch{
+              if(sameObjective()&&review===cancelling)
+                fit.textContent="Cancellation unconfirmed. The switch may be shared or complete. Check local model fit.";
+            }
+          });
+          button(cancellation,"Continue switching",async()=>{if(pending())offerCancellation();});
+        });
+      }
+      offerCancellation();
+      try{
+        while(observing()){
+          await new Promise(resolve=>window.setTimeout(resolve,2500));
           if(!observing())return;
-          if(typeof state!=="string"||!Object.hasOwn(messages,state))throw Error();
-          if(fit.textContent!==messages[state])fit.textContent=messages[state];
-          if(!["requested","draining","loading"].includes(state))return;
-        }catch{
-          if(observing())fit.textContent="Switch progress unavailable. Check local model fit before retrying.";
-          return;
+          if(performance.now()>=deadline){
+            fit.textContent="Progress monitoring timed out. The switch may continue. Check local model fit again.";
+            return;
+          }
+          try{
+            const {state}=await call("objectiveModelTransition",{objective_id:result.id,transition_id});
+            if(!observing())return;
+            if(typeof state!=="string"||!Object.hasOwn(messages,state))throw Error();
+            if(fit.textContent!==messages[state])fit.textContent=messages[state];
+            if(!["requested","draining","loading"].includes(state))return;
+          }catch{
+            if(observing())fit.textContent="Switch progress unavailable. Check local model fit before retrying.";
+            return;
+          }
         }
+      }finally{
+        cancellation.remove();
       }
     }
     button(view,"Check local model fit",async()=>{

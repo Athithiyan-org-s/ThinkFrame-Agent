@@ -139,6 +139,7 @@ struct ObjectiveIntake: View {
     @State private var localPreview: LocalRoutePreview?
     @State private var switchReview: String?
     @State private var transition: ModelTransition?
+    @State private var cancellationReview: ModelTransition?
     @State private var transitionMessage = ""
     @State private var dispatch: ObjectiveDispatch?
     @State private var dispatchActor: UUID?
@@ -351,10 +352,11 @@ struct ObjectiveIntake: View {
             selected = nil
             selectedRoute = nil
         }
-        .onDisappear { switchReview = nil; localPreview = nil; generation = UUID(); pending?.cancel(); pending = nil }
+        .onDisappear { cancellationReview = nil; switchReview = nil; localPreview = nil; generation = UUID(); pending?.cancel(); pending = nil }
     }
 
     private func resetDispatch() {
+        cancellationReview = nil
         transition = nil
         transitionMessage = ""
         switchReview = nil; localPreview = nil
@@ -369,6 +371,17 @@ struct ObjectiveIntake: View {
            current.objective == saved.id, current.version == version {
             ProgressView(transitionMessage)
                 .task(id: current.id) { await followTransition(current) }
+            Button("Cancel pending switch", role: .destructive) { cancellationReview = current }
+                .confirmationDialog("Cancel the pending model switch?", isPresented: Binding(
+                    get: { cancellationReview == current },
+                    set: { if !$0 { cancellationReview = nil } }),
+                    titleVisibility: .visible) {
+                    Button("Request cancellation", role: .destructive) {
+                        cancelTransition(current)
+                    }
+                } message: {
+                    Text("Request the previous model on the shared listener. The server may decline if another request depends on this switch or it has already completed.")
+                }
             Button("Stop tracking switch") {
                 transition = nil
                 notice = "Tracking stopped. The shared switch may still complete. Check model fit again."
@@ -512,6 +525,46 @@ struct ObjectiveIntake: View {
                         ? "Switch outcome unknown. Check local model fit before another action."
                         : "Could not confirm the operation. Check local run history before retrying."
                 }
+            }
+        }
+    }
+
+    @MainActor private func cancelTransition(_ current: ModelTransition) {
+        guard pending == nil, transition == current, view?.actor_id == current.actor,
+              view?.workspace_id == workspace, view?.id == current.objective,
+              view?.version == current.version, UUID(uuidString: id) == current.objective else { return }
+        let epoch = generation
+        // Retire the polling task before submitting the confirmed mutation once.
+        transition = nil
+        cancellationReview = nil
+        notice = "Requesting switch cancellation…"
+        pending = Task {
+            defer { if generation == epoch { pending = nil } }
+            func inScope() -> Bool {
+                !Task.isCancelled && generation == epoch && view?.actor_id == current.actor &&
+                view?.workspace_id == workspace && view?.id == current.objective &&
+                view?.version == current.version && UUID(uuidString: id) == current.objective
+            }
+            do {
+                struct Receipt: Decodable { let state: String }
+                guard inScope() else { return }
+                let data = try await api.templateCommand(workspace, current.actor, "modelTransition",
+                    ["objective_id": current.objective.uuidString.lowercased(),
+                     "transition_id": current.id, "cancel": true])
+                let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+                guard try await api.approvalIdentity() == current.actor else { throw APIError.denied }
+                guard inScope() else { return }
+                switch receipt.state {
+                case "cancellation_requested":
+                    notice = "Cancellation requested. Check model fit again to confirm the loaded model."
+                case "superseded":
+                    notice = "The selection or objective changed. Check model fit again."
+                default:
+                    throw APIError.invalidResponse
+                }
+            } catch {
+                guard inScope() else { return }
+                notice = "Cancellation could not be confirmed. The switch may still complete. Check model fit again."
             }
         }
     }
