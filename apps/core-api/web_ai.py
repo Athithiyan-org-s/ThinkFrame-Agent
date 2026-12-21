@@ -2014,8 +2014,9 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             exact(values, 'op', 'id', 'confirm')
             if values['confirm'] != 'yes':
                 raise HTTPException(403, 'Confirm cancellation')
-        elif operation == 'read':
+        elif operation in ('read', 'model_route'):
             exact(values, 'op', 'id')
+            body['operation'] = 'read'
         else:
             invalid()
 
@@ -2055,6 +2056,21 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         content = objective_intake_controls(request, workspace)
         content += '<h2>Saved objective</h2><p><code>' + e(identity) + '</code> · ' + e(
             result['state'].replace('_', ' ')) + ' · revision ' + str(version) + '</p>'
+        content += action(request, path, fields_for('model_route'), 'Check local model fit')
+        if operation == 'model_route':
+            preview = record(await invoke(session, 'POST', '/v1/autonomous/model-route',
+                                          {'workspace_id': workspace, 'objective_id': identity}))
+            counts = [preview.get(name) for name in ('input_tokens', 'output_reserved', 'context_limit')]
+            if (preview.get('capacity_reserved') is not False
+                    or preview.get('engine') not in ('llama.cpp', 'transformers')
+                    or preview.get('device') not in ('cpu', 'cuda')
+                    or any(type(value) is not int or value <= 0 for value in counts)
+                    or counts[0] + counts[1] > counts[2]):
+                bad_core()
+            content += ('<p role="status">Local fit · ' + e(preview['engine']) + ' · '
+                        + e(preview['device'].upper()) + ' · ' + str(counts[0]) + ' input + '
+                        + str(counts[1]) + ' output tokens within a ' + str(counts[2])
+                        + ' token context. No capacity reserved.</p>')
         execution = result.get('execution') or {}
         if execution:
             content += '<p>Objective job ' + e(execution['id']) + ' · ' + e(execution['state'].replace('_', ' ')) + (
