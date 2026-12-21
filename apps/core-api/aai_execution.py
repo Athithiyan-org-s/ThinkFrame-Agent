@@ -189,8 +189,9 @@ class TeamAllocator:
     ) -> list[ExecutionResult]:
         """Execute allocated steps in parallel."""
         slots = {}
+        capacity = asyncio.Semaphore(max(1, min(4, getattr(integrations, "parallel_limit", 1))))
         async def run(agent, step):
-            async with slots.setdefault(agent.agent_id, asyncio.Lock()):
+            async with slots.setdefault(agent.agent_id, asyncio.Lock()), capacity:
                 return await self._execute_step(agent, step, integrations)
 
         tasks = []

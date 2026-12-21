@@ -351,7 +351,7 @@ class PlanBuilder:
                 },
                 "depends_on": [str(a) for a in (deliverable.get("after") or []) if a],
                 "estimated_tokens": max(1, intent.estimated_tokens // count),
-                "estimated_vram_mb": max(1, intent.estimated_vram_mb // count),
+                "estimated_vram_mb": 0 if source == "rust" else max(1, intent.estimated_vram_mb // count),
             })
         return steps
 

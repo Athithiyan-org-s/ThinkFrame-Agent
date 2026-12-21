@@ -72,10 +72,14 @@ class AAIRPC(WorkerRPC):
             try:
                 async with asyncio.timeout(5):
                     sample = await sample_capacity()
-                    return await super().__call__("aai_capacity_tick", {
+                    response = await super().__call__("aai_capacity_tick", {
                         "p_worker": str(self.worker_id), "p_host": str(self.host),
                         "p_sample": sample, "p_claim": claim,
                     })
+                    if not claim:
+                        self.parallel_limit = min(4, sample["cpu_count"],
+                                                  (sample["ram_free_mb"] or 0) // 128)
+                    return response
             except (TimeoutError, OSError, ValueError) as exc:
                 raise WorkerUnavailable("Capacity evidence unavailable") from exc
 
@@ -259,6 +263,12 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 return SimpleNamespace(success=False, result=None, error="AAI_TOOL_UNAVAILABLE")
 
         integrations.run_sandbox = run_sandbox
+        try:
+            if not await rpc.ready():
+                raise JobFailure("AAI_CAPACITY_UNAVAILABLE", retryable=True)
+        except WorkerUnavailable:
+            raise JobFailure("AAI_CAPACITY_UNKNOWN", retryable=True) from None
+        integrations.parallel_limit = rpc.parallel_limit
         orchestrator = AAIOrchestrator(integrations, require_persistence=True)
         try:
             bundle = await orchestrator.prepare_execution(
