@@ -290,7 +290,26 @@ def install_local_stream(app, runtime, credentials, authenticated_user, client):
                     await authorize(upstream,actor)
                     last=monotonic()
                     async with aclosing(objective_stream(runtime,body,lambda: authorize(upstream,actor))) as stream:
-                        async for value in stream:
+                        while True:
+                            # A model can spend most of its deadline in prefill.
+                            # Keep one pending read and join it before aclose.
+                            read = asyncio.ensure_future(anext(stream))
+                            try:
+                                while not read.done():
+                                    done, _ = await asyncio.wait({read}, timeout=1)
+                                    if not done:
+                                        if await request.is_disconnected():
+                                            return
+                                        if monotonic() - last >= 2:
+                                            await authorize(upstream, actor)
+                                            last = monotonic()
+                                value = read.result()
+                            except StopAsyncIteration:
+                                return
+                            finally:
+                                if not read.done():
+                                    read.cancel()
+                                await asyncio.gather(read, return_exceptions=True)
                             if await request.is_disconnected():
                                 return
                             # Already-delivered deltas cannot be recalled. Check
