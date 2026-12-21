@@ -41,7 +41,10 @@ class ModelDeployment(BaseModel):
 
 def configured_deployment():
     engine = os.environ.get("THINKFRAME_LOCAL_ENGINE")
-    digest = os.environ.get("THINKFRAME_LOCAL_ARTIFACT_SHA256","")
+    try:
+        digest = local_registry.resident_digest()
+    except (KeyError, ValueError, OSError):
+        return None
     device = os.environ.get("THINKFRAME_LOCAL_DEVICE","cpu")
     if (engine not in ("llama.cpp","transformers") or device not in ("cpu","cuda")
             or not re.fullmatch(r"[0-9a-f]{64}",digest)):

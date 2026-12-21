@@ -265,6 +265,7 @@ export default async function ModulePlaceholder({
         <>
           {chooser}
           <LocalWorkspace
+            vision={process.env.THINKFRAME_LOCAL_VISION === 'true'}
             key={member.workspace_id + module}
             workspaceId={member.workspace_id}
             mode={

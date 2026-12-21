@@ -8,6 +8,7 @@ const input = z
   .object({
     workspace_id: z.string().uuid(),
     request_id: z.string().uuid(),
+    image: z.string().min(4).max(700000).regex(/^[A-Za-z0-9+/]+={0,2}$/).optional(),
     use_documents: z.boolean().optional(),
     use_memories: z.boolean().optional(),
     collection: z.string().trim().min(1).max(80).optional(),
@@ -48,7 +49,7 @@ export async function POST(request: Request) {
     return failure(400);
   let command;
   try {
-    command = input.parse(JSON.parse(await boundedText(request, 32768)));
+    command = input.parse(JSON.parse(await boundedText(request, process.env.THINKFRAME_LOCAL_VISION === 'true' ? 735000 : 32768)));
   } catch {
     return failure(400);
   }
@@ -71,7 +72,8 @@ export async function POST(request: Request) {
           'Accept-Encoding': 'identity',
         },
         body: JSON.stringify({
-          adaptive: true,
+          adaptive: !command.image,
+          image: command.image,
           use_documents: command.use_documents,
           use_memories: command.use_memories,
           collection: command.collection,

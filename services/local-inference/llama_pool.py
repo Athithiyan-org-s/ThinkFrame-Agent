@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import re
 import subprocess
 import sys
 import tempfile
@@ -23,21 +24,34 @@ def capacity(minimum=64):
     return int(result.stdout)
 
 
+def projector_for(digest, meta):
+    if digest not in os.getenv("THINKFRAME_VISION_MODELS", "").split(","):
+        return None
+    pin = os.environ["THINKFRAME_VISION_PROJECTOR"]
+    if not re.fullmatch("[0-9a-f]{64}", pin):
+        raise ValueError("Unpinned projector")
+    subprocess.run(["/opt/thinkframe/gguf-guard", pin, "pool"], check=True, timeout=30)
+    projector = read_gguf(ROOT / (pin + ".gguf"), ROOT)
+    if (not projector or not projector.projector or projector.embedding_width != meta.embedding_width
+            or projector.quantization != "F16"):
+        raise ValueError("Incompatible vision projector")
+    return projector.path
+
+
 def validate(digest):
     model = ROOT / (digest + ".gguf")
     subprocess.run(["/opt/thinkframe/gguf-guard", digest, "pool"], check=True, timeout=90)
     meta = read_gguf(model, ROOT)
     if not meta or meta.embedding or meta.projector or meta.context_length < 4096:
         raise ValueError("Unsupported chat model")
-    return meta
+    return meta, projector_for(digest, meta)
 
 
 async def serve(write, gate):
     import fcntl
-    import re
 
     digest = os.environ["THINKFRAME_LOCAL_MODEL_SHA256"]
-    meta = validate(digest)
+    meta, projector = validate(digest)
     executable = next(p for p in (Path("/opt/llama/bin/llama-server"), Path("/usr/bin/llama-server"))
                       if p.is_file() and not p.is_symlink() and p.stat().st_uid == 0
                       and not p.stat().st_mode & 0o022 and os.access(p, os.X_OK))
@@ -79,6 +93,7 @@ async def serve(write, gate):
         socket = directory + "/server.sock"
         child = await asyncio.create_subprocess_exec(
             "/usr/bin/setpriv", "--pdeathsig", "KILL", str(executable), "--model", meta.path, "--alias", alias, "--host", socket,
+            *(["--mmproj", projector] if projector else []),
             "--ctx-size", str(4096 * slots), "--no-context-shift", "--parallel", str(slots),
             "--threads", str(min(8, len(os.sched_getaffinity(0)))), "--n-gpu-layers", str(layers),
             "--api-key-file", str(TOKEN), "--no-webui", "--log-disable",
@@ -104,8 +119,18 @@ async def serve(write, gate):
                     data = None
                     if request.method == "POST":
                         data = await request.read()
-                        if json.loads(data).get("model") != alias:
+                        payload = json.loads(data)
+                        if payload.get("model") != alias:
                             raise web.HTTPConflict()
+                        for message in payload.get("messages", []):
+                            parts = message.get("content")
+                            if isinstance(parts, str):
+                                continue
+                            if (not projector or not isinstance(parts, list) or len(parts) != 2
+                                    or parts[0].get("type") != "text" or parts[1].get("type") != "image_url"
+                                    or not re.fullmatch("data:image/jpeg;base64,[A-Za-z0-9+/]+=*",
+                                                        parts[1]["image_url"]["url"])):
+                                raise web.HTTPBadRequest()
                         if layers:
                             try:
                                 async with sampling:
@@ -143,6 +168,8 @@ async def serve(write, gate):
                 if (len(models) != 1 or models[0]["id"] != alias or props["total_slots"] != slots
                         or props["default_generation_settings"]["n_ctx"] < 4096):
                     raise RuntimeError("Listener mismatch")
+                if projector and props.get("modalities", {}).get("vision") is not True:
+                    raise RuntimeError("Vision initialization failed")
                 if layers:
                     loaded = capacity()
                     if initial - loaded > budget * 1024**2:
@@ -156,7 +183,7 @@ async def serve(write, gate):
                 await runner.setup()
                 try:
                     await web.TCPSite(runner, "127.0.0.1", 8040).start()
-                    os.write(write, json.dumps(dict(context=4096, slots=slots, architecture=meta.architecture,
+                    os.write(write, json.dumps(dict(context=4096, slots=slots, projector=os.getenv("THINKFRAME_VISION_PROJECTOR") if projector else None, architecture=meta.architecture,
                                                     quantization=meta.quantization, device_free_bytes=loaded)).encode())
                     os.close(write)
                     if os.read(gate, 1) != b"1":

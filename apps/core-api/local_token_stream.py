@@ -34,9 +34,30 @@ class StreamRequest(LocalChatRequest):
     model_config = ConfigDict(extra="forbid", frozen=True)
     request_id: UUID
     adaptive: StrictBool = False
+    image: str | None = Field(default=None, min_length=4, max_length=700000, repr=False)
     use_documents: StrictBool = False
     use_memories: StrictBool = False
     collection: str | None = Field(default=None, min_length=1, max_length=80)
+
+
+def normalize_image(encoded):
+    import base64
+    from io import BytesIO
+    from PIL import Image, ImageOps
+    try:
+        data = base64.b64decode(encoded, validate=True)
+        with Image.open(BytesIO(data), formats=["JPEG", "PNG"]) as source:
+            if source.width * source.height > 4000000 or getattr(source, "is_animated", False):
+                raise ValueError("Unsupported image")
+            image = ImageOps.exif_transpose(source).convert("RGB")
+            image.thumbnail((1024, 1024))
+            output = BytesIO()
+            image.save(output, format="JPEG", quality=85)
+            if output.tell() > 512 * 1024:
+                raise ValueError("Image too large")
+            return base64.b64encode(output.getvalue()).decode("ascii")
+    except (ValueError, OSError, Image.DecompressionBombError, SyntaxError):
+        raise HTTPException(400, "Invalid local image") from None
 
 
 def pairs(items):
@@ -287,6 +308,7 @@ def frame(event, value):
 
 
 def install_local_stream(app, runtime, credentials, authenticated_user, client):
+    images = asyncio.Semaphore(2)
     @app.post("/v1/local/chat-stream", include_in_schema=False)
     async def local_chat_stream(request: Request, authorization: Bearer):
         if not enabled():
@@ -299,10 +321,15 @@ def install_local_stream(app, runtime, credentials, authenticated_user, client):
         try:
             async with asyncio.timeout(5):
                 async for chunk in request.stream():
-                    if len(raw)+len(chunk)>32768:
+                    if len(raw)+len(chunk)>735000:
                         raise HTTPException(413,"Request too large")
                     raw.extend(chunk)
             body=StreamRequest.model_validate_json(bytes(raw))
+            if not body.image and len(raw)>32768:
+                raise HTTPException(413,"Request too large")
+            if body.image and (len(body.messages)!=1 or body.messages[0].role!="user"
+                               or body.use_documents or body.use_memories):
+                raise HTTPException(400,"A single image question is required")
         except (TimeoutError,ValueError,TypeError):
             raise HTTPException(400,"Invalid local stream request") from None
         if (sum(len(m.content.encode("utf-8")) for m in body.messages)>8192
@@ -333,6 +360,13 @@ def install_local_stream(app, runtime, credentials, authenticated_user, client):
             async with asyncio.timeout(8),client(origin) as upstream:
                 actor=await authenticated_user(upstream,headers)
                 await authorize(upstream,actor)
+                if body.image:
+                    import os
+                    if str(actor) not in {a.strip() for a in os.getenv("THINKFRAME_MODEL_CATALOG_ACTORS","").split(",")}:
+                        raise HTTPException(403,"Vision access required")
+                    async with images:
+                        image = await asyncio.to_thread(normalize_image, body.image)
+                    body = body.model_copy(update={"image": image, "adaptive": False})
         except (TimeoutError,httpx.HTTPError,ValueError,TypeError,AttributeError):
             raise HTTPException(503,"Local authorization unavailable") from None
 

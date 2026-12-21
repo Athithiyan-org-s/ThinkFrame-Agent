@@ -96,11 +96,13 @@ export default function LocalWorkspace({
   mode,
   durable,
   semantic,
+  vision,
 }: {
   workspaceId: string;
   mode: Mode;
   durable: boolean;
   semantic: boolean;
+  vision: boolean;
 }) {
   const [policy, setPolicy] = useState<AgentPolicy>(defaultPolicy);
   const settings = mode === 'team' ? { policy } : {};
@@ -128,6 +130,17 @@ export default function LocalWorkspace({
       current.map((item, i) => (i === index ? node : item)),
     );
   }
+  const [attachment, setAttachment] = useState<File>();
+  const [preview, setPreview] = useState('');
+  useEffect(() => {
+    if (!attachment) {
+      setPreview('');
+      return;
+    }
+    const url = URL.createObjectURL(attachment);
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [attachment]);
   const [collection, setCollection] = useState('');
   const [documents, setDocuments] = useState(false);
   const [memories, setMemories] = useState(false);
@@ -256,10 +269,20 @@ export default function LocalWorkspace({
     const abort = new AbortController();
     controller.current = abort;
     try {
+      let image: string | undefined;
+      if (attachment) {
+        const bytes = new Uint8Array(await attachment.arrayBuffer());
+        abort.signal.throwIfAborted();
+        let binary = '';
+        for (let i = 0; i < bytes.length; i += 8192)
+          binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+        image = btoa(binary);
+      }
       const result = await streamLocalChat(
         {
           workspace_id: workspaceId,
           request_id: crypto.randomUUID(),
+          image,
           use_documents: documents,
           use_memories: memories,
           collection: documents && collection.trim() ? collection.trim() : undefined,
@@ -276,7 +299,8 @@ export default function LocalWorkspace({
     } catch {
       if (!abort.signal.aborted)
         setNotice(
-          'Stream interrupted. Partial output discarded. No automatic retry.',
+          attachment ? 'Image request interrupted. Check the approved vision model, image dimensions and context limit.'
+            : 'Stream interrupted. Partial output discarded. No automatic retry.',
         );
     } finally {
       if (controller.current === abort) {
@@ -341,6 +365,10 @@ export default function LocalWorkspace({
             return;
           }
           setDirect(null);
+          if (attachment && (save || tool || documents || memories || mode !== 'chat')) {
+            setNotice('Remove the image before changing execution mode or adding context.');
+            return;
+          }
           const plan = useMixed
             ? explicitPlan.safeParse({ explicit: true, tasks: nodes })
             : null;
@@ -492,7 +520,7 @@ export default function LocalWorkspace({
             <input
               type="checkbox"
               checked={save}
-              disabled={busy}
+              disabled={busy || !!attachment}
               onChange={(event) => {
                 setTool('');
                 setSave(event.target.checked);
@@ -698,7 +726,29 @@ export default function LocalWorkspace({
             )}
           </fieldset>
         )}
-        {!useMixed && (!save || mode === 'team') && (
+        {vision && mode === 'chat' && !save && !tool && !documents && !memories && (
+          <fieldset disabled={busy}>
+            <legend>Ask about an image on the local vision model</legend>
+            {attachment ? <>
+              {preview && <img src={preview} alt="Selected attachment" style={{ maxWidth: '100%', maxHeight: 220 }} />}
+              <button type="button" onClick={() => setAttachment(undefined)}>Remove image</button>
+            </> : <label>
+              JPEG or PNG, up to 512 KiB and 4 megapixels. This turn is unsaved.
+              <input type="file" accept="image/png,image/jpeg" onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                if (!file) return;
+                if (!['image/jpeg', 'image/png'].includes(file.type) || file.size > 524288 || !file.size) {
+                  setNotice('Select a JPEG or PNG up to 512 KiB.');
+                  event.currentTarget.value = '';
+                  return;
+                }
+                setNotice('');
+                setAttachment(file);
+              }} />
+            </label>}
+          </fieldset>
+        )}
+        {!attachment && !useMixed && (!save || mode === 'team') && (
           <AnswerGrant
             workspaceId={workspaceId}
             agent={agent}
@@ -708,7 +758,7 @@ export default function LocalWorkspace({
             busy={busy}
           />
         )}
-        {semantic && !parent && (
+        {semantic && !parent && !attachment && (
           <fieldset>
             <legend>Optional private local context</legend>
             <label>

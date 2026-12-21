@@ -21,6 +21,7 @@ export async function streamLocalChat(
     request_id: string;
     prompt: string;
     max_output: number;
+    image?: string;
     use_documents?: boolean;
     use_memories?: boolean;
     collection?: string;

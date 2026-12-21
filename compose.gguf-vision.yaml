@@ -1,0 +1,16 @@
+# Apply after the GGUF pool. Both model and projector use <sha256>.gguf.
+x-pair: &pair
+  THINKFRAME_VISION_MODELS: ${THINKFRAME_VISION_MODELS:?Comma-separated approved model digests}
+  THINKFRAME_VISION_PROJECTOR: ${THINKFRAME_VISION_PROJECTOR:?Approved projector SHA256}
+services:
+  local-model:
+    environment: *pair
+  core:
+    environment:
+      <<: *pair
+      THINKFRAME_MODEL_DIRS: /models/pool
+    volumes:
+      - ${THINKFRAME_GGUF_POOL_DIR:?}:/models/pool:ro
+  web:
+    environment:
+      THINKFRAME_LOCAL_VISION: "true"

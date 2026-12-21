@@ -187,6 +187,23 @@ async def require_listener(client, alias, key):
 def completion_payload(alias, request, *, stream=False):
     payload={"model":alias,"messages":[m.model_dump() for m in request.messages],
              "max_tokens":request.max_output_tokens,"stream":stream,"n":1,"cache_prompt":False}
+    image = getattr(request, "image", None)
+    if image:
+        route = active_route(request.workspace_id, request.max_output_tokens)
+        if (route.mode != "registered" or route.engine != "llama.cpp" or alias != route.alias
+                or not os.getenv("THINKFRAME_GGUF_POOL")
+                or route.artifact_digest not in os.getenv("THINKFRAME_VISION_MODELS", "").split(",")):
+            raise LocalUnavailable("LOCAL_VISION_UNAVAILABLE")
+        path = Path("/run/thinkframe/residency/current.json")
+        with path.open("rb") as source:
+            state = json.loads(source.read(1024))
+        pin = os.getenv("THINKFRAME_VISION_PROJECTOR")
+        if (not pin or state.get("phase") != "ready" or state.get("digest") != route.artifact_digest
+                or (state.get("capacity") or {}).get("projector") != pin):
+            raise LocalUnavailable("LOCAL_PROJECTOR_CHANGED")
+        last = payload["messages"][-1]
+        last["content"] = [{"type": "text", "text": last["content"]},
+                           {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + image}}]
     if stream:
         payload["stream_options"]={"include_usage":True}
     return payload
