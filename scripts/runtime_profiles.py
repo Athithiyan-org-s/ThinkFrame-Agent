@@ -390,6 +390,7 @@ def profiles(args, source=None):
             if worker_origin != origin:
                 raise RuntimeError("Local AI worker must use the same local database")
             result["local-worker"] = base | {
+                "THINKFRAME_MODEL_CATALOG_ACTORS": core.get("THINKFRAME_MODEL_CATALOG_ACTORS", ""),
                 "THINKFRAME_LOCAL_INFERENCE_ENABLED": "true",
                 "THINKFRAME_LOCAL_DURABLE_ENABLED": "true",
                 "THINKFRAME_LOCAL_MODEL_TOKEN_FILE": str(token_path),

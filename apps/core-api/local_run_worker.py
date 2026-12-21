@@ -23,7 +23,7 @@ from pydantic import Field
 
 
 class LocalRPC(WorkerRPC):
-    _names = WorkerRPC._names | {"route_still_current","consume_mixed_tool","consume_bound_local_tool","dispatch_branch","dispatch_answer_tool","dispatch_local_recovery","dispatch_objective", "read_local_ai_context", "purge_expired_local_ai_runs", "local_objective_checkpoint", "local_specialist", "bind_local_model_route","claim_profiled_text_capacity","local_context_binding",
+    _names = WorkerRPC._names | {"local_objective_route","route_still_current","consume_mixed_tool","consume_bound_local_tool","dispatch_branch","dispatch_answer_tool","dispatch_local_recovery","dispatch_objective", "read_local_ai_context", "purge_expired_local_ai_runs", "local_objective_checkpoint", "local_specialist", "bind_local_model_route","claim_profiled_text_capacity","local_context_binding",
         "reserve_local_prompt_tokens","dispatch_local_prompt_tokens","settle_local_prompt_tokens",
         "reconcile_local_prompt_settlement","mark_local_prompt_uncertain","read_local_prompt_budget",
         "read_graph_model_authorization","recover_graph_local_prompt_checkpoint"}
@@ -88,6 +88,16 @@ def make_handler(rpc,store,worker_id):
             raise JobFailure("LOCAL_DISABLED")
         binding=store.binding(job,worker_id)
 
+        async def require_selected_route(route):
+            selection = json.loads(await rpc("local_objective_route", binding))
+            if selection == {}:
+                return
+            allowed = os.getenv("THINKFRAME_MODEL_CATALOG_ACTORS", "").split(",")
+            if (not isinstance(selection, dict) or selection.get("route") != route.model_dump(mode="json")
+                    or route.mode != "registered"
+                    or str(job.actor_id) not in {actor.strip() for actor in allowed}):
+                raise JobFailure("LOCAL_ROUTE_CHANGED")
+
         async def read():
             value=Context.model_validate_json(await rpc("read_local_ai_context",binding))
             if json.loads(await rpc("route_still_current",{**binding,"p_evidence":None})) is not True:
@@ -121,11 +131,13 @@ def make_handler(rpc,store,worker_id):
                 route = active_route(job.workspace_id,context.max_output)
             except (ValueError,OSError,KeyError,RecursionError):
                 raise JobFailure("LOCAL_MODEL_RESTRICTED") from None
+            await require_selected_route(route)
             saved = ROUTE.validate_json(await rpc("bind_local_model_route",{
                 **binding,"p_route":route.model_dump(mode="json")}))
             if saved != route:
                 raise JobFailure("LOCAL_ROUTE_CHANGED")
             async def authorize():
+                await require_selected_route(saved)
                 if await read() != context:
                     raise JobFailure("LOCAL_CONTEXT_CHANGED")
                 if await read_graph_authorization()!=graph_authorization:
