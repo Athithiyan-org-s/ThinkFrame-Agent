@@ -1,5 +1,6 @@
 """One digest-pinned offline MergeKit job. Outputs always await separate review."""
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -154,43 +155,103 @@ def merge(job, request, receipt):
     receipt("awaiting_review")
 
 
+def directory_for(digest):
+    job = ROOT / digest
+    job.mkdir(mode=0o700, exist_ok=True)
+    if job.is_symlink():
+        raise ValueError("Invalid job directory")
+    return job
+
+
+def run_job(digest, request):
+    job = directory_for(digest)
+    def receipt(state):
+        persist(job / "status.json", dict(job=digest, state=state, at=time.time(), device="cpu"))
+    if (job / "candidate").exists():
+        if (job / "candidate").is_symlink():
+            raise ValueError("Invalid candidate")
+        record = checked_json(job / "candidate" / "candidate.json", MAX_CONFIG)
+        if (record.get("approved") is not False or record.get("sources") != request.get("sources")
+                or record.get("review_reference") != request.get("review_reference")):
+            raise ValueError("Candidate provenance mismatch")
+        check_files(job / "candidate" / "model", record["artifacts"])
+        receipt("awaiting_review")
+        return
+    marker = job / "staging.json"
+    if marker.is_file():
+        name = checked_json(marker, 1024)["name"]
+        if not name.startswith("stage-") or Path(name).name != name:
+            raise ValueError("Invalid staging record")
+        stage = job / name
+        if stage.is_dir() and not stage.is_symlink():
+            shutil.rmtree(stage)
+    receipt("validating_sources")
+    try:
+        merge(job, request, receipt)
+    except InterruptedError:
+        receipt("cancelled")
+        return 2
+    except Exception as error:
+        persist(job / "status.json", dict(job=digest, state="failed", at=time.time(),
+                                          reason=type(error).__name__))
+        return 1
+    return 0
+
+
+def scheduled(digest, request):
+    if set(request) != {"approved_queue"}:
+        return {digest: request}
+    items = request["approved_queue"]
+    if not isinstance(items, list) or not 1 <= len(items) <= 8:
+        raise ValueError("Invalid merge queue")
+    jobs = {}
+    for item in items:
+        if not isinstance(item, dict) or item.get("approved_for_merge") is not True:
+            raise ValueError("Missing job approval")
+        raw = json.dumps(item, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+        key = hashlib.sha256(raw).hexdigest()
+        if key in jobs:
+            raise ValueError("Duplicate merge job")
+        jobs[key] = item
+    return jobs
+
+
 def main():
     os.umask(0o077)
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, cancel)
     digest = os.environ["THINKFRAME_MERGE_SHA256"]
     request = read_manifest(INPUT / "merge.json", digest)
-    job = ROOT / digest
-    job.mkdir(mode=0o700, exist_ok=True)
-    if job.is_symlink():
-        raise ValueError("Invalid job directory")
+    jobs = scheduled(digest, request)
     with (ROOT / ".merge.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        def receipt(state):
-            persist(job / "status.json", dict(job=digest, state=state, at=time.time(), device="cpu"))
-        if (job / "candidate").exists():
-            record = checked_json(job / "candidate" / "candidate.json", MAX_CONFIG)
-            check_files(job / "candidate" / "model", record["artifacts"])
-            receipt("awaiting_review")
-            return
-        marker = job / "staging.json"
-        if marker.is_file():
-            name = checked_json(marker, 1024)["name"]
-            if not name.startswith("stage-") or Path(name).name != name:
-                raise ValueError("Invalid staging record")
-            stage = job / name
-            if stage.is_dir() and not stage.is_symlink():
-                shutil.rmtree(stage)
-        receipt("validating_sources")
-        try:
-            merge(job, request, receipt)
-        except InterruptedError:
-            receipt("cancelled")
-            raise SystemExit(2)
-        except Exception as error:
-            persist(job / "status.json", dict(job=digest, state="failed", at=time.time(),
-                                              reason=type(error).__name__))
-            raise SystemExit(1) from None
+        queue = ROOT / f"queue-{digest}.json"
+        persist(queue, {"review": digest, "jobs": list(jobs)})
+        for key in jobs:
+            job = directory_for(key)
+            status = job / "status.json"
+            if not status.exists():
+                persist(status, dict(job=key, state="queued", at=time.time(), device="cpu"))
+
+        failed = 0
+        for key, item in jobs.items():
+            if CANCELLED:
+                raise SystemExit(2)
+            status = checked_json(directory_for(key) / "status.json", 4096)
+            if status.get("job") != key:
+                raise ValueError("Job identity mismatch")
+            # A queue restart resumes interrupted stages, never a terminal denial.
+            if "approved_queue" in request and status.get("state") in {"cancelled", "failed"}:
+                failed = 1
+                continue
+            try:
+                result = run_job(key, item)
+            except (OSError, KeyError, TypeError, ValueError):
+                result = 1
+                persist(directory_for(key) / "status.json",
+                        dict(job=key, state="failed", reason="InvalidRecovery", at=time.time()))
+            failed = max(failed, result or 0)
+        raise SystemExit(failed)
 
 
 if __name__ == "__main__":
