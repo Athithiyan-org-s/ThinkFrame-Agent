@@ -24,3 +24,4 @@
 !speech_receipts.py
 !Dockerfile.merge
 !merge_job.py
+!register_merge.py
