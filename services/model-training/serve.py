@@ -316,7 +316,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.reply(200,{"status":"ok","model":MODEL,"context":engine.context,
                 "advertised_context":engine.advertised_context,"configured_context":engine.configured_context,
-                "loaded_context":engine.loaded_context})
+                "loaded_context":engine.loaded_context,"device":engine.device})
         else:
             self.reply(404,{"error":"not_found"})
 
@@ -353,7 +353,15 @@ class Handler(BaseHTTPRequestHandler):
             if stream:
                 self.reply(400,{"error":"invalid_request"});return
             try:
-                _,count=self.server.engine.prepare(messages,maximum)
+                engine = self.server.engine
+                _,count=engine.prepare(messages,maximum)
+                if engine.release_failed or engine.slot.locked():
+                    self.reply(503, {"error":"capacity_unavailable"})
+                    return
+                capacity = engine.capacity()
+                if capacity is not None and engine.request_bytes(count, maximum) > capacity["available_bytes"]:
+                    self.reply(503, {"error":"capacity_unavailable"})
+                    return
             except Exception:
                 self.reply(400,{"error":"context_unavailable"});return
             self.reply(200,{"object":"response.input_tokens","input_tokens":count})

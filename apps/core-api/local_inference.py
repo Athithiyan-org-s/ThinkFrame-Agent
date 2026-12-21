@@ -161,6 +161,10 @@ async def require_listener_profile(client, alias, key):
         elif engine=="transformers":
             if health.get("model")!=alias:
                 raise LocalUnavailable("LOCAL_PROFILE_UNAVAILABLE")
+            expected_device = os.getenv("THINKFRAME_LOCAL_DEVICE")
+            if (expected_device in {"cuda", "cpu"} and "device" in health
+                    and health["device"] != expected_device):
+                raise LocalUnavailable("LOCAL_PROFILE_UNAVAILABLE")
             advertised=health.get("advertised_context")
             configured=health.get("configured_context")
             loaded=health.get("loaded_context")
