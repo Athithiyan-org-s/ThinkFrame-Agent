@@ -71,6 +71,7 @@ class ToolParameter:
     minimum: float | None = None
     maximum: float | None = None
     pattern: str | None = None
+    items: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -114,7 +115,7 @@ class ToolExecutionResult:
     completed_at: datetime | None = None
 
 
-@dataclass(frozen=True)
+@dataclass
 class ToolRateLimit:
     tool_id: str
     workspace_id: str
@@ -186,7 +187,7 @@ class ToolExecutor:
 
     def __init__(self, registry: ToolRegistry):
         self._registry = registry
-        self._rate_limits: dict[str, ToolRateLimit] = {}
+        self._rate_limits: dict[tuple[str, str, str], ToolRateLimit] = {}
         self._lock = asyncio.Lock()
         self._execution_handlers: dict[str, callable] = {}
 
@@ -225,7 +226,7 @@ class ToolExecutor:
             )
 
         # Check rate limit
-        if not await self._check_rate_limit(request, tool):
+        if not await self._reserve_limit(request, tool):
             return ToolExecutionResult(
                 execution_id=execution_id,
                 tool_id=request.tool_id,
@@ -268,7 +269,6 @@ class ToolExecutor:
             completed_at = datetime.now(timezone.utc)
             execution_time = int((completed_at - started_at).total_seconds() * 1000)
 
-            await self._record_rate_limit(request, tool)
 
             return ToolExecutionResult(
                 execution_id=execution_id,
@@ -296,7 +296,7 @@ class ToolExecutor:
                 execution_id=execution_id,
                 tool_id=request.tool_id,
                 success=False,
-                error=str(e),
+                error="Tool execution failed",
                 started_at=started_at,
                 completed_at=completed_at,
             )
@@ -372,61 +372,23 @@ class ToolExecutor:
 
         return None
 
-    async def _check_rate_limit(
-        self,
-        request: ToolExecutionRequest,
-        tool: ToolDefinition,
-    ) -> bool:
-        """Check if request is within rate limit."""
-        key = f"{request.tool_id}:{request.workspace_id}:{request.actor_id}"
-        now = datetime.now(timezone.utc)
-
+    async def _reserve_limit(self, request, tool):
+        key = (request.tool_id, request.workspace_id, request.actor_id)
         async with self._lock:
-            limit_info = self._rate_limits.get(key)
-            if limit_info is None:
-                return True
-
-            # Check if window has expired (1 minute window)
-            window_elapsed = (now - limit_info.window_start).total_seconds()
-            if window_elapsed >= 60:
-                return True
-
-            return limit_info.requests_made < tool.rate_limit
-
-    async def _record_rate_limit(
-        self,
-        request: ToolExecutionRequest,
-        tool: ToolDefinition,
-    ) -> None:
-        """Record a request for rate limiting."""
-        key = f"{request.tool_id}:{request.workspace_id}:{request.actor_id}"
-        now = datetime.now(timezone.utc)
-
-        async with self._lock:
-            limit_info = self._rate_limits.get(key)
-            if limit_info is None:
-                self._rate_limits[key] = ToolRateLimit(
-                    tool_id=request.tool_id,
-                    workspace_id=request.workspace_id,
-                    actor_id=request.actor_id,
-                    requests_made=1,
-                    window_start=now,
-                    limit=tool.rate_limit,
-                )
-            else:
-                window_elapsed = (now - limit_info.window_start).total_seconds()
-                if window_elapsed >= 60:
-                    # New window
-                    self._rate_limits[key] = ToolRateLimit(
-                        tool_id=request.tool_id,
-                        workspace_id=request.workspace_id,
-                        actor_id=request.actor_id,
-                        requests_made=1,
-                        window_start=now,
-                        limit=tool.rate_limit,
-                    )
-                else:
-                    limit_info.requests_made += 1
+            now = datetime.now(timezone.utc)
+            row = self._rate_limits.get(key)
+            if row is None or (now - row.window_start).total_seconds() >= 60:
+                if len(self._rate_limits) >= 4096:
+                    self._rate_limits = {k: v for k, v in self._rate_limits.items()
+                                         if (now - v.window_start).total_seconds() < 60}
+                    if len(self._rate_limits) >= 4096:
+                        return False
+                row = ToolRateLimit(*key, 0, now, tool.rate_limit)
+                self._rate_limits[key] = row
+            if row.requests_made >= row.limit:
+                return False
+            row.requests_made += 1
+            return True
 
 
 class MCPToolServer:
@@ -436,24 +398,26 @@ class MCPToolServer:
         self._registry = ToolRegistry()
         self._executor = ToolExecutor(self._registry)
         self._initialized = False
+        self._init_lock = asyncio.Lock()
 
     async def initialize(self) -> None:
         """Initialize built-in tools."""
         if self._initialized:
             return
 
-        # Register built-in tools from core modules
-        await self._register_knowledge_tools()
-        await self._register_memory_tools()
-        await self._register_analysis_tools()
-        await self._register_workflow_tools()
-        await self._register_document_tools()
-        await self._register_image_tools()
-        await self._register_audio_tools()
-        await self._register_video_tools()
-        await self._register_system_tools()
+        async with self._init_lock:
+            if self._initialized:
+                return
+            # Templates without an executable handler are never advertised.
+            await self._register_system_tools()
 
-        self._initialized = True
+            async def discover(arguments, workspace, actor):
+                category = ToolCategory(arguments["category"]) if "category" in arguments else None
+                return {"tools": [{"name": t.tool_id, "description": t.description}
+                                  for t in await self._registry.list_tools(category=category)]}
+
+            self._executor.register_handler("system_list_tools", discover)
+            self._initialized = True
 
     async def _register_knowledge_tools(self) -> None:
         """Register knowledge-related tools."""
@@ -806,7 +770,7 @@ async def get_mcp_server() -> MCPToolServer:
     global _mcp_server
     if _mcp_server is None:
         _mcp_server = MCPToolServer()
-        await _mcp_server.initialize()
+    await _mcp_server.initialize()
     return _mcp_server
 
 
