@@ -56,7 +56,42 @@ class AAIRPC(WorkerRPC):
     ``ExecutorIntegrations``, so no privileged RPC is forwarded to clients.
     """
 
-    _names = WorkerRPC._names | {"dispatch_aai_execution_requests"}
+    _names = WorkerRPC._names | {"dispatch_aai_execution_requests", "aai_capacity_tick"}
+
+    def __init__(self, client, worker_id):
+        super().__init__(client)
+        self.worker_id = worker_id
+        # Without an operator-assigned physical host UUID, serialize the fleet.
+        self.host = UUID(os.getenv("THINKFRAME_AAI_HOST_ID") or str(UUID(int=0)))
+        self.lock = asyncio.Lock()
+
+    async def capacity(self, claim=False):
+        from aai_capacity import sample_capacity
+        from durable_worker import WorkerUnavailable
+        async with self.lock:
+            try:
+                async with asyncio.timeout(5):
+                    sample = await sample_capacity()
+                    return await super().__call__("aai_capacity_tick", {
+                        "p_worker": str(self.worker_id), "p_host": str(self.host),
+                        "p_sample": sample, "p_claim": claim,
+                    })
+            except (TimeoutError, OSError, ValueError) as exc:
+                raise WorkerUnavailable("Capacity evidence unavailable") from exc
+
+    async def ready(self):
+        value = json.loads(await self.capacity())
+        return isinstance(value, dict) and value.get("ready") is True
+
+    async def __call__(self, name, parameters):
+        if name == "claim_durable_job":
+            if parameters != {"p_worker": str(self.worker_id), "p_lease_seconds": 30,
+                              "p_kinds": ["team_run"]}:
+                from durable_worker import WorkerUnavailable
+                raise WorkerUnavailable("Invalid AAI claim")
+            return await self.capacity(claim=True)
+        return await super().__call__(name, parameters)
+
 
 
 def connection() -> tuple[str, str]:
@@ -132,7 +167,7 @@ async def read_worker_objective(
     )
 
 
-def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStore, worker_id: UUID):
+def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStore, worker_id: UUID, rpc: AAIRPC):
     """Build the durable-job handler for AAI ``team_run`` execution.
 
     Each job carries its originating workspace, actor and objective identity.
@@ -193,6 +228,8 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
             eligibility = await integrations.evaluate_capability_eligibility(capability)
             if eligibility.get("eligible") is not True:
                 raise PermissionError("AAI_TOOL_DENIED")
+            if not await rpc.ready():
+                raise WorkerUnavailable("AAI_CAPACITY_LOST")
             if not await store.heartbeat(job, worker_id, 30):
                 raise PermissionError("AAI_LEASE_LOST")
 
@@ -278,6 +315,8 @@ async def dispatch_loop(rpc, stop):
     from durable_worker import WorkerUnavailable
     while not stop.is_set():
         try:
+            if not await rpc.ready():
+                raise WorkerUnavailable("AAI_CAPACITY_UNAVAILABLE")
             value = json.loads(await rpc("dispatch_aai_execution_requests", {"p_limit": 10}))
             if (not isinstance(value, dict) or type(value.get("dispatched")) is not int
                     or not 0 <= value["dispatched"] <= 20
@@ -308,12 +347,12 @@ async def main():
     headers = {"apikey": key, "Authorization": "Bearer " + key}
     async with httpx.AsyncClient(base_url=origin, headers=headers, trust_env=False,
                                   follow_redirects=False, timeout=30) as client:
-        rpc = AAIRPC(client)
-        store = WorkerStore(rpc)
         worker_id = uuid4()
+        rpc = AAIRPC(client, worker_id)
+        store = WorkerStore(rpc)
         worker = DurableWorker(
             store,
-            {"team_run": make_aai_handler(client, headers, store, worker_id)},
+            {"team_run": make_aai_handler(client, headers, store, worker_id, rpc)},
             lease_seconds=30,
             worker_id=worker_id,
         )
