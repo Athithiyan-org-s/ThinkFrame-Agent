@@ -723,7 +723,7 @@ function LocalRoute({ workspace, objective, version }: { workspace: string; obje
     return () => { active.current?.abort(); };
   }, [storage]);
 
-  async function send(operation: 'preview' | 'dispatch' | 'read' | 'cancel') {
+  async function send(operation: 'preview' | 'dispatch' | 'read' | 'cancel' | 'releases') {
     if (active.current) return;
     if (operation === 'dispatch' && (!token || !window.confirm(
       'Run the instructions from saved revision ' + version + ' on the checked local model and save the answer?'
@@ -759,6 +759,11 @@ function LocalRoute({ workspace, objective, version }: { workspace: string; obje
           result.context_limit + ' token context. ' + (result.dispatch_allowed
             ? 'Capacity will be checked again at execution.'
             : 'Direct execution requires a plain text objective and an enabled durable local worker.'));
+      } else if (operation === 'releases') {
+        setMessage(result.length ? result.map((row: { attempt: number, device: string, released: string, reason: string }) =>
+          'Attempt ' + row.attempt + ' · ' + row.device.toUpperCase() + ' reservation released ' +
+          new Date(row.released).toLocaleString() + ' (' + row.reason.replaceAll('_', ' ') + ').'
+        ).join(' ') + ' Physical memory reclamation is unverified.' : 'No reservation release has been recorded yet.');
       } else if (operation === 'cancel') {
         setMessage('Checking cancellation status…');
         setRun(current => current && { ...current, state: 'restoring' });
@@ -802,6 +807,8 @@ function LocalRoute({ workspace, objective, version }: { workspace: string; obje
       <button type="button" disabled={busy} onClick={() => void send('read')}>Refresh local result</button>
       {running && !run.cancel_requested &&
         <button type="button" disabled={busy} onClick={() => void send('cancel')}>Cancel local run</button>}
+      {!running && run.state !== 'restoring' &&
+        <button type="button" disabled={busy} onClick={() => void send('releases')}>Check resource release</button>}
       {run.text && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{run.text}</pre>}
     </>}
   </section>;

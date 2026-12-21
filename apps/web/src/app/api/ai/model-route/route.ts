@@ -20,8 +20,8 @@ export async function POST(request: Request) {
     if (typeof command.objective_id !== 'string' || command.objective_id.length !== 36)
       return unavailable(400);
     const operation = command.operation ?? 'preview';
-    if (!['preview', 'dispatch', 'read', 'cancel'].includes(operation)) return unavailable(400);
-    const isRun = operation === 'read' || operation === 'cancel';
+    if (!['preview', 'dispatch', 'read', 'cancel', 'releases'].includes(operation)) return unavailable(400);
+    const isRun = operation === 'read' || operation === 'cancel' || operation === 'releases';
     const digest = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
     if (operation === 'dispatch' && (command.confirmed !== true || !digest(command.route_token) ||
         !Number.isSafeInteger(command.objective_version) || command.objective_version < 1))
@@ -33,7 +33,7 @@ export async function POST(request: Request) {
     const { data: { session }, error: sessionError } = await supabase.auth.getSession();
     if (sessionError || session?.user.id !== user.id) return unavailable(401);
 
-    const target = isRun ? '/v1/local/runs' : operation === 'dispatch'
+    const target = operation === 'releases' ? '/v1/autonomous/model-releases' : isRun ? '/v1/local/runs' : operation === 'dispatch'
       ? '/v1/autonomous/model-dispatch' : '/v1/autonomous/model-route';
     const response = await fetch(new URL(target,
       privateCoreOrigin(process.env.PYTHON_CORE_URL ?? '')), {
@@ -41,7 +41,7 @@ export async function POST(request: Request) {
       signal: AbortSignal.any([request.signal, AbortSignal.timeout(25000)]),
       headers: { Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' },
       body: JSON.stringify(isRun
-        ? { operation, id: command.id, workspace_id: command.workspace_id }
+        ? { ...(operation === 'releases' ? {} : { operation }), id: command.id, workspace_id: command.workspace_id }
         : { workspace_id: command.workspace_id, objective_id: command.objective_id,
             ...(operation === 'dispatch' ? { confirmed: true, objective_version: command.objective_version,
               route_token: command.route_token } : {}) }),
@@ -51,6 +51,16 @@ export async function POST(request: Request) {
       return unavailable([401, 403, 404, 409, 429].includes(response.status) ? response.status : 503);
     }
     const data = JSON.parse(await boundedText(response, isRun ? 512 * 1024 : 4096));
+    if (operation === 'releases') {
+      if (!Array.isArray(data) || data.some(row => row?.job_id !== command.id ||
+          row.objective_id !== command.objective_id || row.reservation_released !== true ||
+          !Number.isSafeInteger(row.attempt) || !['cpu', 'cuda'].includes(row.device) ||
+          typeof row.release_reason !== 'string' || !Number.isFinite(Date.parse(row.released_at))))
+        return unavailable(502);
+      return Response.json(data.map(row => ({
+        attempt: row.attempt, device: row.device, released: row.released_at, reason: row.release_reason,
+      })), { headers });
+    }
     if (operation === 'cancel') {
       if (typeof data.status !== 'string') return unavailable(502);
       return Response.json({ status: data.status }, { headers });
