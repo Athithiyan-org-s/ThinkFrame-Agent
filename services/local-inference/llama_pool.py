@@ -47,6 +47,55 @@ def validate(digest):
     return meta, projector_for(digest, meta)
 
 
+def runtime_limits(meta, projector, slots, layers, budget):
+    """Conservative weights, full-window KV and scratch estimates, in bytes."""
+    mib = 1024**2
+    threads = min(8, len(os.sched_getaffinity(0)))
+    cgroup = Path("/sys/fs/cgroup")
+    quota = cgroup / "cpu.max"
+    if quota.is_file():
+        maximum, period = quota.read_text().split()
+        if maximum != "max":
+            threads = min(threads, max(1, int(maximum) // int(period)))
+    ram = next(int(line.split()[1]) * 1024 for line in Path("/proc/meminfo").read_text().splitlines()
+               if line.startswith("MemAvailable:"))
+    limit = cgroup / "memory.max"
+    if limit.is_file() and (bound := limit.read_text().strip()) != "max":
+        usage = dict(line.split() for line in (cgroup / "memory.stat").read_text().splitlines())
+        ram = min(ram, int(bound) - int(usage["anon"]) - int(usage.get("kernel", 0)))
+    if not meta.kv_bytes_per_token or not meta.layer_bytes:
+        raise ValueError("Cannot bound attention cache and layer weights")
+    vision = Path(projector).stat().st_size if projector else 0
+    cache = meta.kv_bytes_per_token * slots * 4096
+    if meta.size_bytes + vision + cache + 512 * mib > ram:
+        raise MemoryError("Insufficient host headroom")
+    batch = 512
+    cache_type = "f16"
+    if layers:
+        # Honor the operator cap even when all layers would fit. Reserve the
+        # entire projector and KV footprint before selecting trailing blocks.
+        full = len(meta.layer_bytes)
+        choices = []
+        for kind, footprint in (("f16", cache), ("q8_0", (cache * 17 + 31) // 32)):
+            for batch_size in (1024, 512, 256, 128):
+                scratch = (256 + batch_size // 4) * mib
+                remaining = budget * mib - vision - footprint - scratch
+                if layers > full and remaining >= meta.size_bytes:
+                    count = layers
+                else:
+                    count = 0
+                    for size in reversed(meta.layer_bytes):
+                        if count >= layers or remaining < size:
+                            break
+                        remaining -= size
+                        count += 1
+                choices.append((count, kind == "f16", batch_size, kind, footprint))
+        layers, _, batch, cache_type, cache = max(choices)
+        if not layers:
+            raise MemoryError("No safe CUDA offload")
+    return dict(threads=threads, batch=batch, layers=layers, kv_type=cache_type, kv_estimate=cache)
+
+
 async def serve(write, gate):
     import fcntl
 
@@ -64,6 +113,7 @@ async def serve(write, gate):
     identity = "cpu"
     inherited = ()
     initial = loaded = None
+    budget = 0
     if layers:
         identity = os.environ["THINKFRAME_GPU_UUID"]
         if not re.fullmatch(r"GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", identity):
@@ -80,6 +130,7 @@ async def serve(write, gate):
         if not 512 <= budget <= 131072:
             raise ValueError("Invalid GPU budget")
         initial = capacity(budget)
+    limits = runtime_limits(meta, projector, slots, layers, budget)
     alias = f"thinkframe-local-{digest}-llama-{identity}"
     key = TOKEN.read_text().strip()
     if not re.fullmatch("[A-Za-z0-9_-]{32,256}", key):
@@ -95,7 +146,10 @@ async def serve(write, gate):
             "/usr/bin/setpriv", "--pdeathsig", "KILL", str(executable), "--model", meta.path, "--alias", alias, "--host", socket,
             *(["--mmproj", projector] if projector else []),
             "--ctx-size", str(4096 * slots), "--no-context-shift", "--parallel", str(slots),
-            "--threads", str(min(8, len(os.sched_getaffinity(0)))), "--n-gpu-layers", str(layers),
+            "--threads", str(limits["threads"]), "--n-gpu-layers", str(limits["layers"]),
+            "--batch-size", str(limits["batch"]), "--ubatch-size", str(min(512, limits["batch"])),
+            "--cache-type-k", limits["kv_type"], "--cache-type-v", limits["kv_type"],
+            "--flash-attn", "on" if limits["kv_type"] == "q8_0" else "auto",
             "--api-key-file", str(TOKEN), "--no-webui", "--log-disable",
             env={"PATH": "/usr/bin:/bin", "LD_LIBRARY_PATH": "/opt/llama/bin:/usr/local/cuda/lib64"},
             pass_fds=inherited)
@@ -183,7 +237,7 @@ async def serve(write, gate):
                 await runner.setup()
                 try:
                     await web.TCPSite(runner, "127.0.0.1", 8040).start()
-                    os.write(write, json.dumps(dict(context=4096, slots=slots, projector=os.getenv("THINKFRAME_VISION_PROJECTOR") if projector else None, architecture=meta.architecture,
+                    os.write(write, json.dumps(dict(**limits, context=4096, slots=slots, projector=os.getenv("THINKFRAME_VISION_PROJECTOR") if projector else None, architecture=meta.architecture,
                                                     quantization=meta.quantization, device_free_bytes=loaded)).encode())
                     os.close(write)
                     if os.read(gate, 1) != b"1":

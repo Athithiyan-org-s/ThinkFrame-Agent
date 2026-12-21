@@ -18,6 +18,8 @@ class GGUFMetadata:
     quantization: str | None
     projector: bool
     embedding: bool
+    layer_bytes: tuple[int, ...]
+    kv_bytes_per_token: int | None
 
 
 _FILE_TYPES = {
@@ -106,6 +108,7 @@ def read_gguf(file: Path, root: Path) -> GGUFMetadata | None:
             return None
         max_offset = 0
         names = set()
+        offsets = {}
         for _ in range(tensors):
             name = string(256)
             rank = integer(4)
@@ -116,8 +119,9 @@ def read_gguf(file: Path, root: Path) -> GGUFMetadata | None:
                 return None
             read(4)  # ggml_type
             offset = integer(8)
-            if offset % alignment:
+            if offset % alignment or offset in offsets:
                 return None
+            offsets[offset] = name
             max_offset = max(max_offset, offset)
         data_start = (stream.tell() + alignment - 1) // alignment * alignment
         if data_start + max_offset >= size:
@@ -136,7 +140,31 @@ def read_gguf(file: Path, root: Path) -> GGUFMetadata | None:
     if not projector and (not context or not width):
         return None
     embedding = arch in {"bert", "nomic-bert", "jina-bert-v2"} or fields.get(arch + ".pooling_type") in (1, 2, 3)
+    blocks = fields.get(arch + ".block_count")
+    heads = fields.get(arch + ".attention.head_count")
+    kv_heads = fields.get(arch + ".attention.head_count_kv", heads)
+    sizes = []
+    kv_bytes = None
+    if (blocks and blocks <= 1024 and heads and heads <= 65536 and width and width % heads == 0
+            and kv_heads and kv_heads <= heads):
+        key_width = fields.get(arch + ".attention.key_length", width // heads)
+        value_width = fields.get(arch + ".attention.value_length", width // heads)
+        if key_width and value_width and max(key_width, value_width) <= 65536:
+            kv_bytes = 2 * blocks * kv_heads * (key_width + value_width)
+        sizes = [0] * blocks
+        end = size - data_start
+        for offset in sorted(offsets, reverse=True):
+            match = re.match(rb"blk\.([0-9]{1,4})\.", offsets[offset])
+            if match:
+                index = int(match[1])
+                if index >= blocks:
+                    return None
+                sizes[index] += end - offset
+            end = offset
+        if not all(sizes):
+            sizes = []
     return GGUFMetadata(
+        layer_bytes=tuple(sizes), kv_bytes_per_token=kv_bytes,
         path=str(target), size_bytes=size, config_hash=metadata_hash,
         architecture=arch, embedding_width=width, context_length=context,
         quantization=_FILE_TYPES.get(fields.get("general.file_type")),
