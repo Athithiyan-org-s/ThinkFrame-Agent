@@ -1820,7 +1820,7 @@ async def _resident_preview(context, text, *, selection=False):
 
 
 def install_autonomous_executor_routes(app, credentials, authenticated_user, client):
-    """Expose read-only routing. Legacy actions stay outside the registered API."""
+    """Preview and confirm durable local execution. Legacy actions stay outside the registered API."""
     @app.post("/v1/autonomous/model-route")
     async def preview(command: RoutePreview, authorization: Bearer):
         return await resolve(command, authorization)
@@ -1867,6 +1867,7 @@ def install_autonomous_executor_routes(app, credentials, authenticated_user, cli
                 token = hashlib.sha256(json.dumps(terms, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
                 intake = objective.intake or {}
                 eligible = (objective.state == "ready_for_planning"
+                            and decision.input_tokens + decision.output_reserved <= 4096
                             and len(objective.objective_text.encode()) <= 4000
                             and not any(intake.get(k) for k in (
                                 "deliverables", "sources", "models", "constraints", "exclusions",

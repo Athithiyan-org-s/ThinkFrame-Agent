@@ -91,12 +91,16 @@ def make_handler(rpc,store,worker_id):
         async def require_selected_route(route):
             selection = json.loads(await rpc("local_objective_route", binding))
             if selection == {}:
-                return
+                return None
             allowed = os.getenv("THINKFRAME_MODEL_CATALOG_ACTORS", "").split(",")
             if (not isinstance(selection, dict) or selection.get("route") != route.model_dump(mode="json")
                     or route.mode != "registered"
                     or str(job.actor_id) not in {actor.strip() for actor in allowed}):
                 raise JobFailure("LOCAL_ROUTE_CHANGED")
+            tokens = selection.get("input_tokens")
+            if type(tokens) is not int or not 1 <= tokens <= 4096:
+                raise JobFailure("INVALID_LOCAL_CONTEXT")
+            return tokens
 
         async def read():
             value=Context.model_validate_json(await rpc("read_local_ai_context",binding))
@@ -131,13 +135,14 @@ def make_handler(rpc,store,worker_id):
                 route = active_route(job.workspace_id,context.max_output)
             except (ValueError,OSError,KeyError,RecursionError):
                 raise JobFailure("LOCAL_MODEL_RESTRICTED") from None
-            await require_selected_route(route)
+            selected_input = await require_selected_route(route)
             saved = ROUTE.validate_json(await rpc("bind_local_model_route",{
                 **binding,"p_route":route.model_dump(mode="json")}))
             if saved != route:
                 raise JobFailure("LOCAL_ROUTE_CHANGED")
             async def authorize():
-                await require_selected_route(saved)
+                if await require_selected_route(saved) != selected_input:
+                    raise JobFailure("LOCAL_ROUTE_CHANGED")
                 if await read() != context:
                     raise JobFailure("LOCAL_CONTEXT_CHANGED")
                 if await read_graph_authorization()!=graph_authorization:
@@ -194,6 +199,11 @@ def make_handler(rpc,store,worker_id):
                     reserved_output_tokens=run_output
 
             def require_exact_prompt(node,prompt,measurement):
+                if selected_input is not None and (
+                        node != "answer" or prompt != request or measurement.route != saved
+                        or measurement.input_tokens != selected_input
+                        or measurement.output_reserved != request.max_output_tokens):
+                    raise JobFailure("LOCAL_GRAPH_PROMPT_CHANGED")
                 if graph_authorization is not None and (
                         node!="answer" or prompt!=graph_authorization.request
                         or measurement!=graph_authorization.prompt_measurement):
@@ -492,7 +502,7 @@ def make_handler(rpc,store,worker_id):
             result = await execute_local_plan(bound_runtime, request,
                 mode=context.mode, policy=context.policy, reauthorize=authorize, initial=initial, save=save,
                 bound_tool_for=tool_for if grant else None,
-                delegate=delegate if distributed() and graph_authorization is None and reviewed_plan is None else None,
+                delegate=delegate if selected_input is None and distributed() and graph_authorization is None and reviewed_plan is None else None,
                 reserve_prompt=reserve_prompt if saved.mode=="registered" else None,
                 dispatch_prompt=dispatch_prompt if saved.mode=="registered" else None,
                 settle_prompt=settle_prompt if saved.mode=="registered" else None,
