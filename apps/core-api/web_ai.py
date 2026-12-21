@@ -2014,6 +2014,14 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             exact(values, 'op', 'id', 'confirm')
             if values['confirm'] != 'yes':
                 raise HTTPException(403, 'Confirm cancellation')
+        elif operation == 'model_dispatch':
+            exact(values, 'op', 'id', 'version', 'route_token', 'confirmed')
+            if values['confirmed'] != 'yes' or not re.fullmatch('[0-9a-f]{64}', values['route_token']):
+                invalid()
+            body['operation'] = 'read'
+        elif operation in ('model_status', 'model_cancel'):
+            exact(values, 'op', 'id', 'run_id')
+            body['operation'] = 'read'
         elif operation in ('read', 'model_route'):
             exact(values, 'op', 'id')
             body['operation'] = 'read'
@@ -2071,6 +2079,43 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                         + e(preview['device'].upper()) + ' · ' + str(counts[0]) + ' input + '
                         + str(counts[1]) + ' output tokens within a ' + str(counts[2])
                         + ' token context. No capacity reserved.</p>')
+            if preview.get('dispatch_allowed') is True and preview.get('objective_version') == version:
+                token = preview.get('route_token')
+                if not isinstance(token, str) or not re.fullmatch('[0-9a-f]{64}', token):
+                    bad_core()
+                content += action(request, path, fields_for('model_dispatch') + with_version
+                    + hidden('route_token', token)
+                    + '<label><input type="checkbox" name="confirmed" value="yes" required>'
+                    + ' Run this saved revision locally and retain the answer.</label>', 'Run local model')
+        if operation in ('model_dispatch', 'model_status', 'model_cancel'):
+            if operation == 'model_dispatch':
+                if integer(values['version'], 1, 16) != version:
+                    raise HTTPException(409, 'Review the current revision')
+                receipt = record(await invoke(session, 'POST', '/v1/autonomous/model-dispatch', {
+                    'workspace_id': workspace, 'objective_id': identity, 'confirmed': True,
+                    'objective_version': version, 'route_token': values['route_token']}))
+                run_id = uid(receipt.get('id'), upstream=True)
+            else:
+                run_id = uid(values.get('run_id'))
+            lookup = {'workspace_id': workspace, 'id': run_id}
+            if operation == 'model_cancel':
+                await invoke(session, 'POST', '/v1/local/runs', {**lookup, 'operation': 'cancel'})
+            job = record(await invoke(session, 'POST', '/v1/local/runs', {**lookup, 'operation': 'read'}))
+            if (job.get('workspace_id'), job.get('actor_id'), job.get('id')) != (
+                    workspace, str(session.user_id), run_id):
+                bad_core()
+            content += '<p role="status">Local run ' + e(run_id) + ' · ' + e(job['state']) + '</p>'
+            if job['state'] in ('running', 'queued'):
+                content += action(request, path, fields_for('model_status') + hidden('run_id', run_id),
+                                  'Refresh local run')
+                if not job.get('cancel_requested'):
+                    content += action(request, path, fields_for('model_cancel') + hidden('run_id', run_id),
+                                      'Cancel local run')
+            elif job['state'] == 'succeeded':
+                answer = record(job.get('result')).get('text')
+                if not isinstance(answer, str):
+                    bad_core()
+                content += '<pre>' + e(answer) + '</pre>'
         execution = result.get('execution') or {}
         if execution:
             content += '<p>Objective job ' + e(execution['id']) + ' · ' + e(execution['state'].replace('_', ' ')) + (

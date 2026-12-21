@@ -145,7 +145,7 @@ async def core(transport, session, method: str, path: str, body=None, *, array=F
                 and body['document_query'].strip()):
             semantic_timeout = 80
     timeout = (semantic_timeout if semantic_timeout is not None else 50 if graph_review else
-               25 if path == '/v1/autonomous/model-route' else
+               25 if path in ('/v1/autonomous/model-route', '/v1/autonomous/model-dispatch') else
                130 if path == '/internal/local/command' else
                65 if path in ('/internal/invitations', '/internal/profile/avatar') else
                125 if path == '/v1/local/context-chat' else
