@@ -191,6 +191,7 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
 
   return <details onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary>Plan an objective</summary>
+    {expanded && workspace && <WorkerAvailability key={workspace} workspace={workspace} />}
     {draft && <button type="button" disabled={busy || !!id || draft.length > 2400}
       onClick={() => setInstructions(draft)}>Use current draft text only</button>}
     <label>Objective instructions<textarea maxLength={2400} value={instructions}
@@ -647,4 +648,56 @@ function SandboxPermission({ workspace }: { workspace: string }) {
     <button type="button" disabled={pending} onClick={() => void change(false)}>Revoke</button>
     <p role="status">{notice}</p>
   </details>;
+}
+
+function WorkerAvailability({ workspace }: { workspace: string }) {
+  const [revision, setRevision] = useState(0);
+  const [status, setStatus] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    let timer: number | undefined;
+    let active: AbortController | undefined;
+    async function refresh() {
+      window.clearTimeout(timer);
+      active?.abort();
+      if (document.hidden) return;
+      const controller = new AbortController();
+      active = controller;
+      setLoading(true);
+      try {
+        const response = await fetch('/api/ai/worker-availability', {
+          method: 'POST', cache: 'no-store', signal: controller.signal,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ workspace_id: workspace }),
+        });
+        if (!response.ok) throw Error();
+        const value = await response.json();
+        if (controller.signal.aborted) return;
+        const time = new Date(value.observed_at).toLocaleTimeString();
+        setStatus('Workers at ' + time + ' · ' + value.ready_workers + ' ready · ' + value.busy_workers + ' busy');
+      } catch {
+        if (!controller.signal.aborted) setStatus('Could not load worker status. Try refreshing.');
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          timer = window.setTimeout(refresh, 30000);
+        }
+      }
+    }
+    void refresh();
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      document.removeEventListener('visibilitychange', refresh);
+      window.clearTimeout(timer);
+      active?.abort();
+    };
+  }, [workspace, revision]);
+
+  return <section aria-label="Worker availability" aria-busy={loading}>
+    <span role="status">{status || 'Checking worker availability…'}</span>{' '}
+    <button type="button" disabled={loading} onClick={() => setRevision(value => value + 1)}>
+      Refresh workers
+    </button>
+  </section>;
 }

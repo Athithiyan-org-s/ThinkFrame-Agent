@@ -1120,6 +1120,24 @@ def install_aai_execution_routes(
         except (TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError):
             raise HTTPException(503, "AAI execution unavailable") from None
 
+    class AvailabilityRequest(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        workspace_id: UUID
+
+    @app.post("/v1/aai/availability")
+    async def availability(command: AvailabilityRequest, authorization: Bearer):
+        origin, headers = credentials(authorization)
+        try:
+            async with asyncio.timeout(10), client(origin) as upstream:
+                await authenticated_user(upstream, headers)
+                response = await upstream.post(
+                    "/rest/v1/rpc/aai_worker_availability", headers=headers,
+                    json={"p_workspace": str(command.workspace_id)},
+                )
+                return await _aai_rpc_json(response)
+        except (TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError):
+            raise HTTPException(503, "Worker availability unavailable") from None
+
     class SandboxPermission(BaseModel):
         model_config = ConfigDict(extra="forbid")
         workspace_id: UUID
