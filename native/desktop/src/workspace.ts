@@ -147,6 +147,29 @@ function objectiveIntake(){
     if(!current()||id.value.trim().toLowerCase()!==result.id)throw Error();
     view.replaceChildren();
     text(view,result.state.replaceAll("_"," ")+" · revision "+result.version);
+    const fit=document.createElement("p");
+    fit.setAttribute("role","status");
+    view.append(fit);
+    const sameObjective=()=>current()&&fit.isConnected&&id.value.trim().toLowerCase()===result.id;
+    button(view,"Check local model fit",async()=>{
+      if(!sameObjective()||fit.getAttribute("aria-busy")==="true")return;
+      fit.setAttribute("aria-busy","true");
+      fit.textContent="Checking the local listener…";
+      try{
+        const route=await call("objectiveModelFit",{objective_id:result.id});
+        if(!sameObjective())return;
+        const {engine,device,input_tokens,output_reserved,context_limit,capacity_reserved}=route;
+        if(!["transformers","llama.cpp"].includes(engine)||!["cpu","cuda"].includes(device)
+          || capacity_reserved!==false||![input_tokens,output_reserved,context_limit].every(n=>Number.isSafeInteger(n)&&n>0)
+          || input_tokens+output_reserved>context_limit)throw Error();
+        fit.textContent=engine+" · "+device.toUpperCase()+" · "+input_tokens+" input + "+output_reserved+
+          " output tokens within a "+context_limit+" token context. No capacity reserved.";
+      }catch{
+        if(sameObjective())fit.textContent="Model fit unavailable. Check listener availability and access.";
+      }finally{
+        fit.removeAttribute("aria-busy");
+      }
+    });
     if(result.execution)text(view,"Objective job "+result.execution.id+" · "+result.execution.state.replaceAll("_"," ")+
       (result.execution.cancellation_requested?" · cancellation requested":""));
     if(result.execution?.graph_revision)text(view,"Graph revision "+result.execution.graph_revision+" · active jobs "+result.execution.graph_active+(result.execution.graph_open?" · open":" · closed"));

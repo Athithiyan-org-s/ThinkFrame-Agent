@@ -401,6 +401,11 @@ pub(crate) async fn desktop_request(window:WebviewWindow,state:State<'_,DesktopS
         "local"=>"/v1/local/runs","gemini"=>"/v1/gemini/chats","approvals"=>"/v1/approvals",
         "localRoutes"=>"/v1/local/routes","routes"=>"/v1/intelligence/routes","hostedRoutes"=>"/v1/gemini/routes",
         "objectives"=>"/v1/intelligence/objectives",
+        "objectiveModelFit"=>{
+            if payload.as_object().is_none_or(|fields|fields.len()!=1)
+                || !payload["objective_id"].as_str().is_some_and(uuid){return Err(INVALID.into());}
+            "/v1/autonomous/model-route"
+        },
         "knowledge"=>"/v1/knowledge","workflow"=>"/v1/workflows","schedules"=>"/v1/workflow-schedules",
         "github"=>"/v1/github-profile","orcid"=>"/v1/orcid-profile",
         "library"=>"/v1/library","connectors"=>"/v1/connectors","training"=>"/v1/training","knowledgeLifecycle"=>"/v1/knowledge-lifecycle","capacity"=>"/v1/execution-policy","billing"=>"/v1/billing","entitlements"=>"/v1/entitlements",
@@ -431,6 +436,9 @@ pub(crate) async fn desktop_request(window:WebviewWindow,state:State<'_,DesktopS
     if local_documents {request=request.timeout(Duration::from_secs(100));}
     else if vector_search || hosted_context {request=request.timeout(Duration::from_secs(80));}
     else if graph_review {request=request.timeout(Duration::from_secs(50));}
+    if resource=="objectiveModelFit" {
+        return read(request.timeout(Duration::from_secs(25)),4096).await;
+    }
     let result=read(request,2097152).await?;
     let scoped=|v:&Value|v.get("workspace_id").is_none_or(|id|id==&w)
         && v.get("actor_id").is_none_or(|id|id==&actor);

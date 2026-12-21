@@ -28,7 +28,7 @@ export async function POST(request: Request) {
     const response = await fetch(new URL('/v1/autonomous/model-route',
       privateCoreOrigin(process.env.PYTHON_CORE_URL ?? '')), {
       method: 'POST', redirect: 'error', cache: 'no-store',
-      signal: AbortSignal.any([request.signal, AbortSignal.timeout(10000)]),
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(25000)]),
       headers: { Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' },
       body: JSON.stringify({ workspace_id: command.workspace_id, objective_id: command.objective_id }),
     });
