@@ -9,11 +9,12 @@ and resource release.
 No Ollama dependency. All detection is local and read-only.
 """
 import asyncio
-import json
+import csv
+import subprocess
 import os
 import re
 from dataclasses import dataclass
-from typing import Literal
+from aai_capacity import _limits
 
 
 @dataclass(frozen=True)
@@ -59,9 +60,6 @@ class ComputeOptimizer:
     async def discover_hardware(self) -> HardwareProfile:
         """Discover GPU and CPU capabilities. Read-only, no side effects."""
         async with self._lock:
-            if self._profile is not None:
-                return self._profile
-
             gpu = await self._discover_gpu()
             cpu = await self._discover_cpu()
             profile = self._build_profile(gpu, cpu)
@@ -69,34 +67,33 @@ class ComputeOptimizer:
             return profile
 
     async def _discover_gpu(self) -> GPUInfo:
-        """Detect NVIDIA GPU via nvidia-smi or libcuda."""
+        """Bind a single measured GPU, respecting the configured device."""
+        def measure():
+            result = subprocess.run(
+                ["nvidia-smi", "--query-gpu=index,uuid,name,memory.total,memory.free,memory.used,driver_version",
+                 "--format=csv,noheader,nounits"], stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                timeout=2, check=True)
+            rows = list(csv.reader(result.stdout.splitlines(), skipinitialspace=True))
+            selector = os.getenv("THINKFRAME_GPU_UUID")
+            visible = os.getenv("CUDA_VISIBLE_DEVICES")
+            if visible is not None:
+                ids = visible.split(",")
+                rows = [r for r in rows if len(r) == 7 and (r[0] in ids or r[1] in ids)]
+            if selector:
+                rows = [r for r in rows if len(r) == 7 and r[1] == selector]
+            if len(rows) != 1:
+                return GPUInfo(False)
+            _, identity, name, total, free, used, driver = rows[0]
+            total, free, used = (int(v) * 1024**2 for v in (total, free, used))
+            if not identity.startswith("GPU-") or not (0 <= free <= total and 0 <= used <= total and total):
+                return GPUInfo(False)
+            return GPUInfo(True, identity, name, total, free, used, driver_version=driver)
+
         try:
-            proc = await asyncio.create_subprocess_exec(
-                "nvidia-smi", "--query-gpu=index,name,memory.total,memory.free,memory.used,driver_version,cuda_version,compute_cap",
-                "--format=csv,noheader,nounits",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
-            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=5.0)
-            if proc.returncode != 0 or not stdout:
-                return GPUInfo(available=False)
-            line = stdout.decode().strip().split("\n")[0]
-            parts = [p.strip() for p in line.split(",")]
-            if len(parts) < 8:
-                return GPUInfo(available=False)
-            return GPUInfo(
-                available=True,
-                device_id=parts[0],
-                name=parts[1],
-                total_vram_bytes=int(parts[2]) * 1024 * 1024 if parts[2].isdigit() else None,
-                free_vram_bytes=int(parts[3]) * 1024 * 1024 if parts[3].isdigit() else None,
-                used_vram_bytes=int(parts[4]) * 1024 * 1024 if parts[4].isdigit() else None,
-                driver_version=parts[5] or None,
-                cuda_version=parts[6] or None,
-                compute_capability=parts[7] or None,
-            )
-        except (OSError, asyncio.TimeoutError, ValueError):
-            return GPUInfo(available=False)
+            return await asyncio.to_thread(measure)
+        except (OSError, ValueError, subprocess.SubprocessError, csv.Error):
+            return GPUInfo(False)
 
     async def _discover_cpu(self) -> CPUInfo:
         """Detect CPU and RAM via /proc/meminfo and os.cpu_count."""
@@ -111,13 +108,25 @@ class ComputeOptimizer:
             total_ram = 0
             available_ram = 0
 
-        try:
-            logical = os.cpu_count() or 1
-        except (NotImplementedError, OSError):
-            logical = 1
+        logical = os.cpu_count() or 1
+        if os.name == "nt":
+            import ctypes
+
+            class MemoryStatus(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32),
+                            ("total", ctypes.c_uint64), ("free", ctypes.c_uint64),
+                            ("remaining", ctypes.c_uint64 * 5)]
+
+            status = MemoryStatus()
+            status.length = ctypes.sizeof(status)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                total_ram, available_ram = status.total, status.free
+        elif total_ram:
+            logical, free_mb = await asyncio.to_thread(_limits)
+            available_ram = min(available_ram, (free_mb or 0) * 1024**2)
 
         return CPUInfo(
-            available=True,
+            available=logical > 0 and total_ram > 0,
             logical_cores=logical,
             physical_cores=max(1, logical // 2),
             total_ram_bytes=total_ram,
@@ -126,8 +135,8 @@ class ComputeOptimizer:
 
     def _build_profile(self, gpu: GPUInfo, cpu: CPUInfo) -> HardwareProfile:
         """Build hardware profile with recommended configuration."""
-        total_vram = gpu.total_vram_bytes or 0
-        total_ram = cpu.total_ram_bytes or 0
+        total_vram = gpu.free_vram_bytes or 0
+        total_ram = cpu.available_ram_bytes or 0
 
         # RTX 3050 Laptop: 4GB VRAM
         if total_vram >= 4 * 1024**3 and total_vram < 8 * 1024**3:
@@ -175,19 +184,12 @@ class ComputeOptimizer:
         context_length: int = 2048,
     ) -> dict[str, int]:
         """Estimate VRAM/RAM required for a model."""
-        # Base model weights
-        if quantization in ("Q4_K_M", "Q4_0", "q4_0", "q4_k_m"):
-            weight_factor = 0.75  # 4-bit quantization
-        elif quantization in ("Q5_K_M", "Q5_0", "q5_0", "q5_k_m"):
-            weight_factor = 0.875  # 5-bit quantization
-        elif quantization in ("Q6_K", "q6_k"):
-            weight_factor = 1.0  # 6-bit quantization
-        elif quantization in ("Q8_0", "q8_0"):
-            weight_factor = 1.25  # 8-bit quantization
-        else:
-            weight_factor = 1.0  # fp16/fp32 baseline
-
-        weights_bytes = int(model_size_bytes * weight_factor)
+        # Artifact bytes already reflect quantization. Never discount them twice.
+        if type(model_size_bytes) is not int or model_size_bytes <= 0:
+            raise ValueError("Invalid model size")
+        if type(context_length) is not int or context_length <= 0:
+            raise ValueError("Invalid context length")
+        weights_bytes = model_size_bytes
 
         # KV cache estimation (rough)
         # Assuming 4096 hidden dim, 32 layers, 2 (keys+values), 2 bytes per fp16
@@ -202,7 +204,7 @@ class ComputeOptimizer:
             "weights_bytes": weights_bytes,
             "kv_cache_bytes": kv_cache_bytes,
             "total_required_bytes": total_required,
-            "total_required_mb": total_required // (1024 * 1024),
+            "total_required_mb": (total_required + 1024**2 - 1) // 1024**2,
         }
 
     async def check_resource_availability(
@@ -211,8 +213,11 @@ class ComputeOptimizer:
         required_bytes: int,
     ) -> dict[str, bool | str | int]:
         """Check if required resources are available for model loading."""
-        gpu = profile.gpu
-        cpu = profile.cpu
+        if type(required_bytes) is not int or required_bytes <= 0:
+            raise ValueError("Invalid memory requirement")
+        fresh = await self.discover_hardware()
+        gpu = fresh.gpu if (profile.gpu.available and profile.gpu.device_id == fresh.gpu.device_id) else GPUInfo(False)
+        cpu = fresh.cpu if profile.cpu.available else CPUInfo(available=False)
 
         if gpu.available and gpu.free_vram_bytes:
             available_vram = gpu.free_vram_bytes
@@ -251,8 +256,8 @@ class ComputeOptimizer:
 
     async def get_memory_pressure(self) -> dict[str, float | bool]:
         """Get current memory pressure metrics."""
-        gpu = self._profile.gpu if self._profile else GPUInfo(available=False)
-        cpu = self._profile.cpu if self._profile else CPUInfo()
+        fresh = await self.discover_hardware()
+        gpu, cpu = fresh.gpu, fresh.cpu
 
         vram_pressure = 0.0
         if gpu.available and gpu.total_vram_bytes and gpu.free_vram_bytes is not None:
@@ -265,6 +270,8 @@ class ComputeOptimizer:
             ram_pressure = used / cpu.total_ram_bytes
 
         return {
+            "vram_observed": gpu.available,
+            "ram_observed": cpu.available,
             "vram_pressure": round(vram_pressure, 3),
             "ram_pressure": round(ram_pressure, 3),
             "memory_pressure": round(max(vram_pressure, ram_pressure), 3),
