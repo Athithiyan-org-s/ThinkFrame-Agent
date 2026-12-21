@@ -2014,7 +2014,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             exact(values, 'op', 'id', 'confirm')
             if values['confirm'] != 'yes':
                 raise HTTPException(403, 'Confirm cancellation')
-        elif operation == 'model_dispatch':
+        elif operation in ('model_dispatch', 'model_prepare'):
             exact(values, 'op', 'id', 'version', 'route_token', 'confirmed')
             if values['confirmed'] != 'yes' or not re.fullmatch('[0-9a-f]{64}', values['route_token']):
                 invalid()
@@ -2079,6 +2079,8 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                         + e(preview['device'].upper()) + ' · ' + str(counts[0]) + ' input + '
                         + str(counts[1]) + ' output tokens within a ' + str(counts[2])
                         + ' token context. No capacity reserved.</p>')
+            if preview.get('active_model'):
+                content += '<p>Loaded model · ' + e(preview['active_model']) + ' · ' + e(preview.get('active_revision')) + '</p>'
             if preview.get('dispatch_allowed') is True and preview.get('objective_version') == version:
                 token = preview.get('route_token')
                 if not isinstance(token, str) or not re.fullmatch('[0-9a-f]{64}', token):
@@ -2087,6 +2089,23 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                     + hidden('route_token', token)
                     + '<label><input type="checkbox" name="confirmed" value="yes" required>'
                     + ' Run this saved revision locally and retain the answer.</label>', 'Run local model')
+                transition = preview.get('transition_token')
+                if transition and isinstance(transition, str) and re.fullmatch('[0-9a-f]{64}', transition):
+                    content += action(request, path, fields_for('model_prepare') + with_version
+                        + hidden('route_token', transition)
+                        + '<label><input type="checkbox" name="confirmed" value="yes" required>'
+                        + 'Switch the shared listener to ' + e(preview.get('suggested_model'))
+                        + '. Queued jobs pinned to the previous model may be interrupted.</label>',
+                        'Load recommended model')
+        if operation == 'model_prepare':
+            if integer(values['version'], 1, 16) != version:
+                raise HTTPException(409, 'Review the current revision')
+            reply = record(await invoke(session, 'POST', '/v1/autonomous/model-prepare', {
+                'workspace_id': workspace, 'objective_id': identity, 'confirmed': True,
+                'objective_version': version, 'route_token': values['route_token']}))
+            if reply.get('state') != 'requested':
+                bad_core()
+            content += '<p role="status">Switch requested. Check model fit again after loading.</p>'
         if operation in ('model_dispatch', 'model_status', 'model_cancel'):
             if operation == 'model_dispatch':
                 if integer(values['version'], 1, 16) != version:

@@ -89,6 +89,8 @@ export async function POST(request: Request) {
         ![input_tokens, output_reserved, context_limit].every(n => Number.isSafeInteger(n) && n > 0)
         || input_tokens + output_reserved > context_limit) return unavailable(502);
     return Response.json({ engine, device, input_tokens, output_reserved, context_limit, route_token, objective_version,
+      active_model: typeof data.active_model === 'string' ? data.active_model : undefined,
+      active_revision: typeof data.active_revision === 'string' ? data.active_revision : undefined,
       suggestion: digest(data.transition_token) && typeof data.suggested_model === 'string'
         ? { name: data.suggested_model, token: data.transition_token } : undefined,
       dispatch_allowed: data.dispatch_allowed === true }, { headers });

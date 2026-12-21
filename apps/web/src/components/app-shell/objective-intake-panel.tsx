@@ -761,7 +761,7 @@ function LocalRoute({ workspace, objective, version }: { workspace: string; obje
         if (result.objective_version !== version) return setMessage('Refresh the objective to load its latest revision.');
         setSuggestion(result.suggestion);
         setToken(result.dispatch_allowed ? result.route_token : '');
-        setMessage(result.engine + ' · ' + result.device.toUpperCase() + ' · ' +
+        setMessage((result.active_model ? result.active_model + ' (' + result.active_revision + ') · ' : '') + result.engine + ' · ' + result.device.toUpperCase() + ' · ' +
           result.input_tokens + ' input + ' + result.output_reserved + ' output tokens within a ' +
           result.context_limit + ' token context. ' + (result.dispatch_allowed
             ? 'Capacity will be checked again at execution.'

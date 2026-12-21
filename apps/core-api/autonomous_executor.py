@@ -1884,7 +1884,7 @@ def install_autonomous_executor_routes(app, credentials, authenticated_user, cli
                                 "missing_inputs", "interpretation_only", "deadline", "conversation_anchor",
                                 "followup_model", "continue_after_interpretation"))
                             and not any((intake.get("ceilings") or {}).values()))
-                from local_registry import objective_candidate, request_residency
+                from local_registry import inventory, objective_candidate, request_residency
                 candidate = objective_candidate(command.workspace_id, actor, objective.objective_text)
                 switch = bool(eligible and candidate and candidate.digest != route["artifact_digest"]
                               and local_database(origin) and durable_enabled())
@@ -1896,7 +1896,13 @@ def install_autonomous_executor_routes(app, credentials, authenticated_user, cli
                     request_residency(command.workspace_id, actor, objective.objective_text, candidate.digest)
                     return {"state": "requested"}
                 if not committing:
-                    return {"suggested_model": candidate.name if switch else None,
+                    active = next((item for item in inventory(command.workspace_id)
+                                   if item.digest == route["artifact_digest"]
+                                   and item.revision == route["revision"]), None)
+                    if active is None:
+                        raise HTTPException(409, "Model approval changed")
+                    return {"active_model": active.name, "active_revision": active.revision,
+                            "suggested_model": candidate.name if switch else None,
                             "transition_token": transition_token,
                             "engine": decision.selected_model.engine, "device": decision.device,
                             "input_tokens": decision.input_tokens, "output_reserved": decision.output_reserved,
