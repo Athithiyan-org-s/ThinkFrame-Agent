@@ -1,3 +1,4 @@
+import LocalCatalog from './local-catalog';
 import Link from 'next/link';
 import ModelsPreview from './models-preview';
 import ModelHubClient from './model-hub';
@@ -20,10 +21,11 @@ export default function ModelsPage() {
           </Link>
           <Link className="button-secondary" href="/app/training">Review registered local training</Link>
         </header>
+        <LocalCatalog />
       </section>
     );
   }
-  return <><Link className="button-secondary" href="/app/training">Managed local training and retained jobs</Link>{process.env.PYTHON_MODEL_HUB_ENABLED === 'true' ? (
+  return <><LocalCatalog /><Link className="button-secondary" href="/app/training">Managed local training and retained jobs</Link>{process.env.PYTHON_MODEL_HUB_ENABLED === 'true' ? (
     <ModelHubClient
       preferencesEnabled={
         process.env.PYTHON_MODEL_HUB_PREFERENCES_ENABLED === 'true'
