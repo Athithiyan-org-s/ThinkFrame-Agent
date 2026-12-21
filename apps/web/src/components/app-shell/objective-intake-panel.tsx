@@ -486,6 +486,7 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
       </details>)}
       {open.state === 'ready_for_planning' &&
         <ObjectiveRun key={workspace + ':' + id} workspace={workspace} objective={id} />}
+      <LocalRoute key={workspace + ':' + id + ':' + open.version} workspace={workspace} objective={id} />
       <SandboxPermission key={workspace} workspace={workspace} />
       <ObjectiveResults key={workspace + ':' + id} workspace={workspace} objective={id} />
     </>}
@@ -699,5 +700,41 @@ function WorkerAvailability({ workspace }: { workspace: string }) {
     <button type="button" disabled={loading} onClick={() => setRevision(value => value + 1)}>
       Refresh workers
     </button>
+  </section>;
+}
+
+function LocalRoute({ workspace, objective }: { workspace: string; objective: string }) {
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+  async function inspect() {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setBusy(true);
+    setMessage('Checking the approved local listener…');
+    try {
+      const response = await fetch('/api/ai/model-route', {
+        method: 'POST', cache: 'no-store', signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspace_id: workspace, objective_id: objective }),
+      });
+      if (response.status === 409) return setMessage('No compatible local model is available for this objective.');
+      if (!response.ok) throw Error();
+      const route = await response.json();
+      setMessage(route.engine + ' · ' + route.device.toUpperCase() + ' · ' +
+        route.input_tokens + ' input + ' + route.output_reserved + ' output tokens within a ' +
+        route.context_limit + ' token context. Capacity will be checked again at execution.');
+    } catch {
+      if (!controller.signal.aborted) setMessage('Could not check the local model. Verify access and listener availability.');
+    } finally {
+      active.current = null;
+      setBusy(false);
+    }
+  }
+  return <section aria-label="Local model availability">
+    <button type="button" disabled={busy} onClick={() => void inspect()}>Check local model fit</button>
+    <p role="status">{message}</p>
   </section>;
 }
