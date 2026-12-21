@@ -211,7 +211,7 @@ async def check_resident_capacity(route, profile, optimizer=None):
         if gpu.available:
             if gpu.device_id != route.device_identity or (gpu.free_vram_bytes or 0) < 64 * 1024**2:
                 raise LocalUnavailable("LOCAL_GPU_UNAVAILABLE")
-        elif preview and route.engine != "transformers":
+        elif preview and route.engine != "transformers" and not os.getenv("THINKFRAME_GGUF_POOL"):
             # The Transformers adapter checks its own pinned CUDA device at
             # token measurement and again under its exclusive generation slot.
             raise LocalUnavailable("LOCAL_GPU_UNKNOWN")
@@ -225,7 +225,7 @@ async def reserve_input(client, alias, key, request, profile):
     value=await listener_json(client,"POST","/v1/chat/completions/input_tokens",key,
                               completion_payload(alias,request))
     count=value.get("input_tokens")
-    if profile.engine == "transformers":
+    if profile.engine == "transformers" or os.getenv("THINKFRAME_GGUF_POOL"):
         current = active_route(request.workspace_id, request.max_output_tokens)
         if current.mode == "registered" and current.device == "cuda":
             if (value.get("capacity_checked") is not True

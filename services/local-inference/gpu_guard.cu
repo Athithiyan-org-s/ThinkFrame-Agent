@@ -8,16 +8,18 @@
 #include <string>
 #include <iostream>
 int main(int argc,char** argv) {
-    if(argc!=2) return 2;
+    const bool sample=argc==3 && std::string(argv[2])=="--sample";
+    if(argc!=2 && !sample) return 2;
     unsigned long long mib=0;
     const char* last=argv[1]+std::strlen(argv[1]);
     auto [end,ec]=std::from_chars(argv[1],last,mib);
-    if(ec!=std::errc{} || end!=last || mib<512 || mib>131072) return 2;
+    if(ec!=std::errc{} || end!=last || mib<(sample?64:512) || mib>131072) return 2;
     int count=0;
     if(cudaGetDeviceCount(&count)!=cudaSuccess || count!=1 || cudaSetDevice(0)!=cudaSuccess) return 3;
     cudaDeviceProp props{};
     if(cudaGetDeviceProperties(&props,0)!=cudaSuccess || props.major<7) return 3;
     const char* pin=std::getenv("THINKFRAME_GPU_UUID");
+    if(sample && (!pin || !*pin)) return 3;
     if(pin && *pin) {
         static constexpr char digits[]="0123456789abcdef";
         std::string identity="GPU-";
@@ -33,6 +35,7 @@ int main(int argc,char** argv) {
     }
     size_t free_bytes=0,total_bytes=0;
     if(cudaMemGetInfo(&free_bytes,&total_bytes)!=cudaSuccess) return 3;
+    if(sample) std::cout<<free_bytes<<std::endl;
     auto required=mib*1024ULL*1024ULL;
     if(required+256ULL*1024*1024>free_bytes || required>total_bytes) {
         std::cerr<<"Approved GPU capacity unavailable\n";

@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 from aiohttp import ClientSession, ClientTimeout, UnixConnector, web
 from gguf_metadata import read_gguf
@@ -15,6 +16,11 @@ from gguf_metadata import read_gguf
 ROOT = Path("/models/pool")
 TOKEN = Path("/run/secrets/local-model-token")
 GPU = "/opt/thinkframe/gpu-tools/gpu-guard"
+
+
+def capacity(minimum=64):
+    result = subprocess.run([GPU, str(minimum), "--sample"], capture_output=True, timeout=4, check=True)
+    return int(result.stdout)
 
 
 def validate(digest):
@@ -43,6 +49,7 @@ async def serve(write, gate):
         raise ValueError("Device mismatch")
     identity = "cpu"
     inherited = ()
+    initial = loaded = None
     if layers:
         identity = os.environ["THINKFRAME_GPU_UUID"]
         if not re.fullmatch(r"GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", identity):
@@ -55,10 +62,13 @@ async def serve(write, gate):
         inherited = (lease.fileno(),)
         os.environ.pop("CUDA_VISIBLE_DEVICES", None)
         os.environ.pop("CUDA_DEVICE_ORDER", None)
-        subprocess.run([GPU, os.environ["THINKFRAME_LOCAL_GPU_MEMORY_MIB"]], check=True, timeout=10)
+        budget = int(os.environ["THINKFRAME_LOCAL_GPU_MEMORY_MIB"])
+        if not 512 <= budget <= 131072:
+            raise ValueError("Invalid GPU budget")
+        initial = capacity(budget)
     alias = f"thinkframe-local-{digest}-llama-{identity}"
     key = TOKEN.read_text().strip()
-    if not key or len(key) > 4096:
+    if not re.fullmatch("[A-Za-z0-9_-]{32,256}", key):
         raise ValueError("Invalid token")
     ready = False
     stop = asyncio.Event()
@@ -68,7 +78,7 @@ async def serve(write, gate):
     with tempfile.TemporaryDirectory() as directory:
         socket = directory + "/server.sock"
         child = await asyncio.create_subprocess_exec(
-            str(executable), "--model", meta.path, "--alias", alias, "--host", socket,
+            "/usr/bin/setpriv", "--pdeathsig", "KILL", str(executable), "--model", meta.path, "--alias", alias, "--host", socket,
             "--ctx-size", str(4096 * slots), "--no-context-shift", "--parallel", str(slots),
             "--threads", str(min(8, len(os.sched_getaffinity(0)))), "--n-gpu-layers", str(layers),
             "--api-key-file", str(TOKEN), "--no-webui", "--log-disable",
@@ -83,6 +93,8 @@ async def serve(write, gate):
                         response.raise_for_status()
                         return await response.json()
 
+                sampling = asyncio.Lock()
+
                 async def relay(request):
                     if not ready or stop.is_set() or child.returncode is not None:
                         raise web.HTTPServiceUnavailable()
@@ -94,11 +106,21 @@ async def serve(write, gate):
                         data = await request.read()
                         if json.loads(data).get("model") != alias:
                             raise web.HTTPConflict()
+                        if layers:
+                            try:
+                                async with sampling:
+                                    await asyncio.to_thread(capacity)
+                            except (OSError, ValueError, subprocess.SubprocessError):
+                                raise web.HTTPServiceUnavailable() from None
                     if stop.is_set():
                         raise web.HTTPServiceUnavailable()
                     async with client.request(request.method, "http://localhost" + request.path,
                                               data=data, headers={"Content-Type": "application/json"},
                                               allow_redirects=False) as response:
+                        if layers and response.status == 200 and request.path.endswith("/input_tokens"):
+                            body = await response.json()
+                            body.update(capacity_checked=True, device_identity=identity)
+                            return web.json_response(body)
                         result = web.StreamResponse(status=response.status, headers={
                             "Content-Type": response.headers.get("Content-Type", "application/json")})
                         await result.prepare(request)
@@ -122,7 +144,9 @@ async def serve(write, gate):
                         or props["default_generation_settings"]["n_ctx"] < 4096):
                     raise RuntimeError("Listener mismatch")
                 if layers:
-                    subprocess.run([GPU, "512"], check=True, timeout=10)
+                    loaded = capacity()
+                    if initial - loaded > budget * 1024**2:
+                        raise RuntimeError("Loaded footprint exceeds approved budget")
                 app = web.Application(client_max_size=2**20)
                 for path in ("/health", "/props", "/v1/models"):
                     app.router.add_get(path, relay)
@@ -133,7 +157,7 @@ async def serve(write, gate):
                 try:
                     await web.TCPSite(runner, "127.0.0.1", 8040).start()
                     os.write(write, json.dumps(dict(context=4096, slots=slots, architecture=meta.architecture,
-                                                    quantization=meta.quantization)).encode())
+                                                    quantization=meta.quantization, device_free_bytes=loaded)).encode())
                     os.close(write)
                     if os.read(gate, 1) != b"1":
                         return
@@ -156,6 +180,19 @@ async def serve(write, gate):
                 except asyncio.TimeoutError:
                     child.kill()
                     await child.wait()
+            if layers:
+                released = None
+                try:
+                    released = capacity()
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    pass
+                evidence = dict(digest=digest, pid=child.pid, device=identity, at=time.time(),
+                                exit_code=child.returncode, before_load=initial, after_load=loaded,
+                                after_exit=released, physical_memory_reclaimed=None)
+                with Path("/run/thinkframe/residency/gpu-exits.jsonl").open("a") as history:
+                    history.write(json.dumps(evidence) + "\n")
+                    history.flush()
+                    os.fsync(history.fileno())
 
 
 if __name__ == "__main__":
