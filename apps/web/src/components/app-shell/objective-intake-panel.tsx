@@ -730,8 +730,10 @@ function LocalRoute({ workspace, objective, version, propose, planning }: {
     return () => { active.current?.abort(); };
   }, [storage]);
 
-  async function send(operation: 'preview' | 'dispatch' | 'read' | 'cancel' | 'releases' | 'prepare' | 'transition') {
+  async function send(operation: 'preview' | 'dispatch' | 'read' | 'cancel' | 'releases' | 'prepare' | 'transition' | 'cancel_switch') {
     if (active.current) return;
+    if (operation === 'cancel_switch' && (!transition ||
+        !window.confirm('Cancel this pending switch and request the previous model?'))) return;
     if (operation === 'prepare' && (!suggestion || !window.confirm(
       'Switch the shared listener to ' + suggestion.name + '? Active requests will drain. Queued jobs pinned to the previous model may be interrupted.'
     ))) return;
@@ -752,7 +754,7 @@ function LocalRoute({ workspace, objective, version, propose, planning }: {
         method: 'POST', cache: 'no-store', signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ workspace_id: workspace, objective_id: objective, operation,
-          id: run?.id, transition_id: transition?.id, ...(['prepare', 'dispatch'].includes(operation) ? { confirmed: true, objective_version: version,
+          id: run?.id, transition_id: transition?.id, confirmed: operation === 'cancel_switch' || undefined, ...(['prepare', 'dispatch'].includes(operation) ? { confirmed: true, objective_version: version,
             route_token: operation === 'prepare' ? suggestion?.token : token } : {}) }),
       });
       if (response.status === 409 && (operation === 'preview' || operation === 'dispatch')) {
@@ -778,6 +780,9 @@ function LocalRoute({ workspace, objective, version, propose, planning }: {
       } else if (operation === 'prepare') {
         setTransition({ id: result.transition_id, deadline: Date.now() + 240000 });
         setMessage('Switch requested. Waiting for the local listener…');
+      } else if (operation === 'cancel_switch') {
+        setTransition(undefined);
+        setMessage('Cancellation requested. Check model fit after the listener settles.');
       } else if (operation === 'transition') {
         const notices: Record<string, string> = {
           requested: 'Waiting for the supervisor…', draining: 'Waiting for active requests to finish…',
@@ -842,6 +847,9 @@ function LocalRoute({ workspace, objective, version, propose, planning }: {
       <button type="button" disabled={busy} onClick={() => void send('preview')}>Check local model fit</button>}
     {suggestion && <button type="button" disabled={busy} onClick={() => void send('prepare')}>
       Load recommended model · {suggestion.name}
+    </button>}
+    {transition && <button type="button" disabled={busy} onClick={() => void send('cancel_switch')}>
+      Cancel pending model switch
     </button>}
     {needsPlan && !transition && <button type="button" disabled={planning || busy}
       onClick={() => { setNeedsPlan(false); propose(); }}>Prepare a plan for review</button>}

@@ -228,7 +228,7 @@ def objective_candidate(workspace, actor, instructions):
                  and os.getenv("THINKFRAME_LOCAL_DEVICE", "cpu") in profile.devices), None)
 
 
-def request_residency(workspace, actor, instructions, expected):
+def request_residency(workspace, actor, instructions, expected, objective, version, previous):
     import fcntl
 
     directory = Path("/run/thinkframe/selection")
@@ -237,13 +237,25 @@ def request_residency(workspace, actor, instructions, expected):
         profile = objective_candidate(workspace, actor, instructions)
         if not profile or profile.digest != expected:
             raise PermissionError
-        publish_target(directory, expected)
-        return (directory / "target").stat().st_mtime_ns
+        if resident_digest() != previous:
+            raise ValueError("Source residency changed")
+        issued = publish_target(directory, expected)
+        stamp = (directory / "target").stat().st_mtime_ns
+        ticket = transition_id(actor, workspace, objective, version, expected, stamp)
+        owner = directory / "transition.json"
+        if issued:
+            atomic_selection(owner, json.dumps({"ticket": ticket, "previous": previous,
+                                                 "stamp": stamp, "shared": False}).encode(), 0o600)
+        elif owner.is_file() and not owner.is_symlink():
+            with owner.open("rb") as source:
+                binding = json.loads(source.read(1024), object_pairs_hook=unique)
+            if binding.get("stamp") == stamp and binding.get("ticket") != ticket:
+                atomic_selection(owner, json.dumps({**binding, "shared": True}).encode(), 0o600)
+        return ticket
 
 
 def publish_target(directory, expected):
     """Caller holds the exclusive selection lock."""
-    import tempfile
     import time
 
     target = directory / "target"
@@ -257,14 +269,26 @@ def publish_target(directory, expected):
         return
     if (selected != current and age < 210) or age < 30:
         raise ValueError("Transition pending")
-    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as output:
+    atomic_selection(target, expected.encode("ascii"))
+    return True
+
+
+def atomic_selection(target, data, mode=0o644):
+    import tempfile
+
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as output:
         temporary = Path(output.name)
         try:
-            output.write(expected.encode("ascii"))
+            output.write(data)
             output.flush()
             os.fsync(output.fileno())
-            temporary.chmod(0o644)
+            temporary.chmod(mode)
             temporary.replace(target)
+            directory = os.open(target.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -280,6 +304,37 @@ def routing_subject(objective):
     return "\n".join([objective.objective_text, *outcomes])
 
 
+def cancel_transition(command, candidate):
+    import fcntl
+
+    directory = Path("/run/thinkframe/selection")
+    target = directory / "target"
+    owner = directory / "transition.json"
+    with (directory / ".guard").open("a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if owner.is_symlink() or target.is_symlink():
+            raise PermissionError
+        with owner.open("rb") as source:
+            binding = json.loads(source.read(1024), object_pairs_hook=unique)
+        with target.open("rb") as source:
+            selected = source.read(66).decode("ascii").rstrip("\n")
+        if (binding.get("ticket") != command.transition_id or binding.get("shared") is not False
+                or selected != candidate.digest or target.stat().st_mtime_ns != binding.get("stamp")):
+            raise PermissionError
+        previous = binding["previous"]
+        if previous not in configured_pool().split(",") or not any(
+                item.digest == previous and item.engine == candidate.engine
+                and os.getenv("THINKFRAME_LOCAL_DEVICE", "cpu") in item.devices
+                for item in inventory(command.workspace_id)):
+            raise PermissionError
+        with Path("/run/thinkframe/residency/current.json").open("rb") as source:
+            state = json.loads(source.read(1024), object_pairs_hook=unique)
+        if state.get("phase") == "ready" and state.get("digest") == selected:
+            raise ValueError("Switch already completed")
+        atomic_selection(target, previous.encode("ascii"))
+        return "cancellation_requested"
+
+
 async def transition_status(command, actor, objective):
     from local_inference import LocalInference
     import hmac
@@ -293,6 +348,8 @@ async def transition_status(command, actor, objective):
     expected = transition_id(actor, workspace, command.objective_id, objective.version, candidate.digest, stamp)
     if not hmac.compare_digest(command.transition_id, expected):
         return "superseded"
+    if command.cancel:
+        return cancel_transition(command, candidate)
     path = Path("/run/thinkframe/residency/current.json")
     if path.is_symlink() or not path.is_file():
         raise ValueError("Missing supervisor")

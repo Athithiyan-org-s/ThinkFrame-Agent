@@ -43,6 +43,29 @@ def supervise(gguf=False):
     child = None
     current = None
     stamp = None
+    checkpoint = STATE / "previous.json"
+    ready_capacity = None
+
+    def remember(previous, desired):
+        temp = STATE / (instance + ".previous")
+        with temp.open("w") as output:
+            json.dump(dict(engine=engine, previous=previous, desired=desired, selection_ns=stamp), output)
+            output.flush()
+            os.fsync(output.fileno())
+        temp.replace(checkpoint)
+
+    def prior(desired):
+        if not checkpoint.is_file() or checkpoint.is_symlink():
+            return None
+        try:
+            with checkpoint.open("rb") as source:
+                row = json.loads(source.read(1024))
+            if (isinstance(row, dict) and row.get("engine") == engine and row.get("desired") == desired
+                    and row.get("selection_ns") == stamp and row.get("previous") in allowed):
+                return row["previous"]
+        except (OSError, ValueError, TypeError):
+            pass
+        return None
 
     def stop(*_):
         nonlocal stopping
@@ -65,16 +88,20 @@ def supervise(gguf=False):
             history.flush()
             os.fsync(history.fileno())
 
-    def target():
+    def selection():
         try:
             if not TARGET.is_file() or TARGET.is_symlink():
-                return None
+                return None, None
             with TARGET.open("rb") as stream:
                 raw = stream.read(66)
+                changed = os.fstat(stream.fileno()).st_mtime_ns
             value = raw.decode("ascii").rstrip("\n")
-            return value if value in allowed else None
+            return (value if value in allowed else None), changed
         except (OSError, UnicodeError):
-            return None
+            return None, None
+
+    def unchanged(requested):
+        return selection() == (requested, stamp)
 
     def drain():
         nonlocal child, current
@@ -92,9 +119,8 @@ def supervise(gguf=False):
         return True
 
     def start(digest, requested):
-        nonlocal child, current
+        nonlocal child, current, control, ready_capacity
         record("loading", digest)
-        nonlocal control
         if control is not None:
             os.close(control)
         gate, control = os.pipe()
@@ -108,14 +134,17 @@ def supervise(gguf=False):
             os.close(write)
             write = None
             deadline = time.monotonic() + 120
-            while not stopping and time.monotonic() < deadline and target() == requested:
+            while not stopping and time.monotonic() < deadline and unchanged(requested):
                 if select.select([read], [], [], .25)[0]:
                     payload = os.read(read, 512)
-                    if payload and child.poll() is None and not stopping and target() == requested:
-                        capacity = json.loads(payload)
+                    if payload and child.poll() is None and not stopping and unchanged(requested):
+                        ready_capacity = json.loads(payload)
+                        try:
+                            os.write(control, b"1")
+                        except BrokenPipeError:
+                            break
                         current = digest
-                        record("ready", digest, capacity)
-                        os.write(control, b"1")
+                        record("ready", digest, ready_capacity)
                         return True
                     break
             if gguf:
@@ -143,7 +172,7 @@ def supervise(gguf=False):
     try:
         record("starting", None)
         while not stopping:
-            desired = target()
+            desired, stamp = selection()
             if child and child.poll() is not None:
                 failures += 1
                 blocked = None
@@ -152,13 +181,11 @@ def supervise(gguf=False):
                 record("lost", current)
                 child = current = None
                 retry_at = time.monotonic() + 15
-            try:
-                stamp = TARGET.stat().st_mtime_ns
-            except OSError:
-                stamp = None
             revision = (desired, stamp)
             if revision != last:
                 last, retry_at, failures, blocked = revision, 0, 0, None
+                if current and current == desired:
+                    record("ready", current, ready_capacity)
             if blocked == revision:
                 time.sleep(.5)
                 continue
@@ -177,14 +204,20 @@ def supervise(gguf=False):
                         blocked = revision
                         record("rejected", desired)
                         if current:
-                            record("ready", current)
+                            record("ready", current, ready_capacity)
+                        elif not stopping and unchanged(desired):
+                            fallback = prior(desired)
+                            if fallback:
+                                start(fallback, desired)
                         continue
-                previous = current
-                if stopping or target() != desired or not drain():
+                previous = current or prior(desired)
+                if current and desired and unchanged(desired):
+                    remember(current, desired)
+                if stopping or not unchanged(desired) or not drain():
                     continue
-                if desired and target() == desired and not stopping and not start(desired, desired):
+                if desired and unchanged(desired) and not stopping and not start(desired, desired):
                     failures += 1
-                    if previous and not stopping and target() == desired:
+                    if previous and not stopping and unchanged(desired):
                         if start(previous, desired):
                             blocked = revision
                     if failures >= 3:

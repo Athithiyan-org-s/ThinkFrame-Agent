@@ -1808,6 +1808,7 @@ class PrepareModel(DispatchModel):
 
 
 class TransitionQuery(RoutePreview):
+    cancel: bool = Field(default=False, strict=True)
     transition_id: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
@@ -1921,10 +1922,9 @@ def install_autonomous_executor_routes(app, credentials, authenticated_user, cli
                     if (not switch or command.objective_version != objective.version
                             or not hmac.compare_digest(command.route_token, transition_token)):
                         raise HTTPException(409, "Review the selected model again")
-                    from local_registry import transition_id
-                    stamp = request_residency(command.workspace_id, actor, subject, candidate.digest)
-                    return {"state": "requested", "transition_id": transition_id(
-                        actor, command.workspace_id, command.objective_id, objective.version, candidate.digest, stamp)}
+                    ticket = request_residency(command.workspace_id, actor, subject, candidate.digest,
+                                               command.objective_id, objective.version, route["artifact_digest"])
+                    return {"state": "requested", "transition_id": ticket}
                 if not committing:
                     active = next((item for item in inventory(command.workspace_id)
                                    if item.digest == route["artifact_digest"]
