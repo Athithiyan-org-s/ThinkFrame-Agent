@@ -12,8 +12,16 @@ x-mounts: &mounts
   - ${THINKFRAME_RESIDENCY_DIR:?}:/run/thinkframe/residency:ro
 services:
   core:
-    environment: *reader
-    volumes: *mounts
+    environment:
+      <<: *reader
+      THINKFRAME_SWITCH_ACTORS: ${THINKFRAME_SWITCH_ACTORS:-}
+      THINKFRAME_POOL_INSTRUCTION: ${THINKFRAME_POOL_INSTRUCTION:-}
+      THINKFRAME_POOL_REASONING: ${THINKFRAME_POOL_REASONING:-}
+      THINKFRAME_POOL_CODING: ${THINKFRAME_POOL_CODING:-}
+    volumes:
+      - ${THINKFRAME_LOCAL_REGISTRY_FILE:?}:/run/thinkframe/inventory.json:ro
+      - ${THINKFRAME_RESIDENCY_DIR:?}:/run/thinkframe/residency:ro
+      - ${THINKFRAME_SELECTION_DIR:?}:/run/thinkframe/selection:rw
   local-ai-worker:
     environment: *reader
     volumes: *mounts

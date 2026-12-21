@@ -710,6 +710,7 @@ function LocalRoute({ workspace, objective, version }: { workspace: string; obje
   const [busy, setBusy] = useState(false);
   const [token, setToken] = useState('');
   const [run, setRun] = useState<LocalRunStatus>();
+  const [suggestion, setSuggestion] = useState<{ name: string, token: string }>();
   const [paused, setPaused] = useState(false);
   const active = useRef<AbortController | null>(null);
   const storage = 'thinkframe.local-run.' + workspace + '.' + objective + '.' + version;
@@ -723,8 +724,13 @@ function LocalRoute({ workspace, objective, version }: { workspace: string; obje
     return () => { active.current?.abort(); };
   }, [storage]);
 
-  async function send(operation: 'preview' | 'dispatch' | 'read' | 'cancel' | 'releases') {
+  async function send(operation: 'preview' | 'dispatch' | 'read' | 'cancel' | 'releases' | 'prepare') {
     if (active.current) return;
+    if (operation === 'prepare' && (!suggestion || !window.confirm(
+      'Switch the shared listener to ' + suggestion.name + '? Active requests will drain. Queued jobs pinned to the previous model may be interrupted.'
+    ))) return;
+    setSuggestion(undefined);
+    if (operation === 'prepare') setToken('');
     if (operation === 'dispatch' && (!token || !window.confirm(
       'Run the instructions from saved revision ' + version + ' on the checked local model and save the answer?'
     ))) return;
@@ -740,8 +746,8 @@ function LocalRoute({ workspace, objective, version }: { workspace: string; obje
         method: 'POST', cache: 'no-store', signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ workspace_id: workspace, objective_id: objective, operation,
-          id: run?.id, ...(operation === 'dispatch' ? { confirmed: true, objective_version: version,
-            route_token: token } : {}) }),
+          id: run?.id, ...(['prepare', 'dispatch'].includes(operation) ? { confirmed: true, objective_version: version,
+            route_token: operation === 'prepare' ? suggestion?.token : token } : {}) }),
       });
       if (response.status === 409 && (operation === 'preview' || operation === 'dispatch')) {
         setToken('');
@@ -753,12 +759,15 @@ function LocalRoute({ workspace, objective, version }: { workspace: string; obje
       if (controller.signal.aborted) return;
       if (operation === 'preview') {
         if (result.objective_version !== version) return setMessage('Refresh the objective to load its latest revision.');
+        setSuggestion(result.suggestion);
         setToken(result.dispatch_allowed ? result.route_token : '');
         setMessage(result.engine + ' · ' + result.device.toUpperCase() + ' · ' +
           result.input_tokens + ' input + ' + result.output_reserved + ' output tokens within a ' +
           result.context_limit + ' token context. ' + (result.dispatch_allowed
             ? 'Capacity will be checked again at execution.'
             : 'Direct execution requires a plain text objective and an enabled durable local worker.'));
+      } else if (operation === 'prepare') {
+        setMessage('Switch requested. Check model fit again after loading, then confirm execution.');
       } else if (operation === 'releases') {
         setMessage(result.length ? result.map((row: { attempt: number, device: string, released: string, reason: string }) =>
           'Attempt ' + row.attempt + ' · ' + row.device.toUpperCase() + ' reservation released ' +
@@ -799,6 +808,9 @@ function LocalRoute({ workspace, objective, version }: { workspace: string; obje
   return <section aria-label="Local model execution">
     {!running && run?.state !== 'restoring' &&
       <button type="button" disabled={busy} onClick={() => void send('preview')}>Check local model fit</button>}
+    {suggestion && <button type="button" disabled={busy} onClick={() => void send('prepare')}>
+      Load recommended model · {suggestion.name}
+    </button>}
     {token && <button type="button" disabled={busy} onClick={() => void send('dispatch')}>Run on local model</button>}
     <p role="status">{message}</p>
     {run && <>

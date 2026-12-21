@@ -192,3 +192,56 @@ def eligible_deployment_routes():
         artifact_digest=digest,inventory_digest=os.environ["THINKFRAME_LOCAL_REGISTRY_SHA256"],
         revision=profile.revision,device=device,device_identity=identity,max_output=profile.max_output)
     return route,profile.workspaces
+
+
+def objective_candidate(workspace, actor, instructions):
+    """Operator-approved text specialties only. Never accept a user path or digest."""
+    if not os.getenv("THINKFRAME_TORCH_POOL") or os.getenv("THINKFRAME_LOCAL_ENGINE") != "transformers":
+        return None
+    for key in ("THINKFRAME_MODEL_CATALOG_ACTORS", "THINKFRAME_SWITCH_ACTORS"):
+        if str(actor) not in {x.strip() for x in os.getenv(key, "").split(",")}:
+            return None
+    role = "INSTRUCTION"
+    if re.search(r"\b(debug|refactor|programming|python|typescript|compiler|code|sql)\b", instructions, re.I):
+        role = "CODING"
+    elif re.search(r"\b(prove|proof|reasoning|derive|solve|math|equation|calculate)\b", instructions, re.I):
+        role = "REASONING"
+    digest = os.getenv("THINKFRAME_POOL_" + role)
+    if not digest or digest not in os.environ["THINKFRAME_TORCH_POOL"].split(","):
+        return None
+    return next((profile for profile in inventory(workspace)
+                 if profile.digest == digest and profile.engine == "transformers"
+                 and os.getenv("THINKFRAME_LOCAL_DEVICE", "cpu") in profile.devices), None)
+
+
+def request_residency(workspace, actor, instructions, expected):
+    import fcntl
+    import tempfile
+    import time
+
+    directory = Path("/run/thinkframe/selection")
+    target = directory / "target"
+    with (directory / ".guard").open("a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        profile = objective_candidate(workspace, actor, instructions)
+        if not profile or profile.digest != expected:
+            raise PermissionError
+        current = resident_digest()
+        if target.is_symlink() or not target.is_file():
+            raise ValueError("Operator target required")
+        with target.open("rb") as source:
+            selected = source.read(66).decode("ascii").rstrip("\n")
+        if selected == expected:
+            return
+        if selected != current or time.time() - target.stat().st_mtime < 30:
+            raise ValueError("Transition pending")
+        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as output:
+            temporary = Path(output.name)
+            try:
+                output.write(expected.encode("ascii"))
+                output.flush()
+                os.fsync(output.fileno())
+                temporary.chmod(0o644)
+                temporary.replace(target)
+            finally:
+                temporary.unlink(missing_ok=True)

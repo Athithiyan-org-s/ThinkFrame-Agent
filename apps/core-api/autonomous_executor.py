@@ -1803,6 +1803,10 @@ class DispatchModel(RoutePreview):
     confirmed: bool = Field(strict=True)
 
 
+class PrepareModel(DispatchModel):
+    pass
+
+
 class ReleaseQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
     workspace_id: UUID
@@ -1829,6 +1833,12 @@ def install_autonomous_executor_routes(app, credentials, authenticated_user, cli
     async def dispatch(command: DispatchModel, authorization: Bearer):
         if not command.confirmed:
             raise HTTPException(400, "Explicit local execution confirmation required")
+        return await resolve(command, authorization)
+
+    @app.post("/v1/autonomous/model-prepare")
+    async def prepare(command: PrepareModel, authorization: Bearer):
+        if not command.confirmed:
+            raise HTTPException(400, "Confirm model transition")
         return await resolve(command, authorization)
 
     @app.post("/v1/autonomous/model-releases")
@@ -1874,8 +1884,21 @@ def install_autonomous_executor_routes(app, credentials, authenticated_user, cli
                                 "missing_inputs", "interpretation_only", "deadline", "conversation_anchor",
                                 "followup_model", "continue_after_interpretation"))
                             and not any((intake.get("ceilings") or {}).values()))
+                from local_registry import objective_candidate, request_residency
+                candidate = objective_candidate(command.workspace_id, actor, objective.objective_text)
+                switch = bool(eligible and candidate and candidate.digest != route["artifact_digest"]
+                              and local_database(origin) and durable_enabled())
+                transition_token = hashlib.sha256((token + candidate.digest).encode()).hexdigest() if switch else None
+                if isinstance(command, PrepareModel):
+                    if (not switch or command.objective_version != objective.version
+                            or not hmac.compare_digest(command.route_token, transition_token)):
+                        raise HTTPException(409, "Review the selected model again")
+                    request_residency(command.workspace_id, actor, objective.objective_text, candidate.digest)
+                    return {"state": "requested"}
                 if not committing:
-                    return {"engine": decision.selected_model.engine, "device": decision.device,
+                    return {"suggested_model": candidate.name if switch else None,
+                            "transition_token": transition_token,
+                            "engine": decision.selected_model.engine, "device": decision.device,
                             "input_tokens": decision.input_tokens, "output_reserved": decision.output_reserved,
                             "context_limit": decision.selected_model.context_length, "capacity_reserved": False,
                             "objective_version": objective.version, "route_token": token,
