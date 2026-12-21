@@ -2116,6 +2116,23 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 if not isinstance(answer, str):
                     bad_core()
                 content += '<pre>' + e(answer) + '</pre>'
+            if job['state'] not in ('running', 'queued'):
+                try:
+                    receipts = rows(await invoke(session, 'POST', '/v1/autonomous/model-releases',
+                                                 lookup, array=True), 32)
+                    details = ''
+                    for receipt in receipts:
+                        if (receipt.get('job_id') != run_id or receipt.get('objective_id') != identity
+                                or receipt.get('reservation_released') is not True
+                                or receipt.get('device') not in ('cpu', 'cuda')):
+                            bad_core()
+                        details += ('<li>' + e(receipt['device'].upper()) + ' reservation released '
+                                    + e(receipt.get('released_at')) + ' · '
+                                    + e(receipt.get('release_reason')) + '</li>')
+                    content += ('<ul>' + details + '</ul><p>Physical memory reclamation is unverified.</p>'
+                                if details else '<p>No release recorded yet.</p>')
+                except HTTPException:
+                    content += '<p>Release evidence unavailable.</p>'
         execution = result.get('execution') or {}
         if execution:
             content += '<p>Objective job ' + e(execution['id']) + ' · ' + e(execution['state'].replace('_', ' ')) + (
