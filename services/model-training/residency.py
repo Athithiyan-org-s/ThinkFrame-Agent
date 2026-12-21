@@ -1,4 +1,4 @@
-"""Single-owner Linux supervisor for an operator-pinned Transformers pool."""
+"""Single-owner Linux supervisor for an operator-pinned local model pool."""
 import fcntl
 import json
 import os
@@ -11,18 +11,26 @@ import sys
 import time
 from uuid import uuid4
 
-from provenance import approved_model
+
 
 STATE = Path("/run/thinkframe/residency")
 TARGET = Path("/run/thinkframe/selection/target")
 POOL = Path("/models/pool")
 
 
-def supervise():
-    primary = os.environ["THINKFRAME_TORCH_MODEL_MANIFEST_SHA256"]
-    allowed = set(os.environ["THINKFRAME_TORCH_POOL"].split(","))
+def supervise(gguf=False):
+    if gguf:
+        from llama_pool import validate
+    else:
+        from provenance import approved_model
+    engine = "llama.cpp" if gguf else "transformers"
+    pool_key = "THINKFRAME_GGUF_POOL" if gguf else "THINKFRAME_TORCH_POOL"
+    primary_key = "THINKFRAME_LOCAL_MODEL_SHA256" if gguf else "THINKFRAME_TORCH_MODEL_MANIFEST_SHA256"
+    primary = os.environ[primary_key]
+    allowed = set(os.environ[pool_key].split(","))
     if (os.getenv("THINKFRAME_BIND_ARTIFACT") != "true"
             or os.environ["THINKFRAME_REGISTRY_ARTIFACT"] != primary
+            or os.environ["THINKFRAME_REGISTRY_ENGINE"] != engine
             or primary not in allowed or len(allowed) > 32
             or not all(re.fullmatch("[0-9a-f]{64}", d) for d in allowed)):
         raise ValueError("Invalid approved pool")
@@ -43,7 +51,7 @@ def supervise():
     signal.signal(signal.SIGINT, stop)
 
     def record(phase, digest, capacity=None):
-        row = dict(capacity=capacity, instance=instance, phase=phase, digest=digest, at=time.time(),
+        row = dict(engine=engine, capacity=capacity, instance=instance, phase=phase, digest=digest, at=time.time(),
                    pid=child.pid if child else None, physical_memory_reclaimed=None)
         temp = STATE / (instance + ".tmp")
         with temp.open("w") as output:
@@ -92,8 +100,8 @@ def supervise():
         read, write = os.pipe()
         try:
             env = dict(os.environ, THINKFRAME_REGISTRY_ARTIFACT=digest,
-                       THINKFRAME_TORCH_MODEL_MANIFEST_SHA256=digest)
-            child = subprocess.Popen([sys.executable, str(Path(__file__).with_name("serve.py")),
+                       **{primary_key: digest})
+            child = subprocess.Popen([sys.executable, str(Path(__file__).with_name("llama_pool.py" if gguf else "serve.py")),
                                       "--owned-listener", str(write), str(gate)], env=env,
                                      pass_fds=(write, gate, lock.fileno()))
             os.close(write)
@@ -109,7 +117,14 @@ def supervise():
                         os.write(control, b"1")
                         return True
                     break
-            child.kill()
+            if gguf:
+                child.terminate()
+                try:
+                    child.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+            else:
+                child.kill()
             child.wait(timeout=15)
             child = None
             record("load_failed", digest)
@@ -151,10 +166,13 @@ def supervise():
                 if desired:
                     directory = POOL / desired
                     try:
-                        if directory.is_symlink() or (directory / "approved").is_symlink():
+                        if gguf:
+                            validate(desired)
+                        elif directory.is_symlink() or (directory / "approved").is_symlink():
                             raise ValueError
-                        approved_model(directory / "approved", directory / "manifest.json", desired)
-                    except (ValueError, OSError, TypeError, KeyError):
+                        else:
+                            approved_model(directory / "approved", directory / "manifest.json", desired)
+                    except (ValueError, OSError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError):
                         blocked = revision
                         record("rejected", desired)
                         if current:

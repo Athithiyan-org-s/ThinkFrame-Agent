@@ -77,12 +77,21 @@ def inventory(workspace: UUID) -> list[Profile]:
             for row in rows.profiles if str(workspace) in row.workspaces]
 
 
+def configured_pool():
+    engine = os.getenv("THINKFRAME_LOCAL_ENGINE")
+    torch = os.getenv("THINKFRAME_TORCH_POOL")
+    gguf = os.getenv("THINKFRAME_GGUF_POOL")
+    if (torch and engine != "transformers") or (gguf and engine != "llama.cpp"):
+        raise ValueError("Invalid pool engine")
+    return torch or gguf
+
+
 def resident_digest():
-    pool = os.getenv("THINKFRAME_TORCH_POOL")
+    pool = configured_pool()
     if not pool:
         return os.environ["THINKFRAME_LOCAL_ARTIFACT_SHA256"]
     allowed = pool.split(",")
-    if (os.getenv("THINKFRAME_LOCAL_ENGINE") != "transformers" or not configured()
+    if (not configured()
             or os.environ["THINKFRAME_LOCAL_ARTIFACT_SHA256"] not in allowed
             or len(allowed) > 32 or not all(re.fullmatch("[0-9a-f]{64}", d) for d in allowed)):
         raise ValueError("Invalid model pool")
@@ -91,7 +100,8 @@ def resident_digest():
         raise ValueError("Missing residency")
     with path.open("rb") as stream:
         row = json.loads(stream.read(1024), object_pairs_hook=unique)
-    if not isinstance(row, dict) or row.get("phase") != "ready" or row.get("digest") not in allowed:
+    if (not isinstance(row, dict) or row.get("engine", "transformers") != os.getenv("THINKFRAME_LOCAL_ENGINE")
+            or row.get("phase") != "ready" or row.get("digest") not in allowed):
         raise ValueError("Listener transitioning")
     return row["digest"]
 
@@ -196,7 +206,8 @@ def eligible_deployment_routes():
 
 def objective_candidate(workspace, actor, instructions):
     """Operator-approved text specialties only. Never accept a user path or digest."""
-    if not os.getenv("THINKFRAME_TORCH_POOL") or os.getenv("THINKFRAME_LOCAL_ENGINE") != "transformers":
+    pool = configured_pool()
+    if not pool:
         return None
     for key in ("THINKFRAME_MODEL_CATALOG_ACTORS", "THINKFRAME_SWITCH_ACTORS"):
         if str(actor) not in {x.strip() for x in os.getenv(key, "").split(",")}:
@@ -207,10 +218,10 @@ def objective_candidate(workspace, actor, instructions):
     elif re.search(r"\b(prove|proof|reasoning|derive|solve|math|equation|calculate)\b", instructions, re.I):
         role = "REASONING"
     digest = os.getenv("THINKFRAME_POOL_" + role)
-    if not digest or digest not in os.environ["THINKFRAME_TORCH_POOL"].split(","):
+    if not digest or digest not in pool.split(","):
         return None
     return next((profile for profile in inventory(workspace)
-                 if profile.digest == digest and profile.engine == "transformers"
+                 if profile.digest == digest and profile.engine == os.getenv("THINKFRAME_LOCAL_ENGINE")
                  and os.getenv("THINKFRAME_LOCAL_DEVICE", "cpu") in profile.devices), None)
 
 

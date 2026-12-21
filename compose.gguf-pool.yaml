@@ -1,0 +1,40 @@
+# Apply after compose.local-ai.yaml. Mount read-only <sha256>.gguf files and initialize selection/target with an approved digest.
+x-reader: &reader
+  THINKFRAME_LOCAL_ENGINE: llama.cpp
+  THINKFRAME_LOCAL_DEVICE: cpu
+  THINKFRAME_LOCAL_ARTIFACT_SHA256: ${THINKFRAME_LOCAL_MODEL_SHA256:?}
+  THINKFRAME_LOCAL_REGISTRY_FILE: /run/thinkframe/inventory.json
+  THINKFRAME_LOCAL_REGISTRY_SHA256: ${THINKFRAME_LOCAL_REGISTRY_SHA256:?}
+  THINKFRAME_GGUF_POOL: ${THINKFRAME_GGUF_POOL:?}
+x-mounts: &mounts
+  - ${THINKFRAME_LOCAL_REGISTRY_FILE:?}:/run/thinkframe/inventory.json:ro
+  - ${THINKFRAME_RESIDENCY_DIR:?}:/run/thinkframe/residency:ro
+services:
+  core:
+    environment:
+      <<: *reader
+      THINKFRAME_SWITCH_ACTORS: ${THINKFRAME_SWITCH_ACTORS:-}
+      THINKFRAME_POOL_INSTRUCTION: ${THINKFRAME_POOL_INSTRUCTION:-}
+      THINKFRAME_POOL_REASONING: ${THINKFRAME_POOL_REASONING:-}
+      THINKFRAME_POOL_CODING: ${THINKFRAME_POOL_CODING:-}
+    volumes:
+      - ${THINKFRAME_LOCAL_REGISTRY_FILE:?}:/run/thinkframe/inventory.json:ro
+      - ${THINKFRAME_RESIDENCY_DIR:?}:/run/thinkframe/residency:ro
+      - ${THINKFRAME_SELECTION_DIR:?}:/run/thinkframe/selection:rw
+  local-ai-worker:
+    environment: *reader
+    volumes: *mounts
+  local-model:
+    stop_grace_period: 100s
+    environment:
+      THINKFRAME_BIND_ARTIFACT: "true"
+      THINKFRAME_REGISTRY_ARTIFACT: ${THINKFRAME_LOCAL_MODEL_SHA256:?}
+      THINKFRAME_REGISTRY_ENGINE: llama.cpp
+      THINKFRAME_REGISTRY_DEVICE: cpu
+      THINKFRAME_GGUF_POOL: ${THINKFRAME_GGUF_POOL:?}
+    volumes:
+      - ./services/model-training/residency.py:/opt/thinkframe/residency.py:ro
+      - ./apps/core-api/gguf_metadata.py:/opt/thinkframe/gguf_metadata.py:ro
+      - ${THINKFRAME_GGUF_POOL_DIR:?}:/models/pool:ro
+      - ${THINKFRAME_SELECTION_DIR:?}:/run/thinkframe/selection:ro
+      - ${THINKFRAME_RESIDENCY_DIR:?}:/run/thinkframe/residency:rw

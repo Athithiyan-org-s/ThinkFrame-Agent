@@ -2,6 +2,7 @@
 set -eu
 : "${THINKFRAME_LOCAL_MODEL_SHA256:?Provision a trusted model digest}"
 test -r /run/secrets/local-model-token
+if [ -n "${THINKFRAME_GGUF_POOL:-}" ]; then exec /usr/bin/python3 -E -s /opt/thinkframe/llama_pool.py; fi
 /opt/thinkframe/gguf-guard "$THINKFRAME_LOCAL_MODEL_SHA256"
 layers="${THINKFRAME_LOCAL_GPU_LAYERS:-0}"
 case "$layers" in ''|*[!0-9]*) exit 2 ;; esac

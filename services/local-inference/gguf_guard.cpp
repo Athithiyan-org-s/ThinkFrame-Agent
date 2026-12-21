@@ -12,12 +12,12 @@
 #include <string>
 
 int main(int argc, char **argv) {
-    if (argc != 2) return 2;
+    if (argc != 2 && argc != 3) return 2;
     const std::string expected(argv[1]);
     if (expected.size() != 64) return 2;
     for (unsigned char ch : expected)
         if (!std::isdigit(ch) && !(ch >= 'a' && ch <= 'f')) return 2;
-    const std::filesystem::path path("/models/model.gguf");
+    const std::filesystem::path path(argc == 3 && std::string(argv[2]) == "pool" ? "/models/pool/" + expected + ".gguf" : "/models/model.gguf");
     std::error_code ec;
     const auto status = std::filesystem::symlink_status(path, ec);
     if (ec || !std::filesystem::is_regular_file(status)) return 3;

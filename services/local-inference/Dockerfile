@@ -17,10 +17,11 @@ RUN g++ -std=c++20 -O2 gguf_guard.cpp -o gguf-guard -lcrypto && \
     mkdir -p /src/gpu-tools && \
     if [ "$ENABLE_CUDA" = ON ]; then nvcc -std=c++17 -O2 gpu_guard.cu -o /src/gpu-tools/gpu-guard; fi
 FROM ${BASE_IMAGE}
-RUN apt-get update && apt-get install -y --no-install-recommends libssl3t64 util-linux libgomp1 libstdc++6 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-aiohttp libssl3t64 util-linux libgomp1 libstdc++6 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/build/bin/ /opt/llama/bin/
 COPY --from=build /src/gguf-guard /opt/thinkframe/gguf-guard
 COPY --from=build /src/gpu-tools/ /opt/thinkframe/gpu-tools/
+COPY llama_pool.py /opt/thinkframe/llama_pool.py
 COPY entrypoint.sh /opt/thinkframe/entrypoint.sh
 USER 65532:65532
 ENTRYPOINT ["/bin/sh", "/opt/thinkframe/entrypoint.sh"]

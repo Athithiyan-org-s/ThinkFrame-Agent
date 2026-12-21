@@ -1,0 +1,166 @@
+"""Own a pinned llama-server behind a drainable, loopback-only listener."""
+import asyncio
+import hmac
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+
+from aiohttp import ClientSession, ClientTimeout, UnixConnector, web
+from gguf_metadata import read_gguf
+
+ROOT = Path("/models/pool")
+TOKEN = Path("/run/secrets/local-model-token")
+GPU = "/opt/thinkframe/gpu-tools/gpu-guard"
+
+
+def validate(digest):
+    model = ROOT / (digest + ".gguf")
+    subprocess.run(["/opt/thinkframe/gguf-guard", digest, "pool"], check=True, timeout=90)
+    meta = read_gguf(model, ROOT)
+    if not meta or meta.embedding or meta.projector or meta.context_length < 4096:
+        raise ValueError("Unsupported chat model")
+    return meta
+
+
+async def serve(write, gate):
+    import fcntl
+    import re
+
+    digest = os.environ["THINKFRAME_LOCAL_MODEL_SHA256"]
+    meta = validate(digest)
+    executable = next(p for p in (Path("/opt/llama/bin/llama-server"), Path("/usr/bin/llama-server"))
+                      if p.is_file() and not p.is_symlink() and p.stat().st_uid == 0
+                      and not p.stat().st_mode & 0o022 and os.access(p, os.X_OK))
+    layers = int(os.getenv("THINKFRAME_LOCAL_GPU_LAYERS", "0"))
+    slots = int(os.getenv("THINKFRAME_LOCAL_INFERENCE_SLOTS", "1"))
+    if not 0 <= layers <= 999 or slots not in (1, 2):
+        raise ValueError("Invalid runtime limits")
+    if os.environ["THINKFRAME_REGISTRY_DEVICE"] != ("cuda" if layers else "cpu"):
+        raise ValueError("Device mismatch")
+    identity = "cpu"
+    inherited = ()
+    if layers:
+        identity = os.environ["THINKFRAME_GPU_UUID"]
+        if not re.fullmatch(r"GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", identity):
+            raise ValueError("Invalid device")
+        lock = Path(os.environ["THINKFRAME_GPU_LOCK_FILE"])
+        if not lock.is_file() or lock.is_symlink():
+            raise ValueError("Invalid lock")
+        lease = lock.open("rb")
+        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        inherited = (lease.fileno(),)
+        os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+        os.environ.pop("CUDA_DEVICE_ORDER", None)
+        subprocess.run([GPU, os.environ["THINKFRAME_LOCAL_GPU_MEMORY_MIB"]], check=True, timeout=10)
+    alias = f"thinkframe-local-{digest}-llama-{identity}"
+    key = TOKEN.read_text().strip()
+    if not key or len(key) > 4096:
+        raise ValueError("Invalid token")
+    ready = False
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGUSR1, signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, stop.set)
+    with tempfile.TemporaryDirectory() as directory:
+        socket = directory + "/server.sock"
+        child = await asyncio.create_subprocess_exec(
+            str(executable), "--model", meta.path, "--alias", alias, "--host", socket,
+            "--ctx-size", str(4096 * slots), "--no-context-shift", "--parallel", str(slots),
+            "--threads", str(min(8, len(os.sched_getaffinity(0)))), "--n-gpu-layers", str(layers),
+            "--api-key-file", str(TOKEN), "--no-webui", "--log-disable",
+            env={"PATH": "/usr/bin:/bin", "LD_LIBRARY_PATH": "/opt/llama/bin:/usr/local/cuda/lib64"},
+            pass_fds=inherited)
+        try:
+            async with ClientSession(connector=UnixConnector(path=socket, limit=slots+2),
+                                     headers={"Authorization": "Bearer " + key, "Accept-Encoding": "identity"},
+                                     timeout=ClientTimeout(total=65)) as client:
+                async def get(path):
+                    async with client.get("http://localhost" + path, allow_redirects=False, timeout=3) as response:
+                        response.raise_for_status()
+                        return await response.json()
+
+                async def relay(request):
+                    if not ready or stop.is_set() or child.returncode is not None:
+                        raise web.HTTPServiceUnavailable()
+                    if not hmac.compare_digest(request.headers.get("Authorization", "").encode(),
+                                               ("Bearer " + key).encode()):
+                        raise web.HTTPUnauthorized()
+                    data = None
+                    if request.method == "POST":
+                        data = await request.read()
+                        if json.loads(data).get("model") != alias:
+                            raise web.HTTPConflict()
+                    if stop.is_set():
+                        raise web.HTTPServiceUnavailable()
+                    async with client.request(request.method, "http://localhost" + request.path,
+                                              data=data, headers={"Content-Type": "application/json"},
+                                              allow_redirects=False) as response:
+                        result = web.StreamResponse(status=response.status, headers={
+                            "Content-Type": response.headers.get("Content-Type", "application/json")})
+                        await result.prepare(request)
+                        async for chunk in response.content.iter_any():
+                            await result.write(chunk)
+                        return result
+
+                from aiohttp import ClientError
+                while child.returncode is None and not stop.is_set():
+                    try:
+                        if (await get("/health")).get("status") == "ok":
+                            break
+                    except (ClientError, asyncio.TimeoutError):
+                        pass
+                    await asyncio.sleep(.25)
+                else:
+                    return
+                models = (await get("/v1/models"))["data"]
+                props = await get("/props")
+                if (len(models) != 1 or models[0]["id"] != alias or props["total_slots"] != slots
+                        or props["default_generation_settings"]["n_ctx"] < 4096):
+                    raise RuntimeError("Listener mismatch")
+                if layers:
+                    subprocess.run([GPU, "512"], check=True, timeout=10)
+                app = web.Application(client_max_size=2**20)
+                for path in ("/health", "/props", "/v1/models"):
+                    app.router.add_get(path, relay)
+                for path in ("/v1/chat/completions", "/v1/chat/completions/input_tokens"):
+                    app.router.add_post(path, relay)
+                runner = web.AppRunner(app, access_log=None, shutdown_timeout=67)
+                await runner.setup()
+                try:
+                    await web.TCPSite(runner, "127.0.0.1", 8040).start()
+                    os.write(write, json.dumps(dict(context=4096, slots=slots, architecture=meta.architecture,
+                                                    quantization=meta.quantization)).encode())
+                    os.close(write)
+                    if os.read(gate, 1) != b"1":
+                        return
+                    ready = True
+                    loop.add_reader(gate, stop.set)
+                    while child.returncode is None and not stop.is_set():
+                        try:
+                            await asyncio.wait_for(stop.wait(), 5)
+                        except asyncio.TimeoutError:
+                            if (await get("/health")).get("status") != "ok":
+                                break
+                finally:
+                    stop.set()
+                    await runner.cleanup()
+        finally:
+            if child.returncode is None:
+                child.terminate()
+                try:
+                    await asyncio.wait_for(child.wait(), 5)
+                except asyncio.TimeoutError:
+                    child.kill()
+                    await child.wait()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        from residency import supervise
+        supervise(gguf=True)
+    elif sys.argv[1] == "--owned-listener":
+        asyncio.run(serve(int(sys.argv[2]), int(sys.argv[3])))
