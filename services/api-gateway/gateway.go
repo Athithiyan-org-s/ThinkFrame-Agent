@@ -138,7 +138,7 @@ func localModelOperation(path string) bool {
 	switch path {
 	case "/v1/autonomous/model-route", "/v1/autonomous/model-prepare",
 		"/v1/autonomous/model-transition", "/v1/autonomous/model-dispatch",
-		"/v1/autonomous/model-releases":
+		"/v1/autonomous/model-releases", "/v1/autonomous/model-history":
 		return true
 	}
 	return false

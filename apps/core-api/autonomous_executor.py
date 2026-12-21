@@ -1850,6 +1850,20 @@ def install_autonomous_executor_routes(app, credentials, authenticated_user, cli
     async def transition(command: TransitionQuery, authorization: Bearer):
         return await resolve(command, authorization)
 
+    @app.post("/v1/autonomous/model-history")
+    async def history(command: ReleaseQuery, authorization: Bearer):
+        origin, headers = credentials(authorization)
+        if not local_database(origin):
+            raise HTTPException(404, "Local storage unavailable")
+        try:
+            async with asyncio.timeout(10), client(origin) as upstream:
+                await authenticated_user(upstream, headers)
+                return await rpc(upstream, headers, "read_residency_history", {
+                    "p_workspace": str(command.workspace_id), "p_id": str(command.id),
+                }, dict)
+        except (TimeoutError, httpx.HTTPError, ValueError):
+            raise HTTPException(503, "Transition evidence unavailable") from None
+
     @app.post("/v1/autonomous/model-releases")
     async def releases(command: ReleaseQuery, authorization: Bearer):
         origin, headers = credentials(authorization)

@@ -20,8 +20,8 @@ export async function POST(request: Request) {
     if (typeof command.objective_id !== 'string' || command.objective_id.length !== 36)
       return unavailable(400);
     const operation = command.operation ?? 'preview';
-    if (!['preview', 'dispatch', 'prepare', 'transition', 'cancel_switch', 'read', 'cancel', 'releases'].includes(operation)) return unavailable(400);
-    const isRun = operation === 'read' || operation === 'cancel' || operation === 'releases';
+    if (!['preview', 'dispatch', 'prepare', 'transition', 'cancel_switch', 'read', 'cancel', 'history', 'releases'].includes(operation)) return unavailable(400);
+    const isRun = operation === 'read' || operation === 'cancel' || operation === 'history' || operation === 'releases';
     const digest = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
     if (['prepare', 'dispatch'].includes(operation) && (command.confirmed !== true || !digest(command.route_token) ||
         !Number.isSafeInteger(command.objective_version) || command.objective_version < 1))
@@ -36,7 +36,7 @@ export async function POST(request: Request) {
     const { data: { session }, error: sessionError } = await supabase.auth.getSession();
     if (sessionError || session?.user.id !== user.id) return unavailable(401);
 
-    const target = switching ? '/v1/autonomous/model-transition' : operation === 'prepare' ? '/v1/autonomous/model-prepare' : operation === 'releases' ? '/v1/autonomous/model-releases' : isRun ? '/v1/local/runs' : operation === 'dispatch'
+    const target = switching ? '/v1/autonomous/model-transition' : operation === 'prepare' ? '/v1/autonomous/model-prepare' : operation === 'history' ? '/v1/autonomous/model-history' : operation === 'releases' ? '/v1/autonomous/model-releases' : isRun ? '/v1/local/runs' : operation === 'dispatch'
       ? '/v1/autonomous/model-dispatch' : '/v1/autonomous/model-route';
     const response = await fetch(new URL(target,
       privateCoreOrigin(process.env.PYTHON_CORE_URL ?? '')), {
@@ -44,7 +44,7 @@ export async function POST(request: Request) {
       signal: AbortSignal.any([request.signal, AbortSignal.timeout(25000)]),
       headers: { Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' },
       body: JSON.stringify(isRun
-        ? { ...(operation === 'releases' ? {} : { operation }), id: command.id, workspace_id: command.workspace_id }
+        ? { ...(['history', 'releases'].includes(operation) ? {} : { operation }), id: command.id, workspace_id: command.workspace_id }
         : { workspace_id: command.workspace_id, objective_id: command.objective_id,
             ...(switching ? { transition_id: command.transition_id, cancel: operation === 'cancel_switch' } : {}),
             ...(['prepare', 'dispatch'].includes(operation) ? { confirmed: true, objective_version: command.objective_version,
@@ -67,6 +67,16 @@ export async function POST(request: Request) {
       if (!['requested', 'draining', 'loading', 'ready', 'failed', 'restored', 'superseded'].includes(data?.state))
         return unavailable(502);
       return Response.json({ state: data.state }, { headers });
+    }
+    if (operation === 'history') {
+      if (typeof data?.context_bound !== 'boolean' || !Array.isArray(data.attempts) ||
+          data.attempts.length > 3) return unavailable(502);
+      const attempts = data.attempts.map((row: Record<string, unknown>) => {
+        if (![1, 2, 3].includes(Number(row.attempt)) || typeof row.expired !== 'boolean' ||
+            (row.published !== null && typeof row.published !== 'string')) throw Error();
+        return { attempt: Number(row.attempt), expired: row.expired, published: row.published !== null };
+      });
+      return Response.json({ bound: data.context_bound, attempts }, { headers });
     }
     if (operation === 'releases') {
       if (!Array.isArray(data) || data.some(row => row?.job_id !== command.id ||

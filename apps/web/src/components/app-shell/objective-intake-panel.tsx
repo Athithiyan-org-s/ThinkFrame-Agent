@@ -730,7 +730,7 @@ function LocalRoute({ workspace, objective, version, propose, planning }: {
     return () => { active.current?.abort(); };
   }, [storage]);
 
-  async function send(operation: 'preview' | 'dispatch' | 'read' | 'cancel' | 'releases' | 'prepare' | 'transition' | 'cancel_switch') {
+  async function send(operation: 'preview' | 'dispatch' | 'read' | 'cancel' | 'history' | 'releases' | 'prepare' | 'transition' | 'cancel_switch') {
     if (active.current) return;
     if (operation === 'cancel_switch' && (!transition ||
         !window.confirm('Cancel this pending switch and request the previous model?'))) return;
@@ -793,6 +793,12 @@ function LocalRoute({ workspace, objective, version, propose, planning }: {
         };
         if (!['requested', 'draining', 'loading'].includes(result.state)) setTransition(undefined);
         setMessage(notices[result.state]);
+      } else if (operation === 'history') {
+        const attempts = result.attempts.map((row: { attempt: number, expired: boolean, published: boolean }) =>
+          'Attempt ' + row.attempt + ' · ' + (row.published ? 'selection published' :
+            row.expired ? 'lease expired without confirmation' : 'worker preparing selection'));
+        setMessage((attempts.join('. ') || 'No worker switch recorded') + '. ' +
+          (result.bound ? 'The listener profile was bound to this run.' : 'No listener profile bound yet.'));
       } else if (operation === 'releases') {
         setMessage(result.length ? result.map((row: { attempt: number, device: string, released: string, reason: string }) =>
           'Attempt ' + row.attempt + ' · ' + row.device.toUpperCase() + ' reservation released ' +
@@ -858,6 +864,7 @@ function LocalRoute({ workspace, objective, version, propose, planning }: {
     {run && <>
       <p role="status">Local run · {run.cancel_requested && running ? 'Cancellation requested' : run.state.replaceAll('_', ' ')}</p>
       <code>{run.id}</code>
+      <button type="button" disabled={busy} onClick={() => void send('history')}>Check model handoff</button>
       <button type="button" disabled={busy} onClick={() => void send('read')}>Refresh local result</button>
       {running && !run.cancel_requested &&
         <button type="button" disabled={busy} onClick={() => void send('cancel')}>Cancel local run</button>}
