@@ -1,9 +1,11 @@
 """Caller-authenticated API for the fixed low-risk Rust tool registry."""
 import asyncio
+import os
 
 import httpx
 from fastapi import HTTPException
-from offline_api import Bearer
+from offline_api import Bearer, rpc
+from knowledge_context import authorize_workspace
 from tool_registry import ToolRegistry, ToolRequest, ToolResult, ToolUnavailable, enabled, CAPABILITIES
 from workspace_entitlements import require_execution_entitlement
 
@@ -23,36 +25,31 @@ def install_tool_routes(app, credentials, authenticated_user, client):
             async with asyncio.timeout(8), client(origin) as upstream:
                 user_id = await authenticated_user(upstream, headers)
 
+                claimed = False
+
                 async def authorize(workspace_id):
-                    response = await upstream.get("/rest/v1/workspace_members", headers=headers, params={
-                        "select": "workspace_id,user_id,role,status",
-                        "workspace_id": f"eq.{workspace_id}", "user_id": f"eq.{user_id}",
-                        "status": "eq.active", "limit": "2",
-                    })
-                    if response.status_code != 200:
-                        raise HTTPException(403, "Forbidden")
-                    rows = response.json()
-                    if (not isinstance(rows, list) or len(rows) != 1
-                            or rows[0].get("workspace_id") != str(workspace_id)
-                            or rows[0].get("user_id") != str(user_id)
-                            or rows[0].get("status") != "active"
-                            or rows[0].get("role") not in {"owner", "admin", "manager", "member"}):
-                        raise HTTPException(403, "Forbidden")
-
+                    nonlocal claimed
+                    if await authenticated_user(upstream, headers) != user_id:
+                        raise HTTPException(403, "Caller changed")
+                    await authorize_workspace(upstream, headers, workspace_id, user_id)
                     await require_execution_entitlement(upstream, headers, workspace_id, user_id, "tools")
-
-                    # Check tool execution approval for tools that require it
                     if body.name in APPROVAL_REQUIRED_TOOLS:
-                        approval = await rpc(upstream, headers, "check_tool_approval", {
-                            "p_workspace": str(workspace_id),
-                            "p_actor": str(user_id),
-                            "p_tool": body.name,
-                            "p_digest": body.payload_digest or "",
+                        if not body.payload_digest or os.getenv("THINKFRAME_APPROVALS_ENABLED") != "true":
+                            raise HTTPException(403, "Tool approval required")
+                        approval = await rpc(upstream, headers, "direct_tool_consent", {
+                            "p_workspace": str(workspace_id), "p_id": str(body.invocation_id),
+                            "p_operation": "consume" if claimed else "claim",
+                            "p_tool": body.name, "p_digest": body.payload_digest,
                         }, dict)
-                        if not approval.get("approved"):
-                            raise HTTPException(403, f"Tool {body.name} requires explicit approval before execution")
+                        if (approval.get("state") != ("executed" if claimed else "approved")
+                                or approval.get("requester_id") != str(user_id)
+                                or approval.get("workspace_id") != str(workspace_id)
+                                or approval.get("tool_name") != body.name
+                                or approval.get("id") != str(body.invocation_id)
+                                or approval.get("content_digest") != body.payload_digest):
+                            raise HTTPException(403, "Tool consent changed")
+                        claimed = True
 
-                    return await registry.execute(body, authorize=authorize)
                 return await registry.execute(body, authorize=authorize)
         except (ToolUnavailable, TimeoutError, httpx.HTTPError, ValueError, TypeError, AttributeError):
             raise HTTPException(503, "Tool unavailable") from None

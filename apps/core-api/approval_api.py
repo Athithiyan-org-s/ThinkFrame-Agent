@@ -16,7 +16,7 @@ class Strict(BaseModel):
 
 
 class ListApprovals(Strict):
-    operation: Literal["list"]
+    operation: Literal["list", "list_tools"]
     workspace_id: UUID
 
 
@@ -39,15 +39,15 @@ class RequestToolApproval(Strict):
     operation: Literal["request_tool"]
     workspace_id: UUID
     id: UUID
-    tool_name: str = Field(min_length=1, max_length=64)
+    tool_name: Literal["media_info", "json_keys"]
     tool_input: str = Field(min_length=1, max_length=16384, repr=False)
     payload_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     title: str = Field(min_length=1, max_length=160)
 
 
 class ChangeToolApproval(Strict):
-    """Approve, reject, revoke or execute a tool execution approval."""
-    operation: Literal["approve_tool", "reject_tool", "revoke_tool", "execute_tool"]
+    """Execution requires the exact input via /v1/tools/execute."""
+    operation: Literal["approve_tool", "reject_tool", "revoke_tool"]
     workspace_id: UUID
     id: UUID
     payload_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -64,6 +64,7 @@ class Approval(Strict):
     workspace_id: UUID
     requester_id: UUID
     document_id: UUID | None = None
+    tool_name: Literal["media_info", "json_keys"] | None = None
     title: str = Field(max_length=160)
     action: Literal["share_document", "tool_execution"]
     revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
@@ -77,7 +78,7 @@ class Approval(Strict):
 
 
 def install_approval_routes(app, credentials, authenticated_user, client):
-    @app.post("/v1/approvals", response_model=Approval | list[Approval])
+    @app.post("/v1/approvals", response_model=Approval | list[Approval], response_model_exclude_unset=True)
     async def approvals(body: Command, authorization: Bearer):
         if os.getenv("THINKFRAME_APPROVALS_ENABLED") != "true":
             raise HTTPException(404, "NOT_FOUND")
@@ -87,7 +88,11 @@ def install_approval_routes(app, credentials, authenticated_user, client):
             async with asyncio.timeout(10), client(origin) as upstream:
                 actor = await authenticated_user(upstream, headers)
                 if isinstance(body, ListApprovals):
-                    rows = await rpc(upstream, headers, "list_knowledge_shares", params, list[Approval])
+                    if body.operation == "list_tools":
+                        rows = await rpc(upstream, headers, "direct_tool_consent",
+                                         {**params, "p_operation": "list_tools"}, list[Approval])
+                    else:
+                        rows = await rpc(upstream, headers, "list_knowledge_shares", params, list[Approval])
                     if len(rows) > 50 or len({a.id for a in rows}) != len(rows) or any(a.workspace_id != body.workspace_id for a in rows):
                         raise HTTPException(502, "Invalid approval scope")
                     return rows
@@ -97,13 +102,21 @@ def install_approval_routes(app, credentials, authenticated_user, client):
                     if result.requester_id != actor or result.document_id != body.document_id:
                         raise HTTPException(502, "Invalid approval binding")
                 elif isinstance(body, RequestToolApproval):
-                    result = await rpc(upstream, headers, "request_tool_approval", {**params,
+                    result = await rpc(upstream, headers, "direct_tool_consent", {**params, "p_operation": body.operation,
                         "p_tool": body.tool_name, "p_input": body.tool_input,
                         "p_digest": body.payload_digest, "p_title": body.title}, Approval)
                     if result.requester_id != actor or result.action != "tool_execution":
                         raise HTTPException(502, "Invalid tool approval binding")
                     if result.content_digest != body.payload_digest:
                         raise HTTPException(502, "Invalid tool input digest")
+                elif isinstance(body, ChangeToolApproval):
+                    result = await rpc(upstream, headers, "direct_tool_consent", {
+                        **params, "p_operation": body.operation, "p_digest": body.payload_digest}, Approval)
+                    if (result.action != "tool_execution" or result.content_digest != body.payload_digest
+                            or (body.operation == "revoke_tool" and result.requester_id != actor)
+                            or (body.operation != "revoke_tool" and
+                                (result.reviewer_id != actor or result.requester_id == actor))):
+                        raise HTTPException(502, "Invalid tool consent")
                 else:
                     result = await rpc(upstream, headers, "change_knowledge_share", {**params,
                         "p_digest": body.content_digest, "p_action": body.operation}, Approval)

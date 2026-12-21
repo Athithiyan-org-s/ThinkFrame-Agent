@@ -5,6 +5,7 @@ the autonomous executor needs but are currently only documented.
 These functions use the Supabase client to call RPCs and FastAPI routes.
 """
 import asyncio
+from hashlib import sha256
 import json
 from typing import Any, Optional
 from uuid import UUID, uuid4
@@ -880,10 +881,11 @@ async def http_request_tool_approval(
     """Request tool approval via FastAPI route."""
     payload = {
         "workspace_id": str(workspace),
-        "id": str(UUID(int=0)),  # Will be generated server-side
+        "id": str(uuid4()),
+        "operation": "request_tool",
         "tool_name": tool_name,
-        "tool_input": json.dumps(arguments),
-        "payload_digest": "",  # Will be computed server-side
+        "tool_input": arguments["input"],
+        "payload_digest": sha256(arguments["input"].encode()).hexdigest(),
         "title": f"Execute {tool_name}",
     }
     response = await client.post(
@@ -901,7 +903,7 @@ async def http_change_tool_approval(
     workspace: UUID,
     actor: UUID,
     approval_id: UUID,
-    action: str,  # "approve_tool", "reject_tool", "revoke_tool", "execute_tool"
+    action: str,  # "approve_tool", "reject_tool", "revoke_tool"
     payload_digest: str,
 ) -> dict:
     """Change tool approval via FastAPI route."""
@@ -929,7 +931,7 @@ async def http_list_approvals(
     response = await client.post(
         "/v1/approvals",
         headers=headers,
-        json={"operation": "list", "workspace_id": str(workspace)},
+        json={"operation": "list_tools", "workspace_id": str(workspace)},
     )
     response.raise_for_status()
     return response.json()
@@ -1073,11 +1075,13 @@ async def http_execute_tool(
 ) -> dict:
     """Execute tool via FastAPI route."""
     payload = {
-        "tool_name": tool_name,
-        "arguments": arguments,
+        "workspace_id": str(workspace), "name": tool_name,
+        "invocation_id": str(arguments.get("approval_id") or uuid4()),
+        "input": arguments["input"],
+        "payload_digest": sha256(arguments["input"].encode()).hexdigest(),
     }
     response = await client.post(
-        f"/v1/workspaces/{workspace}/tools/execute",
+        "/v1/tools/execute",
         headers=headers,
         json=payload,
     )
