@@ -6,6 +6,7 @@ import os
 import re
 import socket
 import select
+import threading
 import time
 from uuid import uuid4
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -85,12 +86,16 @@ class Engine:
         torch.set_num_threads(4)
         torch.set_num_interop_threads(1)
         self.device = device
+        self.slot = threading.Lock()
+        self.release_failed = False
         if device == "cuda":
             from admission import admit_cuda
             registered=os.getenv("THINKFRAME_BIND_ARTIFACT")=="true"
             if registered and not os.getenv("THINKFRAME_GPU_UUID"):
                 raise RuntimeError("Explicit CUDA device identity required")
-            admit_cuda(torch, int(os.environ["THINKFRAME_TORCH_GPU_MEMORY_MIB"]), maximum_mib=131072,
+            budget = int(os.environ["THINKFRAME_TORCH_GPU_MEMORY_MIB"])
+            self.cuda_budget = budget * 1024**2
+            admit_cuda(torch, budget, maximum_mib=131072,
                        require_lock=registered)
         root="/models/approved"
         config=AutoConfig.from_pretrained(root,local_files_only=True,trust_remote_code=False)
@@ -130,35 +135,89 @@ class Engine:
             raise ValueError("Context limit")
         return inputs,prompt_tokens
 
+    def capacity(self):
+        if self.device != "cuda":
+            return None
+        cuda = self.torch.cuda
+        cuda.synchronize()
+        free, _ = cuda.mem_get_info()
+        reserved = cuda.memory_reserved()
+        allocated = cuda.memory_allocated()
+        # Cached allocator blocks can be reused but are not device-free bytes.
+        reusable = max(0, reserved - allocated)
+        available = min(self.cuda_budget - allocated, free + reusable - 64 * 1024**2)
+        return {"device_free_bytes": free, "allocated_bytes": allocated,
+                "reserved_bytes": reserved, "available_bytes": max(0, available)}
+
+    def request_bytes(self, prompt, maximum):
+        config = self.model.config
+        heads = config.num_attention_heads
+        width = getattr(config, "head_dim", None) or config.hidden_size // heads
+        kv_heads = getattr(config, "num_key_value_heads", None) or heads
+        layers = config.num_hidden_layers
+        if any(type(n) is not int or n < 1 for n in (width, heads, kv_heads, layers)):
+            raise ValueError("Missing attention geometry")
+        # Batch one, no beams. Include K and V, prefill activations and logits.
+        item = self.model.dtype.itemsize
+        kv = 2 * layers * kv_heads * width * (prompt + maximum) * item
+        prefill = prompt * (8 * config.hidden_size * item + 4 * config.vocab_size)
+        return kv + prefill + 64 * 1024**2
+
     def complete(self,messages,maximum,on_text=None,disconnected=None):
-        import torch
-        def snapshot():
-            if self.device != "cuda":
-                return None
-            try:
-                torch.cuda.synchronize()
-                free, _ = torch.cuda.mem_get_info()
-                return {"device_free_bytes": free, "allocated_bytes": torch.cuda.memory_allocated(),
-                        "reserved_bytes": torch.cuda.memory_reserved()}
-            except RuntimeError:
-                return None
-
-        before = snapshot()
+        if not self.slot.acquire(blocking=False):
+            raise RuntimeError("Inference slot busy")
         request_id = uuid4().hex
+        before = after = None
+        amount = 0
+        outcome = "rejected"
         try:
-            return self._generate(messages, maximum, on_text, disconnected)
+            if self.release_failed:
+                raise RuntimeError("Device recovery required")
+            inputs, prompt = self.prepare(messages, maximum)
+            before = self.capacity()
+            if before is not None:
+                amount = self.request_bytes(prompt, maximum)
+                if amount > before["available_bytes"]:
+                    raise RuntimeError("Insufficient live CUDA capacity")
+            outcome = "interrupted"
+            try:
+                answer = self._generate(inputs, prompt, maximum, on_text, disconnected)
+                outcome = "completed"
+                return answer
+            except self.torch.cuda.OutOfMemoryError:
+                outcome = "out_of_memory"
+            except ConnectionError:
+                outcome = "disconnected"
+            except Exception:
+                outcome = "failed"
+            if outcome == "disconnected":
+                raise ConnectionAbortedError
+            if outcome == "failed":
+                raise RuntimeError("Generation interrupted")
+            # Leave the exception scope before reclaiming allocator blocks.
+            raise RuntimeError("CUDA allocation failed")
         finally:
-            # Retain resident weights. Device-wide free memory is observational
-            # and cannot be attributed exclusively to this request.
-            gone = disconnected is not None and disconnected()
-            logging.info("local_generation %s", json.dumps({
-                "request_id": request_id, "peer_disconnected": gone,
-                "generation_exited": True, "before": before, "after": snapshot(),
-            }))
+            try:
+                if self.device == "cuda" and outcome != "rejected":
+                    try:
+                        self.torch.cuda.synchronize()
+                        self.torch.cuda.empty_cache()
+                        after = self.capacity()
+                    except RuntimeError:
+                        self.release_failed = True
+                        raise
+            finally:
+                self.slot.release()
+                logging.info("local_generation %s", json.dumps({
+                    "request_id": request_id, "outcome": outcome,
+                    "peer_disconnected": disconnected is not None and disconnected(),
+                    "generation_exited": outcome != "rejected", "slot_released": True,
+                    "estimated_bytes": amount, "before": before, "after": after,
+                    "recovery_required": self.release_failed,
+                }))
 
-    def _generate(self,messages,maximum,on_text=None,disconnected=None):
+    def _generate(self,inputs,prompt_tokens,maximum,on_text=None,disconnected=None):
         torch=self.torch
-        inputs,prompt_tokens=self.prepare(messages,maximum)
         inputs={key:value.to(self.device) for key,value in inputs.items()}
         start=time.monotonic()
         fragments=[]
@@ -252,6 +311,9 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(401,{"error":"unauthorized"});return
         if self.path=="/health":
             engine=self.server.engine
+            if engine.release_failed:
+                self.reply(503, {"error": "device_recovery_required"})
+                return
             self.reply(200,{"status":"ok","model":MODEL,"context":engine.context,
                 "advertised_context":engine.advertised_context,"configured_context":engine.configured_context,
                 "loaded_context":engine.loaded_context})
