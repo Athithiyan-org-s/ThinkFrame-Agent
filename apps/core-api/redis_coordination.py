@@ -36,9 +36,36 @@ async def _connection():
             await client.aclose()
 
 
+class _RetryWindow:
+    """Bound repeated socket failures without ever delaying a SQL claim."""
+
+    def __init__(self):
+        self.retry_at = 0.0
+        self.delay = 0.25
+
+    def available(self):
+        return monotonic() >= self.retry_at
+
+    def failed(self):
+        # Count concurrent failures during one outage as one retry window.
+        now = monotonic()
+        if now >= self.retry_at:
+            self.retry_at = now + self.delay
+            self.delay = min(5.0, self.delay * 2)
+
+    def connected(self):
+        self.retry_at = 0.0
+        self.delay = 0.25
+
+
+# A denied publish must not disable an independently authorized consumer.
+_publisher = _RetryWindow()
+_consumer = _RetryWindow()
+
+
 async def signal_job():
     """After a confirmed database commit, signal without payload or authority."""
-    if not enabled():
+    if not enabled() or not _publisher.available():
         return
     try:
         async with asyncio.timeout(0.2), _connection() as client:
@@ -48,26 +75,37 @@ async def signal_job():
                 pipe.ltrim(_channel(), 0, 0)
                 pipe.expire(_channel(), 10)
                 await pipe.execute()
+        _publisher.connected()
     except Exception:
         # A missed signal never makes a committed SQL operation fail.
-        pass
+        _publisher.failed()
 
 
 async def wait_for_job(stop: asyncio.Event, delay: float):
     """Always return to the authoritative PostgreSQL claim within delay."""
     if not 0.1 <= delay <= 5:
         raise ValueError("Invalid poll delay")
+    if stop.is_set():
+        return
     started = monotonic()
 
     async def wait_redis():
         try:
             async with asyncio.timeout(delay), _connection() as client:
-                await client.blpop(_channel(), timeout=delay)
-                return True
+                channel = _channel()
+                reply = await client.blpop(channel, timeout=delay)
+                _consumer.connected()
+                # Only a recognized hint may shorten the normal poll interval.
+                return (isinstance(reply, (tuple, list)) and len(reply) == 2
+                        and reply[0] == channel.encode("ascii") and reply[1] == b"wake")
+        except TimeoutError:
+            # BLPOP reaching its poll deadline is expected on an idle queue.
+            return False
         except Exception:
+            _consumer.failed()
             return False
 
-    if enabled():
+    if enabled() and _consumer.available():
         signal = asyncio.create_task(wait_redis())
         stopping = asyncio.create_task(stop.wait())
         try:
