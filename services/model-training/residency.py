@@ -42,8 +42,8 @@ def supervise():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
 
-    def record(phase, digest):
-        row = dict(instance=instance, phase=phase, digest=digest, at=time.time(),
+    def record(phase, digest, capacity=None):
+        row = dict(capacity=capacity, instance=instance, phase=phase, digest=digest, at=time.time(),
                    pid=child.pid if child else None, physical_memory_reclaimed=None)
         temp = STATE / (instance + ".tmp")
         with temp.open("w") as output:
@@ -101,9 +101,11 @@ def supervise():
             deadline = time.monotonic() + 120
             while not stopping and time.monotonic() < deadline and target() == requested:
                 if select.select([read], [], [], .25)[0]:
-                    if os.read(read, 1) == b"1" and child.poll() is None:
+                    payload = os.read(read, 512)
+                    if payload and child.poll() is None and not stopping and target() == requested:
+                        capacity = json.loads(payload)
                         current = digest
-                        record("ready", digest)
+                        record("ready", digest, capacity)
                         os.write(control, b"1")
                         return True
                     break
@@ -120,16 +122,30 @@ def supervise():
 
     retry_at = 0
     last = None
+    failures = 0
+    blocked = None
     try:
         record("starting", None)
         while not stopping:
             desired = target()
             if child and child.poll() is not None:
+                failures += 1
+                blocked = None
+                if failures >= 3:
+                    blocked = last
                 record("lost", current)
                 child = current = None
                 retry_at = time.monotonic() + 15
-            if desired != last:
-                last, retry_at = desired, 0
+            try:
+                stamp = TARGET.stat().st_mtime_ns
+            except OSError:
+                stamp = None
+            revision = (desired, stamp)
+            if revision != last:
+                last, retry_at, failures, blocked = revision, 0, 0, None
+            if blocked == revision:
+                time.sleep(.5)
+                continue
             if desired != current and time.monotonic() >= retry_at:
                 retry_at = time.monotonic() + 30
                 if desired:
@@ -139,6 +155,7 @@ def supervise():
                             raise ValueError
                         approved_model(directory / "approved", directory / "manifest.json", desired)
                     except (ValueError, OSError, TypeError, KeyError):
+                        blocked = revision
                         record("rejected", desired)
                         if current:
                             record("ready", current)
@@ -146,9 +163,13 @@ def supervise():
                 previous = current
                 if stopping or target() != desired or not drain():
                     continue
-                if desired and not start(desired, desired):
+                if desired and target() == desired and not stopping and not start(desired, desired):
+                    failures += 1
                     if previous and not stopping and target() == desired:
-                        start(previous, desired)
+                        if start(previous, desired):
+                            blocked = revision
+                    if failures >= 3:
+                        blocked = revision
                     retry_at = time.monotonic() + 30
             time.sleep(.5)
     finally:

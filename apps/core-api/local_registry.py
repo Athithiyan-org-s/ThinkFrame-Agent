@@ -231,9 +231,10 @@ def request_residency(workspace, actor, instructions, expected):
             raise ValueError("Operator target required")
         with target.open("rb") as source:
             selected = source.read(66).decode("ascii").rstrip("\n")
-        if selected == expected:
+        age = time.time() - target.stat().st_mtime
+        if selected == expected and age < 210:
             return
-        if selected != current or time.time() - target.stat().st_mtime < 30:
+        if (selected != current and age < 210) or age < 30:
             raise ValueError("Transition pending")
         with tempfile.NamedTemporaryFile(dir=directory, delete=False) as output:
             temporary = Path(output.name)

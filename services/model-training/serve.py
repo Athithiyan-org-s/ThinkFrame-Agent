@@ -444,7 +444,10 @@ def main():
         signal.signal(signal.SIGUSR1, lambda *_: draining.set())
         server.timeout = .25
         ready = int(sys.argv[2])
-        os.write(ready, b"1")
+        capacity = engine.capacity()
+        if capacity is not None and capacity["available_bytes"] <= 0:
+            raise SystemExit("No remaining request capacity")
+        os.write(ready, json.dumps(capacity, allow_nan=False).encode("ascii"))
         os.close(ready)
         # No admission until the supervisor commits readiness. EOF also
         # fences an orphan after supervisor loss, after its current request.
