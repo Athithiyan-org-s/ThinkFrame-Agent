@@ -23,7 +23,7 @@ from pydantic import Field
 
 
 class LocalRPC(WorkerRPC):
-    _names = WorkerRPC._names | {"local_objective_route","route_still_current","consume_mixed_tool","consume_bound_local_tool","dispatch_branch","dispatch_answer_tool","dispatch_local_recovery","dispatch_objective", "read_local_ai_context", "purge_expired_local_ai_runs", "local_objective_checkpoint", "local_specialist", "bind_local_model_route","claim_profiled_text_capacity","local_context_binding",
+    _names = WorkerRPC._names | {"claim_pinned_residency", "record_pinned_residency", "local_objective_route","route_still_current","consume_mixed_tool","consume_bound_local_tool","dispatch_branch","dispatch_answer_tool","dispatch_local_recovery","dispatch_objective", "read_local_ai_context", "purge_expired_local_ai_runs", "local_objective_checkpoint", "local_specialist", "bind_local_model_route","claim_profiled_text_capacity","local_context_binding",
         "reserve_local_prompt_tokens","dispatch_local_prompt_tokens","settle_local_prompt_tokens",
         "reconcile_local_prompt_settlement","mark_local_prompt_uncertain","read_local_prompt_budget",
         "read_graph_model_authorization","recover_graph_local_prompt_checkpoint"}
@@ -578,6 +578,9 @@ async def main():
                 group.create_task(dispatch_objectives(rpc, stop,"dispatch_branch"))
             if os.getenv("THINKFRAME_HYBRID_RECOVERY") == "true":
                 group.create_task(dispatch_objectives(rpc, stop,"dispatch_local_recovery"))
+            if os.getenv("THINKFRAME_AUTO_SWITCH_SCOPE"):
+                from residency_worker import recover_residency
+                group.create_task(recover_residency(rpc, worker_id, stop))
             group.create_task(worker.serve(stop))
 
 

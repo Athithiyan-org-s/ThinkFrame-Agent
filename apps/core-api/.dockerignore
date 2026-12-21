@@ -208,3 +208,4 @@
 !streaming_pcm.py
 !video_intelligence.py
 !workflow_scheduler.py
+!residency_worker.py

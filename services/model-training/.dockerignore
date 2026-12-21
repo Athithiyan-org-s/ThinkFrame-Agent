@@ -19,3 +19,6 @@
 !Dockerfile.neural
 !select_bundle.py
 !change_registry.py
+
+!residency.py
+!speech_receipts.py

@@ -227,33 +227,39 @@ def objective_candidate(workspace, actor, instructions):
 
 def request_residency(workspace, actor, instructions, expected):
     import fcntl
-    import tempfile
-    import time
 
     directory = Path("/run/thinkframe/selection")
-    target = directory / "target"
     with (directory / ".guard").open("a") as guard:
         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         profile = objective_candidate(workspace, actor, instructions)
         if not profile or profile.digest != expected:
             raise PermissionError
-        current = resident_digest()
-        if target.is_symlink() or not target.is_file():
-            raise ValueError("Operator target required")
-        with target.open("rb") as source:
-            selected = source.read(66).decode("ascii").rstrip("\n")
-        age = time.time() - target.stat().st_mtime
-        if selected == expected and age < 210:
-            return
-        if (selected != current and age < 210) or age < 30:
-            raise ValueError("Transition pending")
-        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as output:
-            temporary = Path(output.name)
-            try:
-                output.write(expected.encode("ascii"))
-                output.flush()
-                os.fsync(output.fileno())
-                temporary.chmod(0o644)
-                temporary.replace(target)
-            finally:
-                temporary.unlink(missing_ok=True)
+        publish_target(directory, expected)
+
+
+def publish_target(directory, expected):
+    """Caller holds the exclusive selection lock."""
+    import tempfile
+    import time
+
+    target = directory / "target"
+    current = resident_digest()
+    if target.is_symlink() or not target.is_file():
+        raise ValueError("Operator target required")
+    with target.open("rb") as source:
+        selected = source.read(66).decode("ascii").rstrip("\n")
+    age = time.time() - target.stat().st_mtime
+    if selected == expected and age < 210:
+        return
+    if (selected != current and age < 210) or age < 30:
+        raise ValueError("Transition pending")
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            output.write(expected.encode("ascii"))
+            output.flush()
+            os.fsync(output.fileno())
+            temporary.chmod(0o644)
+            temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
