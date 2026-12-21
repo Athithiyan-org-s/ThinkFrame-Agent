@@ -116,6 +116,42 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
             val state = retained.getString("state")
             val version = retained.getInt("version")
             Text(label(state) + " · revision " + version)
+            val target = retained.getString("id")
+            var routeNotice by remember(api, workspace, target, version) { mutableStateOf("") }
+            Button({
+                if (pending) return@Button
+                pending = true
+                routeNotice = "Checking the local model…"
+                scope.launch {
+                    try {
+                        val actor = retained.getString("actor_id")
+                        val result = JSONObject(api.templateCommand(workspace, actor, "modelRoute",
+                            JSONObject().put("objective_id", target)))
+                        val engine = result.getString("engine")
+                        val device = result.getString("device")
+                        val input = result.get("input_tokens") as Int
+                        val output = result.get("output_reserved") as Int
+                        val limit = result.get("context_limit") as Int
+                        require(engine in setOf("llama.cpp", "transformers") &&
+                            device in setOf("cpu", "cuda") && result.get("capacity_reserved") == false &&
+                            input > 0 && output > 0 && input.toLong() + output <= limit)
+                        require(api.approvalIdentity() == actor)
+                        currentCoroutineContext().ensureActive()
+                        if (currentOwner === owner && id == target && intake === retained) {
+                            routeNotice = "$engine · ${device.uppercase()} · $input input + $output output tokens " +
+                                "within a $limit token context. Preview only. No capacity reserved."
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        if (currentOwner === owner && id == target && intake === retained)
+                            routeNotice = "Local model fit unavailable. Check catalog access and listener availability."
+                    } finally {
+                        if (currentOwner === owner) pending = false
+                    }
+                }
+            }, enabled = !pending) { Text("Check local model fit") }
+            if (routeNotice.isNotEmpty()) Text(routeNotice)
             val execution = retained.optJSONObject("execution")
             if (execution != null) Text("Objective job " + execution.getString("id") + " · " + label(execution.getString("state")) +
                 if (execution.optBoolean("cancellation_requested")) " · cancellation requested" else "")

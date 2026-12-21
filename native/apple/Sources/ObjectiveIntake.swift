@@ -1,5 +1,11 @@
 import SwiftUI
 
+private struct LocalRoutePreview: Decodable {
+    let engine, device: String
+    let input_tokens, output_reserved, context_limit: Int
+    let capacity_reserved: Bool
+}
+
 private struct IntakeSnapshot: Decodable {
     struct Intake: Decodable {
         struct Missing: Decodable, Identifiable { let id, question: String }
@@ -113,10 +119,12 @@ struct ObjectiveIntake: View {
                 send("submit", ["intake": ["instructions": instructions, "surface": "chat", "privacy": hosted ? "review_hosted" : "local_only", "missing_inputs": inputs]])
             }.disabled(!id.isEmpty || instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || missing.count > 400)
             TextField("Saved objective ID", text: $id)
-                .onChange(of: id) { _, _ in view = nil; proposals = []; evaluations = []; answers = [:]; launch = nil }
+                .onChange(of: id) { _, _ in notice = ""; view = nil; proposals = []; evaluations = []; answers = [:]; launch = nil }
             Button("Read objective and history") { send("read") }.disabled(UUID(uuidString: id) == nil)
             if !notice.isEmpty { Text(notice) }
-            if let view, view.id == UUID(uuidString: id), let version = view.version {
+            if let view, view.workspace_id == workspace, view.id == UUID(uuidString: id), let version = view.version {
+                Button("Check local model fit") { checkLocalRoute(view, version: version) }
+                    .accessibilityHint("Checks the saved objective without running it or reserving capacity.")
                 Text(label(view.state ?? "unavailable") + " · revision " + String(version))
                 if let job = view.execution {
                     Text("Objective job " + job.id.uuidString + " · " + label(job.state) +
@@ -277,7 +285,53 @@ struct ObjectiveIntake: View {
             Text(confirmation == "launch" ? "Authorize the exact reviewed request." :
                  confirmation == "accept" ? "Execution requires separate authorization." : "This updates the saved objective or proposal.")
         }
+        .onChange(of: workspace) { _, _ in
+            generation = UUID()
+            pending?.cancel()
+            pending = nil
+            id = ""
+            notice = ""
+            view = nil
+            launch = nil
+            proposals = []
+            evaluations = []
+            answers = [:]
+            retainedContract = ""
+            revisionText = ""
+            confirmation = nil
+            selected = nil
+            selectedRoute = nil
+        }
         .onDisappear { generation = UUID(); pending?.cancel(); pending = nil }
+    }
+
+    private func checkLocalRoute(_ saved: IntakeSnapshot, version: Int) {
+        guard pending == nil, saved.workspace_id == workspace, saved.id == UUID(uuidString: id) else { return }
+        let epoch = generation
+        notice = "Checking local model availability…"
+        pending = Task {
+            defer { if generation == epoch { pending = nil } }
+            do {
+                let data = try await api.templateCommand(workspace, saved.actor_id, "modelRoute",
+                    ["objective_id": saved.id.uuidString.lowercased()])
+                let route = try JSONDecoder().decode(LocalRoutePreview.self, from: data)
+                guard !route.capacity_reserved, ["cpu", "cuda"].contains(route.device),
+                      ["llama.cpp", "transformers"].contains(route.engine),
+                      route.input_tokens > 0, route.output_reserved > 0,
+                      route.context_limit >= route.output_reserved,
+                      route.input_tokens <= route.context_limit - route.output_reserved,
+                      try await api.approvalIdentity() == saved.actor_id else { throw APIError.invalidResponse }
+                try Task.checkCancellation()
+                guard generation == epoch, view?.id == saved.id, view?.version == version,
+                      view?.workspace_id == workspace, view?.actor_id == saved.actor_id,
+                      UUID(uuidString: id) == saved.id else { return }
+                notice = "\(route.engine) · \(route.device.uppercased()) · \(route.input_tokens) input + \(route.output_reserved) output tokens within \(route.context_limit). No capacity reserved."
+            } catch {
+                if generation == epoch && !Task.isCancelled {
+                    notice = "Could not confirm a compatible local model. Check access and availability."
+                }
+            }
+        }
     }
 
     private func send(_ operation: String, _ values: [String: Any] = [:]) {
