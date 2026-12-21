@@ -239,6 +239,45 @@ async def objective_stream(runtime, body, reauthorize):
         await asyncio.gather(producer, return_exceptions=True)
 
 
+async def monitored_stream(runtime, body, reauthorize, request):
+    """Keep HTTP streaming, its deadline and cleanup in a single owning task."""
+    queue = asyncio.Queue(maxsize=1)
+
+    async def pump():
+        try:
+            async with aclosing(objective_stream(runtime, body, reauthorize)) as rows:
+                async for row in rows:
+                    await queue.put(row)
+                    if isinstance(row, LocalChatResult):
+                        return
+        except Exception:
+            # The public stream emits a single bounded interruption event.
+            pass
+        await queue.put(None)
+
+    producer = asyncio.create_task(pump())
+    try:
+        while True:
+            try:
+                async with asyncio.timeout(1):
+                    row = await queue.get()
+            except TimeoutError:
+                if await request.is_disconnected():
+                    return
+                if producer.done() and queue.empty():
+                    raise LocalUnavailable("LOCAL_STREAM_INTERRUPTED")
+                await reauthorize()
+                continue
+            if row is None:
+                raise LocalUnavailable("LOCAL_STREAM_INTERRUPTED")
+            yield row
+            if isinstance(row, LocalChatResult):
+                return
+    finally:
+        producer.cancel()
+        await asyncio.gather(producer, return_exceptions=True)
+
+
 def frame(event, value):
     return ("event: "+event+"\ndata: "+json.dumps(value,ensure_ascii=True,
             allow_nan=False,separators=(",",":"))+"\n\n").encode("ascii")
@@ -290,27 +329,10 @@ def install_local_stream(app, runtime, credentials, authenticated_user, client):
                 async with asyncio.timeout(68),client(origin) as upstream:
                     await authorize(upstream,actor)
                     last=monotonic()
-                    async with aclosing(objective_stream(runtime,body,lambda: authorize(upstream,actor))) as stream:
-                        while True:
-                            # A model can spend most of its deadline in prefill.
-                            # Keep one pending read and join it before aclose.
-                            read = asyncio.ensure_future(anext(stream))
-                            try:
-                                while not read.done():
-                                    done, _ = await asyncio.wait({read}, timeout=1)
-                                    if not done:
-                                        if await request.is_disconnected():
-                                            return
-                                        if monotonic() - last >= 2:
-                                            await authorize(upstream, actor)
-                                            last = monotonic()
-                                value = read.result()
-                            except StopAsyncIteration:
-                                return
-                            finally:
-                                if not read.done():
-                                    read.cancel()
-                                await asyncio.gather(read, return_exceptions=True)
+                    async with aclosing(monitored_stream(
+                        runtime, body, lambda: authorize(upstream, actor), request
+                    )) as stream:
+                        async for value in stream:
                             if await request.is_disconnected():
                                 return
                             # Already-delivered deltas cannot be recalled. Check
