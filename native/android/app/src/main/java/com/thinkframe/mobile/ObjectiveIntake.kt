@@ -117,10 +117,18 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
             val version = retained.getInt("version")
             Text(label(state) + " · revision " + version)
             val target = retained.getString("id")
-            var routeNotice by remember(api, workspace, target, version) { mutableStateOf("") }
+            val routeActor = retained.optString("actor_id")
+            var token by remember(owner, target, version, routeActor) { mutableStateOf("") }
+            var confirming by remember(owner, target, version, routeActor) { mutableStateOf(false) }
+            var runId by remember(owner, target, routeActor) { mutableStateOf("") }
+            var runState by remember(owner, target, routeActor) { mutableStateOf("") }
+            var answer by remember(owner, target, routeActor) { mutableStateOf("") }
+            var runNotice by remember(owner, target, routeActor) { mutableStateOf("") }
+            var routeNotice by remember(owner, target, version, routeActor) { mutableStateOf("") }
             Button({
                 if (pending) return@Button
                 pending = true
+                token = ""
                 routeNotice = "Checking the local model…"
                 scope.launch {
                     try {
@@ -138,6 +146,9 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                         require(api.approvalIdentity() == actor)
                         currentCoroutineContext().ensureActive()
                         if (currentOwner === owner && id == target && intake === retained) {
+                            val digest = result.optString("route_token")
+                            if (result.opt("dispatch_allowed") == true && result.opt("objective_version") == version &&
+                                digest.matches(Regex("[0-9a-fA-F]{64}"))) token = digest
                             routeNotice = "$engine · ${device.uppercase()} · $input input + $output output tokens " +
                                 "within a $limit token context. Preview only. No capacity reserved."
                         }
@@ -152,6 +163,61 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 }
             }, enabled = !pending) { Text("Check local model fit") }
             if (routeNotice.isNotEmpty()) Text(routeNotice)
+            val terminal = runState in setOf("succeeded", "completed", "failed", "cancelled", "canceled", "expired")
+            fun modelCommand(operation: String) {
+                if (pending || currentOwner !== owner || intake !== retained || id != target) return
+                val dispatch = operation == "dispatch"
+                val previous = runId
+                if (dispatch && (token.isEmpty() || (previous.isNotEmpty() && !terminal))) return
+                val body = if (dispatch) JSONObject().put("objective_id", target)
+                    .put("objective_version", version).put("route_token", token).put("confirmed", true)
+                else JSONObject().put("operation", operation).put("id", previous)
+                if (dispatch) token = ""
+                pending = true
+                runNotice = "Contacting local execution service…"
+                scope.launch {
+                    try {
+                        val row = JSONObject(api.templateCommand(workspace, routeActor,
+                            if (dispatch) "modelDispatch" else "agent", body))
+                        val key = row.getString("id")
+                        require(UUID.fromString(key).toString() == key && (dispatch || key == previous))
+                        val status = row.getString("state")
+                        require(api.approvalIdentity() == routeActor)
+                        currentCoroutineContext().ensureActive()
+                        if (currentOwner === owner && intake === retained && id == target) {
+                            runId = key
+                            runState = status
+                            answer = (row.optJSONObject("result")?.opt("text") as? String).orEmpty()
+                            runNotice = if (operation == "cancel") "Refresh to verify cancellation." else ""
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        if (currentOwner === owner && intake === retained && id == target)
+                            runNotice = if (dispatch) "Submission unconfirmed. Check local runs before retrying."
+                                else "Run update unavailable. Refresh to check its state."
+                    } finally {
+                        if (currentOwner === owner) pending = false
+                    }
+                }
+            }
+            if (token.isNotEmpty() && (runId.isEmpty() || terminal)) {
+                Button({ confirming = true }, enabled = !pending) { Text("Run with local model") }
+                if (confirming) AlertDialog(
+                    onDismissRequest = { confirming = false },
+                    title = { Text("Start local execution?") },
+                    text = { Text("Send objective revision $version to the previewed local model and save its result.") },
+                    confirmButton = { Button({ confirming = false; modelCommand("dispatch") }, enabled = !pending) { Text("Start run") } },
+                    dismissButton = { Button({ confirming = false }) { Text("Back") } }
+                )
+            }
+            if (runNotice.isNotEmpty()) Text(runNotice)
+            if (runId.isNotEmpty()) {
+                SelectionContainer { Text("Local run $runId · " + label(runState)) }
+                Button({ modelCommand("read") }, enabled = !pending) { Text("Refresh local result") }
+                if (!terminal) Button({ modelCommand("cancel") }, enabled = !pending) { Text("Cancel local run") }
+                if (answer.isNotBlank()) SelectionContainer { Text(answer) }
+            }
             val execution = retained.optJSONObject("execution")
             if (execution != null) Text("Objective job " + execution.getString("id") + " · " + label(execution.getString("state")) +
                 if (execution.optBoolean("cancellation_requested")) " · cancellation requested" else "")

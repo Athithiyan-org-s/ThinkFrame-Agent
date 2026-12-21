@@ -238,7 +238,7 @@ class NativeApi(context: Context) {
     private suspend fun contextPost(path:String,bearer:String,body:JSONObject):String {
         val operation=body.optString("operation")
         val deadline=when{
-            path=="/v1/autonomous/model-route" -> 25_000
+            path=="/v1/autonomous/model-route" || path=="/v1/autonomous/model-dispatch" -> 25_000
             path=="/v1/local/runs" && operation=="submit" && body.opt("use_documents")==true -> 100_000
             path=="/v1/knowledge" && operation=="search" && body.optString("method") in setOf("vector","hybrid") -> 80_000
             path=="/v1/gemini/chats" && operation in setOf("context_preview","context_submit") &&
@@ -1408,6 +1408,7 @@ class NativeApi(context: Context) {
                 "routes"->"/v1/intelligence/routes"
                 "objectives"->"/v1/intelligence/objectives"
                 "modelRoute"->"/v1/autonomous/model-route"
+                "modelDispatch"->"/v1/autonomous/model-dispatch"
                 "localRoutes"->"/v1/local/routes"
                 "hostedRoutes"->"/v1/gemini/routes"
                 "billing"->"/v1/billing"
