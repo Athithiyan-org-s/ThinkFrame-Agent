@@ -77,9 +77,28 @@ def inventory(workspace: UUID) -> list[Profile]:
             for row in rows.profiles if str(workspace) in row.workspaces]
 
 
+def resident_digest():
+    pool = os.getenv("THINKFRAME_TORCH_POOL")
+    if not pool:
+        return os.environ["THINKFRAME_LOCAL_ARTIFACT_SHA256"]
+    allowed = pool.split(",")
+    if (os.getenv("THINKFRAME_LOCAL_ENGINE") != "transformers" or not configured()
+            or os.environ["THINKFRAME_LOCAL_ARTIFACT_SHA256"] not in allowed
+            or len(allowed) > 32 or not all(re.fullmatch("[0-9a-f]{64}", d) for d in allowed)):
+        raise ValueError("Invalid model pool")
+    path = Path("/run/thinkframe/residency/current.json")
+    if not path.is_file() or path.is_symlink():
+        raise ValueError("Missing residency")
+    with path.open("rb") as stream:
+        row = json.loads(stream.read(1024), object_pairs_hook=unique)
+    if not isinstance(row, dict) or row.get("phase") != "ready" or row.get("digest") not in allowed:
+        raise ValueError("Listener transitioning")
+    return row["digest"]
+
+
 def permitted(profile: Profile) -> bool:
     return (profile.engine == os.getenv("THINKFRAME_LOCAL_ENGINE")
-            and profile.digest == os.getenv("THINKFRAME_LOCAL_ARTIFACT_SHA256")
+            and profile.digest == resident_digest()
             and os.getenv("THINKFRAME_LOCAL_DEVICE","cpu") in profile.devices)
 
 
@@ -124,7 +143,7 @@ def route_alias(engine, digest, device, identity):
 
 def deployment_identity():
     engine=os.environ["THINKFRAME_LOCAL_ENGINE"]
-    digest=os.environ["THINKFRAME_LOCAL_ARTIFACT_SHA256"]
+    digest=resident_digest()
     device=os.getenv("THINKFRAME_LOCAL_DEVICE","cpu")
     identity="cpu" if device=="cpu" else os.environ["THINKFRAME_GPU_UUID"]
     return engine,digest,device,identity
@@ -137,6 +156,8 @@ def active_route(workspace: UUID, maximum: int = 1) -> ModelRoute:
     if len(profiles)!=1:
         raise ValueError("Local model unavailable for this workspace or output limit")
     engine,digest,device,identity=deployment_identity()
+    if profiles[0].digest != digest:
+        raise ValueError("Resident model changed")
     return RegisteredRoute(alias=route_alias(engine,digest,device,identity),engine=engine,
         artifact_digest=digest,inventory_digest=os.environ["THINKFRAME_LOCAL_REGISTRY_SHA256"],
         revision=profiles[0].revision,device=device,device_identity=identity,max_output=profiles[0].max_output)
@@ -165,6 +186,8 @@ def eligible_deployment_routes():
         raise ValueError("No approved active deployment")
     profile=profiles[0]
     engine,digest,device,identity=deployment_identity()
+    if profile.digest != digest:
+        raise ValueError("Resident model changed")
     route=RegisteredRoute(alias=route_alias(engine,digest,device,identity),engine=engine,
         artifact_digest=digest,inventory_digest=os.environ["THINKFRAME_LOCAL_REGISTRY_SHA256"],
         revision=profile.revision,device=device,device_identity=identity,max_output=profile.max_output)

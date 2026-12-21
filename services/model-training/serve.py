@@ -4,6 +4,8 @@ import json
 import logging
 import os
 import re
+import signal
+import sys
 import socket
 import select
 import threading
@@ -29,8 +31,20 @@ MAX_CONTEXT = 4096
 MAX_BODY = 32768
 
 
+def model_directory():
+    if os.getenv("THINKFRAME_TORCH_POOL"):
+        digest = os.environ["THINKFRAME_TORCH_MODEL_MANIFEST_SHA256"]
+        if not re.fullmatch("[0-9a-f]{64}", digest) or digest not in os.environ["THINKFRAME_TORCH_POOL"].split(","):
+            raise ValueError("Unapproved artifact")
+        root = Path("/models/pool") / digest
+        if root.is_symlink() or (root / "approved").is_symlink():
+            raise ValueError("Unapproved directory")
+        return root
+    return Path("/models")
+
+
 def configuration():
-    manifest = approved_model(Path("/models/approved"), Path("/models/manifest.json"),
+    manifest = approved_model(model_directory() / "approved", model_directory() / "manifest.json",
                               os.environ["THINKFRAME_TORCH_MODEL_MANIFEST_SHA256"])
     token_path = Path("/run/secrets/local-model-token")
     with token_path.open("rb") as stream:
@@ -97,7 +111,7 @@ class Engine:
             self.cuda_budget = budget * 1024**2
             admit_cuda(torch, budget, maximum_mib=131072,
                        require_lock=registered)
-        root="/models/approved"
+        root=str(model_directory() / "approved")
         config=AutoConfig.from_pretrained(root,local_files_only=True,trust_remote_code=False)
         if getattr(config,"is_encoder_decoder",False) or getattr(config,"auto_map",None):
             raise ValueError("Unsupported local causal model")
@@ -423,8 +437,29 @@ def main():
     logging.basicConfig(level=logging.INFO)
     logging.info("Local Transformers inference ready")
     with server:
-        server.serve_forever(poll_interval=0.5)
+        if not os.getenv("THINKFRAME_TORCH_POOL"):
+            server.serve_forever(poll_interval=0.5)
+            return
+        draining = threading.Event()
+        signal.signal(signal.SIGUSR1, lambda *_: draining.set())
+        server.timeout = .25
+        ready = int(sys.argv[2])
+        os.write(ready, b"1")
+        os.close(ready)
+        # No admission until the supervisor commits readiness. EOF also
+        # fences an orphan after supervisor loss, after its current request.
+        control = int(sys.argv[3])
+        if os.read(control, 1) != b"1":
+            return
+        while not draining.is_set() and not select.select([control], [], [], 0)[0]:
+            server.handle_request()
+            if engine.release_failed:
+                break
 
 
 if __name__=="__main__":
-    main()
+    if os.getenv("THINKFRAME_TORCH_POOL") and len(sys.argv) == 1:
+        from residency import supervise
+        supervise()
+    else:
+        main()

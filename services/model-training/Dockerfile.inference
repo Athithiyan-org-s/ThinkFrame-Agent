@@ -5,7 +5,7 @@ ARG TORCH_VARIANT=cpu
 RUN case "$TORCH_VARIANT" in cpu|cu128) ;; *) exit 2 ;; esac && \
     python -m pip install --no-cache-dir --index-url "https://download.pytorch.org/whl/$TORCH_VARIANT" torch==2.9.1 && \
     python -m pip install --no-cache-dir -r requirements.txt imageio-ffmpeg==0.6.0
-COPY provenance.py admission.py serve.py speech.py speech_receipts.py ./
+COPY provenance.py admission.py residency.py serve.py speech.py speech_receipts.py ./
 ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 HOME=/tmp PYTHONDONTWRITEBYTECODE=1
 USER 65532:65532
 ENTRYPOINT ["python","/app/serve.py"]
