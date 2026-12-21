@@ -345,6 +345,33 @@ def profiles(args, source=None):
     for flag, enabled in feature_flags.items():
         core[flag] = web[flag] = "true" if enabled else "false"
     result = {"core": core}
+    if source.get("THINKFRAME_MODEL_CATALOG_ACTORS"):
+        try:
+            actors = [str(UUID(value.strip())) for value in source["THINKFRAME_MODEL_CATALOG_ACTORS"].split(",")]
+        except ValueError:
+            raise RuntimeError("Model catalog actors must be comma-separated UUIDs") from None
+        core["THINKFRAME_MODEL_CATALOG_ACTORS"] = ",".join(actors)
+        for name in ("THINKFRAME_MODEL_DIRS", "HF_HOME", "HF_HUB_CACHE",
+                     "TRANSFORMERS_CACHE", "SENTENCE_TRANSFORMERS_HOME"):
+            if source.get(name):
+                core[name] = source[name]
+    if getattr(args, "aai_worker", False):
+        if not sys.platform.startswith("linux") or not Path("/run/thinkframe/tools/tool.sock").is_socket():
+            raise RuntimeError("The AAI worker requires the isolated Linux Rust sandbox socket")
+        if local_origin(source.get("THINKFRAME_AAI_WORKER_SUPABASE_URL", origin)) != origin:
+            raise RuntimeError("The AAI worker must use the same local database")
+        try:
+            host_id = UUID(source.get("THINKFRAME_AAI_HOST_ID") or str(UUID(int=0)))
+        except ValueError:
+            raise RuntimeError("THINKFRAME_AAI_HOST_ID must be a physical host UUID") from None
+        result["aai-worker"] = base | {
+            "THINKFRAME_AAI_WORKER_ENABLED": "true",
+            "THINKFRAME_RUST_TOOLS_ENABLED": "true",
+            "THINKFRAME_AAI_HOST_ID": str(host_id),
+            "THINKFRAME_AAI_WORKER_SUPABASE_URL": origin,
+            "THINKFRAME_AAI_WORKER_SERVICE_ROLE_KEY": service_key(
+                source.get("THINKFRAME_AAI_WORKER_SERVICE_ROLE_KEY", "")),
+        }
     if args.client == "python":
         result["web"] = web
     if getattr(args, "local_model", False):
@@ -465,7 +492,7 @@ def profiles(args, source=None):
         namespace = source.get("THINKFRAME_REDIS_NAMESPACE", "local")
         if not re.fullmatch(r"[a-z0-9-]{1,40}", namespace):
             raise RuntimeError("Invalid Redis wakeup namespace")
-        for service in ("core", "knowledge-worker", "local-worker", "workflow-worker", "training-worker"):
+        for service in ("core", "knowledge-worker", "local-worker", "workflow-worker", "training-worker", "aai-worker"):
             if service in result:
                 result[service].update(THINKFRAME_REDIS_ENABLED="true", THINKFRAME_REDIS_NAMESPACE=namespace)
         revision=source.get("THINKFRAME_REDIS_CACHE_REVISION","")

@@ -65,6 +65,8 @@ def arguments(argv=None):
     parser.add_argument("--local-durable", action="store_true", help="Start the separate local chat/team worker")
     parser.add_argument("--managed-training", action="store_true", help="Start the training broker for an existing approved isolated Unix-socket supervisor; never starts or activates a model")
     parser.add_argument("--langgraph", action="store_true", help="Use LangGraph scheduling for the local team worker")
+    parser.add_argument("--aai-worker", action="store_true",
+                        help="Start an isolated local AAI worker with the existing Rust sandbox")
     parser.add_argument("--workflows", action="store_true", help="Start the pure-tool workflow worker; requires existing Rust socket")
     parser.add_argument("--workflow-langgraph", action="store_true", help="Use the installed LangGraph driver for the workflow worker")
     parser.add_argument("--workflow-schedules", action="store_true", help="Enable bounded pure-tool scheduled runs")
@@ -83,7 +85,7 @@ def arguments(argv=None):
         parser.error("--web-workers must be between 1 and 8")
     if args.hosted_gemini or args.hosted_web:
         if (args.landing_only or args.client != "python" or args.semantic or args.maintenance
-                or args.local_model or args.local_durable or args.langgraph or args.workflows
+                or args.local_model or args.local_durable or args.langgraph or args.aai_worker or args.workflows
                 or args.workflow_schedules or args.approvals or args.redis_wakeup or args.managed_training
                 or args.enable_invitations or (args.hosted_gemini and args.enable_workspace_writes)):
             parser.error("Hosted profiles are isolated from local workers and loopback invitation preview")
@@ -102,11 +104,11 @@ def arguments(argv=None):
         parser.error("--local-durable requires --local-model")
     if args.langgraph and not args.local_durable:
         parser.error("--langgraph requires --local-durable")
-    if args.redis_wakeup and not (args.semantic or args.local_durable or args.workflows or args.managed_training):
+    if args.redis_wakeup and not (args.semantic or args.local_durable or args.aai_worker or args.workflows or args.managed_training):
         parser.error("--redis-wakeup requires a worker profile")
     if args.landing_only and (args.enable_workspace_writes or args.enable_invitations or args.semantic
                               or args.maintenance or args.gemini_connection or args.local_model
-                              or args.local_durable or args.langgraph or args.workflows or args.approvals
+                              or args.local_durable or args.langgraph or args.aai_worker or args.workflows or args.approvals
                               or args.redis_wakeup or args.managed_training or args.client != "python"):
         parser.error("Optional services require the authenticated local runtime")
     ports = [args.next_port if args.client == "next" else args.web_port]
@@ -219,6 +221,8 @@ def main(argv=None):
             processes.append(start_worker("semantic_worker", environments["knowledge-worker"]))
         if args.local_durable:
             processes.append(start_worker("local_run_worker", environments["local-worker"]))
+        if args.aai_worker:
+            processes.append(start_worker("aai_worker", environments["aai-worker"]))
         if args.workflows:
             processes.append(start_worker("workflow_worker", environments["workflow-worker"]))
         if args.managed_training:
