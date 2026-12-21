@@ -31,6 +31,15 @@ def admit_cuda(torch, memory_mib, *, maximum_mib, headroom_mib=0, require_lock=F
     if (type(memory_mib) is not int or not 512 <= memory_mib <= maximum_mib
             or not torch.cuda.is_available() or torch.cuda.device_count() != 1):
         raise RuntimeError("One approved CUDA device and a memory budget are required")
+    free, total = device_memory(torch)
+    allowance = memory_mib * 1024**2
+    if allowance + headroom_mib * 1024**2 > free or allowance > total:
+        raise RuntimeError("CUDA memory budget unavailable")
+    # Driver allocations outside PyTorch remain the host operator's responsibility.
+    torch.cuda.set_per_process_memory_fraction(allowance / total, 0)
+
+
+def device_memory(torch):
     expected = os.getenv("THINKFRAME_GPU_UUID")
     if expected:
         # A device index can change across host reboots. Fail closed when the
@@ -46,8 +55,15 @@ def admit_cuda(torch, memory_mib, *, maximum_mib, headroom_mib=0, require_lock=F
         if actual.int == 0 or expected != "GPU-" + str(actual):
             raise RuntimeError("CUDA device identity mismatch")
     free, total = torch.cuda.mem_get_info(0)
-    allowance = memory_mib * 1024**2
-    if allowance + headroom_mib * 1024**2 > free or allowance > total:
-        raise RuntimeError("CUDA memory budget unavailable")
-    # Driver allocations outside PyTorch remain the host operator's responsibility.
-    torch.cuda.set_per_process_memory_fraction(allowance / total, 0)
+    return free, total
+
+
+if __name__ == "__main__":
+    # A short-lived process keeps CUDA initialization out of the supervisor.
+    if not os.getenv("THINKFRAME_GPU_LOCK_FILE") or not os.getenv("THINKFRAME_GPU_UUID"):
+        raise SystemExit(2)
+    reserve_gpu()
+    import torch
+    if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
+        raise SystemExit(3)
+    print(device_memory(torch)[0])

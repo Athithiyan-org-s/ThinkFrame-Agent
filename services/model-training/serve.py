@@ -111,6 +111,7 @@ class Engine:
             self.cuda_budget = budget * 1024**2
             admit_cuda(torch, budget, maximum_mib=131072,
                        require_lock=registered)
+            self.before_load = torch.cuda.mem_get_info(0)[0]
         root=str(model_directory() / "approved")
         config=AutoConfig.from_pretrained(root,local_files_only=True,trust_remote_code=False)
         if getattr(config,"is_encoder_decoder",False) or getattr(config,"auto_map",None):
@@ -447,6 +448,8 @@ def main():
         capacity = engine.capacity()
         if capacity is not None and capacity["available_bytes"] <= 0:
             raise SystemExit("No remaining request capacity")
+        if capacity is not None:
+            capacity["before_load"] = engine.before_load
         os.write(ready, json.dumps(capacity, allow_nan=False).encode("ascii"))
         os.close(ready)
         # No admission until the supervisor commits readiness. EOF also

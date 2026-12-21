@@ -103,6 +103,30 @@ def supervise(gguf=False):
     def unchanged(requested):
         return selection() == (requested, stamp)
 
+    def sample_exit():
+        if gguf or os.environ["THINKFRAME_REGISTRY_DEVICE"] != "cuda":
+            return
+        available = None
+        try:
+            sample = subprocess.run(
+                [sys.executable, str(Path(__file__).with_name("admission.py"))],
+                timeout=12, check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            value = int(sample.stdout)
+            if value >= 0:
+                available = value
+        except (subprocess.SubprocessError, OSError, ValueError):
+            pass
+        readings = ready_capacity or {}
+        event = dict(engine=engine, instance=instance, digest=current, pid=child.pid,
+                     device=os.environ.get("THINKFRAME_GPU_UUID"), at=time.time(),
+                     exit_code=child.returncode, before_load=readings.get("before_load"),
+                     after_load=readings.get("device_free_bytes"), after_exit=available,
+                     physical_memory_reclaimed=None)
+        with (STATE / "gpu-exits.jsonl").open("a") as history:
+            history.write(json.dumps(event) + "\n")
+            history.flush()
+            os.fsync(history.fileno())
+
     def drain():
         nonlocal child, current
         if child is None:
@@ -114,6 +138,7 @@ def supervise(gguf=False):
         except subprocess.TimeoutExpired:
             record("drain_timeout", current)
             return False
+        sample_exit()
         record("exited", current)
         child = current = None
         return True
@@ -178,6 +203,7 @@ def supervise(gguf=False):
                 blocked = None
                 if failures >= 3:
                     blocked = last
+                sample_exit()
                 record("lost", current)
                 child = current = None
                 retry_at = time.monotonic() + 15
