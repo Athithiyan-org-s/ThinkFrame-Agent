@@ -17,6 +17,14 @@ services:
               device_ids: ["${THINKFRAME_LOCAL_GPU_ID:?Select one approved NVIDIA GPU}"]
               capabilities: [gpu]
     environment:
-      THINKFRAME_GPU_UUID: ${THINKFRAME_LOCAL_GPU_UUID:-}
+      THINKFRAME_GPU_UUID: ${THINKFRAME_LOCAL_GPU_UUID:?Supply the approved physical device UUID}
+      THINKFRAME_GPU_LOCK_FILE: /run/thinkframe/device.lock
       THINKFRAME_LOCAL_GPU_LAYERS: ${THINKFRAME_LOCAL_GPU_LAYERS:?Set approved GPU layer count}
       THINKFRAME_LOCAL_GPU_MEMORY_MIB: ${THINKFRAME_LOCAL_GPU_MEMORY_MIB:?Set approved memory admission budget}
+    volumes:
+      - type: bind
+        source: ${THINKFRAME_GPU_LOCK_HOST_FILE:?Supply the shared pre-existing device lease file}
+        target: /run/thinkframe/device.lock
+        read_only: true
+        bind:
+          create_host_path: false
