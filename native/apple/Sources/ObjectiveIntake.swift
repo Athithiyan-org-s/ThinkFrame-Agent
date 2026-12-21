@@ -6,7 +6,19 @@ private struct LocalRoutePreview: Decodable {
     let capacity_reserved: Bool
     let dispatch_allowed: Bool?
     let objective_version: Int?
-    let route_token: String?
+    let route_token, active_model, active_revision, suggested_model, transition_token: String?
+
+    private func validToken(_ token: String?) -> String? {
+        guard dispatch_allowed == true, let token, token.utf8.count == 64,
+              token.allSatisfy({ $0.isHexDigit && !$0.isUppercase && $0.isASCII }) else { return nil }
+        return token
+    }
+
+    var runToken: String? { validToken(route_token) }
+    var switchToken: String? {
+        guard runToken != nil, suggested_model?.isEmpty == false else { return nil }
+        return validToken(transition_token)
+    }
 }
 
 private struct ObjectiveRelease: Decodable {
@@ -111,7 +123,8 @@ struct ObjectiveIntake: View {
     @State private var proposals: [IntakeSnapshot.Proposal] = []
     @State private var evaluations: [IntakeSnapshot.Evaluation] = []
     @State private var answers: [String: String] = [:]
-    @State private var localToken: String?
+    @State private var localPreview: LocalRoutePreview?
+    @State private var switchReview: String?
     @State private var dispatch: ObjectiveDispatch?
     @State private var dispatchActor: UUID?
     @State private var localAnswer: String?
@@ -323,11 +336,11 @@ struct ObjectiveIntake: View {
             selected = nil
             selectedRoute = nil
         }
-        .onDisappear { localToken = nil; generation = UUID(); pending?.cancel(); pending = nil }
+        .onDisappear { switchReview = nil; localPreview = nil; generation = UUID(); pending?.cancel(); pending = nil }
     }
 
     private func resetDispatch() {
-        localToken = nil
+        switchReview = nil; localPreview = nil
         dispatch = nil
         dispatchActor = nil
         localAnswer = nil
@@ -337,7 +350,24 @@ struct ObjectiveIntake: View {
     private func dispatchControls(_ saved: IntakeSnapshot, version: Int) -> some View {
         Button("Check local model fit") { checkLocalRoute(saved, version: version) }
             .disabled(dispatch?.active == true)
-        if let token = localToken, dispatch?.active != true {
+        if let preview = localPreview, preview.objective_version == version, dispatch?.active != true {
+            if let active = preview.active_model, let revision = preview.active_revision {
+                Text("Loaded model · \(active) · \(revision)")
+            }
+            if let target = preview.suggested_model, let transition = preview.switchToken {
+                Button("Load recommended model · \(target)") { switchReview = transition }
+                    .confirmationDialog("Switch the shared listener to \(target)?", isPresented: Binding(
+                        get: { switchReview == transition }, set: { if !$0 { switchReview = nil } }),
+                        titleVisibility: .visible) {
+                        Button("Confirm switch", role: .destructive) {
+                            localOperation(saved, version: version, operation: "prepare", token: transition)
+                        }
+                    } message: {
+                        Text("Queued jobs pinned to the previous model may be interrupted. Running the objective requires separate confirmation.")
+                    }
+            }
+        }
+        if let token = localPreview?.runToken, dispatch?.active != true {
             Text("Run this saved objective using the reviewed local model?")
             Button("Confirm and run locally") {
                 localOperation(saved, version: version, operation: "dispatch", token: token)
@@ -369,8 +399,10 @@ struct ObjectiveIntake: View {
         let epoch = generation
         let previous = dispatch
         var values: [String: Any]
-        if operation == "dispatch" {
-            guard let token, localToken == token, previous?.active != true else { return }
+        if operation == "dispatch" || operation == "prepare" {
+            guard let token, let preview = localPreview, preview.objective_version == version,
+                  token == (operation == "prepare" ? preview.switchToken : preview.runToken),
+                  previous?.active != true else { return }
             values = ["objective_id": saved.id.uuidString.lowercased(), "objective_version": version,
                       "route_token": token, "confirmed": true]
         } else {
@@ -378,11 +410,23 @@ struct ObjectiveIntake: View {
             values = ["id": previous.id.uuidString.lowercased()]
             if operation != "releases" { values["operation"] = operation }
         }
-        localToken = nil
+        switchReview = nil; localPreview = nil
         notice = "Contacting the local execution service…"
         pending = Task {
             defer { if generation == epoch { pending = nil } }
             do {
+                if operation == "prepare" {
+                    struct Receipt: Decodable { let state: String }
+                    let data = try await api.templateCommand(workspace, saved.actor_id, "modelPrepare", values)
+                    let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+                    guard receipt.state == "requested", try await api.approvalIdentity() == saved.actor_id else {
+                        throw APIError.invalidResponse
+                    }
+                    guard generation == epoch, !Task.isCancelled, view?.id == saved.id,
+                          view?.version == version, view?.actor_id == saved.actor_id else { return }
+                    notice = "Switch requested. Check local model fit again to see the loaded revision before running."
+                    return
+                }
                 if operation == "releases" {
                     let data = try await api.templateCommand(workspace, saved.actor_id, "modelReleases", values)
                     let rows = try JSONDecoder().decode([ObjectiveRelease].self, from: data)
@@ -428,7 +472,9 @@ struct ObjectiveIntake: View {
                 notice = operation == "dispatch" ? "Refresh the local result to check execution." : ""
             } catch {
                 if generation == epoch && !Task.isCancelled {
-                    notice = "Could not confirm the operation. Check local run history before retrying."
+                    notice = operation == "prepare"
+                        ? "Switch outcome unknown. Check local model fit before another action."
+                        : "Could not confirm the operation. Check local run history before retrying."
                 }
             }
         }
@@ -437,7 +483,7 @@ struct ObjectiveIntake: View {
     private func checkLocalRoute(_ saved: IntakeSnapshot, version: Int) {
         guard pending == nil, saved.workspace_id == workspace, saved.id == UUID(uuidString: id) else { return }
         let epoch = generation
-        localToken = nil
+        switchReview = nil; localPreview = nil
         notice = "Checking local model availability…"
         pending = Task {
             defer { if generation == epoch { pending = nil } }
@@ -455,10 +501,8 @@ struct ObjectiveIntake: View {
                 guard generation == epoch, view?.id == saved.id, view?.version == version,
                       view?.workspace_id == workspace, view?.actor_id == saved.actor_id,
                       UUID(uuidString: id) == saved.id else { return }
-                if route.dispatch_allowed == true, route.objective_version == version,
-                   let token = route.route_token, token.utf8.count == 64, token.allSatisfy({ $0.isHexDigit }) {
-                    localToken = token
-                }
+                guard route.objective_version == version else { throw APIError.invalidResponse }
+                localPreview = route
                 notice = "\(route.engine) · \(route.device.uppercased()) · \(route.input_tokens) input + \(route.output_reserved) output tokens within \(route.context_limit). No capacity reserved."
             } catch {
                 if generation == epoch && !Task.isCancelled {
@@ -471,7 +515,7 @@ struct ObjectiveIntake: View {
     private func send(_ operation: String, _ values: [String: Any] = [:]) {
         guard pending == nil, let target = UUID(uuidString: id) else { return }
         let epoch = generation
-        localToken = nil
+        switchReview = nil; localPreview = nil
         notice = operation == "propose" ? "Assessing deliverables and routes…" : "Reading objective state…"
         pending = Task {
             defer { if generation == epoch { pending = nil } }

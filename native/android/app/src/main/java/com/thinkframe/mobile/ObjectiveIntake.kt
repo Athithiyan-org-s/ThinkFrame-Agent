@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -119,6 +121,8 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
             val target = retained.getString("id")
             val routeActor = retained.optString("actor_id")
             var token by remember(owner, target, version, routeActor) { mutableStateOf("") }
+            var transition by remember(owner, target, version, routeActor) { mutableStateOf<Pair<String, String>?>(null) }
+            var confirmingSwitch by remember(owner, target, version, routeActor) { mutableStateOf(false) }
             var confirming by remember(owner, target, version, routeActor) { mutableStateOf(false) }
             var runId by remember(owner, target, routeActor) { mutableStateOf("") }
             var runState by remember(owner, target, routeActor) { mutableStateOf("") }
@@ -129,6 +133,8 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 if (pending) return@Button
                 pending = true
                 token = ""
+                transition = null
+                confirmingSwitch = false
                 routeNotice = "Checking the local model…"
                 scope.launch {
                     try {
@@ -149,7 +155,16 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                             val digest = result.optString("route_token")
                             if (result.opt("dispatch_allowed") == true && result.opt("objective_version") == version &&
                                 digest.matches(Regex("[0-9a-fA-F]{64}"))) token = digest
-                            routeNotice = "$engine · ${device.uppercase()} · $input input + $output output tokens " +
+                            val active = result.opt("active_model") as? String
+                            val revision = result.opt("active_revision") as? String
+                            val loaded = if (!active.isNullOrBlank() && !revision.isNullOrBlank())
+                                "Loaded model · $active · $revision\n" else ""
+                            val suggested = result.opt("suggested_model") as? String
+                            val change = result.opt("transition_token") as? String
+                            if (token.isNotEmpty() && loaded.isNotEmpty() && !suggested.isNullOrBlank() &&
+                                change != null && change.matches(Regex("[0-9a-f]{64}")))
+                                transition = suggested to change
+                            routeNotice = loaded + "$engine · ${device.uppercase()} · $input input + $output output tokens " +
                                 "within a $limit token context. Preview only. No capacity reserved."
                         }
                     } catch (error: CancellationException) {
@@ -167,16 +182,30 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
             fun modelCommand(operation: String) {
                 if (pending || currentOwner !== owner || intake !== retained || id != target) return
                 val dispatch = operation == "dispatch"
+                val prepare = operation == "prepare"
+                val reviewedToken = if (prepare) (transition?.second ?: return) else token
                 val previous = runId
-                if (dispatch && (token.isEmpty() || (previous.isNotEmpty() && !terminal))) return
-                val body = if (dispatch) JSONObject().put("objective_id", target)
-                    .put("objective_version", version).put("route_token", token).put("confirmed", true)
+                if ((dispatch || prepare) && (token.isEmpty() || (previous.isNotEmpty() && !terminal))) return
+                val body = if (dispatch || prepare) JSONObject().put("objective_id", target)
+                    .put("objective_version", version).put("route_token", reviewedToken).put("confirmed", true)
                 else JSONObject().put("operation", operation).put("id", previous)
-                if (dispatch) token = ""
+                if (dispatch || prepare) {
+                    token = ""
+                    transition = null
+                    if (prepare) routeNotice = ""
+                }
                 pending = true
                 runNotice = "Contacting local execution service…"
                 scope.launch {
                     try {
+                        if (prepare) {
+                            val receipt = JSONObject(api.templateCommand(workspace, routeActor, "modelPrepare", body))
+                            require(receipt.opt("state") == "requested" && api.approvalIdentity() == routeActor)
+                            currentCoroutineContext().ensureActive()
+                            if (currentOwner === owner && intake === retained && id == target)
+                                runNotice = "Switch requested. Check local model fit again to see which model is loaded."
+                            return@launch
+                        }
                         if (operation == "releases") {
                             val rows = JSONArray(api.templateCommand(workspace, routeActor, "modelReleases",
                                 JSONObject().put("id", previous)))
@@ -220,6 +249,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                     } catch (_: Exception) {
                         if (currentOwner === owner && intake === retained && id == target)
                             runNotice = if (dispatch) "Submission unconfirmed. Check local runs before retrying."
+                                else if (prepare) "Switch unconfirmed. Check local model fit before retrying."
                                 else if (operation == "releases") "Release evidence unavailable. Try again."
                                 else "Run update unavailable. Refresh to check its state."
                     } finally {
@@ -228,6 +258,19 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 }
             }
             if (token.isNotEmpty() && (runId.isEmpty() || terminal)) {
+                transition?.let { (model, _) ->
+                    OutlinedButton({ confirmingSwitch = true }, enabled = !pending) { Text("Load recommended model · $model") }
+                    if (confirmingSwitch) AlertDialog(
+                        onDismissRequest = { confirmingSwitch = false },
+                        title = { Text("Switch the shared model?") },
+                        text = { Text("Load $model for revision $version. Queued jobs pinned to the previous model may be interrupted. You’ll need to confirm execution separately.") },
+                        confirmButton = { Button({
+                            confirmingSwitch = false
+                            modelCommand("prepare")
+                        }, enabled = !pending) { Text("Switch model") } },
+                        dismissButton = { TextButton({ confirmingSwitch = false }) { Text("Keep current model") } }
+                    )
+                }
                 Button({ confirming = true }, enabled = !pending) { Text("Run with local model") }
                 if (confirming) AlertDialog(
                     onDismissRequest = { confirming = false },

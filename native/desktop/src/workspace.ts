@@ -195,14 +195,42 @@ function objectiveIntake(){
         if(!["transformers","llama.cpp"].includes(engine)||!["cpu","cuda"].includes(device)
           || capacity_reserved!==false||![input_tokens,output_reserved,context_limit].every(n=>Number.isSafeInteger(n)&&n>0)
           || input_tokens+output_reserved>context_limit)throw Error();
-        fit.textContent=engine+" · "+device.toUpperCase()+" · "+input_tokens+" input + "+output_reserved+
+        const {active_model,active_revision,suggested_model,transition_token}=route;
+        const modelName=(value:unknown):value is string=>typeof value==="string"&&/^[A-Za-z0-9][A-Za-z0-9._ /-]{0,95}$/.test(value);
+        if(!modelName(active_model)||typeof active_revision!=="string"||!/^[a-zA-Z0-9._-]{1,80}$/.test(active_revision))throw Error();
+        const loaded=active_model+" ("+active_revision+")";
+        fit.textContent="Loaded model "+loaded+" · "+engine+" · "+device.toUpperCase()+" · "+input_tokens+" input + "+output_reserved+
           " output tokens within a "+context_limit+" token context. No capacity reserved.";
         const {dispatch_allowed,objective_version,route_token}=route;
         if(dispatch_allowed!==true||objective_version!==result.version||
            !Number.isSafeInteger(objective_version)||objective_version<1||
            typeof route_token!=="string"||!/^[a-f0-9]{64}$/i.test(route_token))return;
+        if(modelName(suggested_model)&&typeof transition_token==="string"&&/^[a-f0-9]{64}$/.test(transition_token)){
+          button(dispatch,"Review switch to "+suggested_model,async()=>{
+            if(!sameObjective())return;
+            dispatch.replaceChildren();
+            text(dispatch,"Switch the shared listener from "+loaded+" to "+suggested_model+"? Active requests will drain. Queued jobs pinned to the previous model may be interrupted. This will not run the objective.");
+            button(dispatch,"Confirm shared model switch",async()=>{
+              if(!sameObjective())return;
+              dispatch.replaceChildren();
+              fit.textContent="Requesting "+suggested_model+"…";
+              try{
+                const receipt=await call("objectiveModelPrepare",{objective_id:result.id,objective_version,
+                  route_token:transition_token,confirmed:true});
+                if(receipt?.state!=="requested")throw Error();
+                if(sameObjective())fit.textContent="Switch requested. Check local model fit again to see which model is ready before running.";
+              }catch{
+                if(sameObjective())fit.textContent="Switch unconfirmed. Check local model fit before retrying.";
+              }
+            });
+            button(dispatch,"Keep current model",async()=>{
+              dispatch.replaceChildren();
+              fit.textContent="No switch requested. Check local model fit again to run.";
+            });
+          });
+        }
         button(dispatch,"Run objective locally",async()=>{
-          if(!sameObjective()||!window.confirm("Run revision "+objective_version+" with "+engine+
+          if(!sameObjective()||!window.confirm("Run revision "+objective_version+" with "+loaded+" via "+engine+
              " on "+device.toUpperCase()+" and save its result?"))return;
           dispatch.replaceChildren();
           fit.textContent="Submitting local run…";
