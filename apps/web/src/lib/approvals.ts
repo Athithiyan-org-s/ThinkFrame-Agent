@@ -64,3 +64,19 @@ export const approval = z
 export const approvalHistory = z.array(approval).max(50);
 export type ApprovalCommand = z.infer<typeof approvalCommand>;
 export type Approval = z.infer<typeof approval>;
+
+const tool = z.enum(['json_keys', 'media_info']);
+const binding = { ...target, payload_digest: digest };
+export const toolConsentCommand = z.discriminatedUnion('operation', [
+  z.object({ ...scope, operation: z.literal('list_tools') }).strict(),
+  z.object({ ...binding, operation: z.literal('request_tool'), tool_name: tool,
+    tool_input: z.string().min(1).max(16384), title: z.string().trim().min(1).max(160) }).strict(),
+  z.object({ ...binding, operation: z.enum(['approve_tool', 'reject_tool', 'revoke_tool']) }).strict(),
+  z.object({ ...binding, operation: z.literal('execute_tool'), tool_name: tool,
+    tool_input: z.string().min(1).max(16384) }).strict(),
+]);
+export const toolConsent = approval.omit({ document_id: true, revision: true }).extend({
+  action: z.literal('tool_execution'), tool_name: tool,
+});
+export type ToolConsent = z.infer<typeof toolConsent>;
+export type ToolConsentCommand = z.infer<typeof toolConsentCommand>;

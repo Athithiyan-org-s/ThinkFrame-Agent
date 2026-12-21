@@ -1,6 +1,7 @@
 import RouteChooser from '@/components/app-shell/route-chooser';
 import Link from 'next/link';
 import IntegrationsWorkspace from '@/components/app-shell/integrations-workspace';
+import ToolConsents from '@/components/app-shell/tool-consents';
 import ApprovalWorkspace from '@/components/app-shell/approval-workspace';
 import { approvalsAvailable } from '@/server/ai/python-approvals';
 import WorkflowWorkspace from '@/components/app-shell/workflow-workspace';
@@ -170,12 +171,16 @@ export default async function ModulePlaceholder({
       );
     if (approvals)
       return (
+        <>
+        {process.env.THINKFRAME_RUST_TOOLS_ENABLED === 'true' && member.role !== 'viewer' &&
+          <ToolConsents key={member.workspace_id + user.id} workspace={member.workspace_id} actor={user.id} role={member.role} />}
         <ApprovalWorkspace
           key={member.workspace_id}
           workspaceId={member.workspace_id}
           actorId={user.id}
           role={member.role}
         />
+        </>
       );
     if (workflow)
       return (
