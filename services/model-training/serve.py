@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import socket
+import select
 import time
 from uuid import uuid4
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -129,7 +130,33 @@ class Engine:
             raise ValueError("Context limit")
         return inputs,prompt_tokens
 
-    def complete(self,messages,maximum,on_text=None):
+    def complete(self,messages,maximum,on_text=None,disconnected=None):
+        import torch
+        def snapshot():
+            if self.device != "cuda":
+                return None
+            try:
+                torch.cuda.synchronize()
+                free, _ = torch.cuda.mem_get_info()
+                return {"device_free_bytes": free, "allocated_bytes": torch.cuda.memory_allocated(),
+                        "reserved_bytes": torch.cuda.memory_reserved()}
+            except RuntimeError:
+                return None
+
+        before = snapshot()
+        request_id = uuid4().hex
+        try:
+            return self._generate(messages, maximum, on_text, disconnected)
+        finally:
+            # Retain resident weights. Device-wide free memory is observational
+            # and cannot be attributed exclusively to this request.
+            gone = disconnected is not None and disconnected()
+            logging.info("local_generation %s", json.dumps({
+                "request_id": request_id, "peer_disconnected": gone,
+                "generation_exited": True, "before": before, "after": snapshot(),
+            }))
+
+    def _generate(self,messages,maximum,on_text=None,disconnected=None):
         torch=self.torch
         inputs,prompt_tokens=self.prepare(messages,maximum)
         inputs={key:value.to(self.device) for key,value in inputs.items()}
@@ -137,6 +164,14 @@ class Engine:
         fragments=[]
         output_bytes=0
         kwargs={}
+        if disconnected is not None:
+            from transformers import StoppingCriteria, StoppingCriteriaList
+
+            class PeerGone(StoppingCriteria):
+                def __call__(self, input_ids, scores, **options):
+                    return disconnected()
+
+            kwargs["stopping_criteria"] = StoppingCriteriaList([PeerGone()])
         if on_text is not None:
             from transformers import TextStreamer
             class BoundedStreamer(TextStreamer):
@@ -153,11 +188,15 @@ class Engine:
                         # callback; no extra background inference thread.
                         on_text(text)
             kwargs["streamer"]=BoundedStreamer(self.tokenizer,skip_prompt=True,skip_special_tokens=True)
+        if disconnected is not None and disconnected():
+            raise ConnectionAbortedError
         with torch.inference_mode():
             result=self.model.generate(**inputs,**kwargs,max_new_tokens=maximum,do_sample=False,
                 num_beams=1,use_cache=True,max_time=45,
                 pad_token_id=self.tokenizer.pad_token_id if self.tokenizer.pad_token_id is not None else self.tokenizer.eos_token_id,
                 return_dict_in_generate=False)
+        if disconnected is not None and disconnected():
+            raise ConnectionAbortedError
         generated=result[0,prompt_tokens:]
         count=int(generated.shape[-1])
         if not 1<=count<=maximum or time.monotonic()-start>50:
@@ -219,6 +258,18 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.reply(404,{"error":"not_found"})
 
+    def disconnected(self):
+        # The body is fully consumed. Peek only after readiness so the model
+        # thread never waits for input or consumes a following HTTP request.
+        try:
+            readable, _, failed = select.select([self.connection], [], [self.connection], 0)
+            return bool(failed) or (bool(readable) and
+                self.connection.recv(1, socket.MSG_PEEK | getattr(socket, "MSG_DONTWAIT", 0)) == b"")
+        except (BlockingIOError, InterruptedError):
+            return False
+        except (OSError, ValueError):
+            return True
+
     def do_POST(self):
         if not self.authorized():
             self.reply(401,{"error":"unauthorized"});return
@@ -249,7 +300,10 @@ class Handler(BaseHTTPRequestHandler):
             self.stream_completion(messages,maximum)
             return
         try:
-            result=self.server.engine.complete(messages,maximum)
+            result=self.server.engine.complete(messages,maximum,disconnected=self.disconnected)
+        except ConnectionError:
+            self.close_connection=True
+            return
         except Exception:
             self.reply(503,{"error":"local_model_unavailable"});return
         self.reply(200,result)
@@ -274,7 +328,7 @@ class Handler(BaseHTTPRequestHandler):
             send([{"index":0,"delta":{"role":"assistant"},"finish_reason":None}])
             def delta(text):
                 send([{"index":0,"delta":{"content":text},"finish_reason":None}])
-            result=self.server.engine.complete(messages,maximum,on_text=delta)
+            result=self.server.engine.complete(messages,maximum,on_text=delta,disconnected=self.disconnected)
             send([{"index":0,"delta":{},"finish_reason":result["choices"][0]["finish_reason"]}])
             send([],result["usage"])
             self.wfile.write(b"data: [DONE]\n\n")
