@@ -172,6 +172,8 @@ async def serve(write, gate):
                         return await response.json()
 
                 sampling = asyncio.Lock()
+                slots_available = asyncio.Semaphore(slots)
+                admitted = 0
 
                 async def relay(request):
                     if not ready or stop.is_set() or child.returncode is not None:
@@ -179,17 +181,70 @@ async def serve(write, gate):
                     if not hmac.compare_digest(request.headers.get("Authorization", "").encode(),
                                                ("Bearer " + key).encode()):
                         raise web.HTTPUnauthorized()
+                    nonlocal admitted
+                    if request.method != "POST":
+                        return await forward(request)
+                    if admitted >= slots + 4:
+                        raise web.HTTPTooManyRequests(headers={"Retry-After": "2"})
+                    admitted += 1
+                    try:
+                        try:
+                            await asyncio.wait_for(slots_available.acquire(), 5)
+                        except asyncio.TimeoutError:
+                            raise web.HTTPServiceUnavailable() from None
+                        try:
+                            if stop.is_set():
+                                raise web.HTTPServiceUnavailable()
+                            return await forward(request)
+                        finally:
+                            slots_available.release()
+                    finally:
+                        admitted -= 1
+
+                async def forward(request):
                     data = None
                     if request.method == "POST":
-                        data = await request.read()
-                        payload = json.loads(data)
-                        if payload.get("model") != alias:
+                        try:
+                            data = await asyncio.wait_for(request.read(), 5)
+                            payload = json.loads(data)
+                        except (ValueError, RecursionError, asyncio.TimeoutError):
+                            raise web.HTTPBadRequest() from None
+                        if not isinstance(payload, dict) or payload.get("model") != alias:
                             raise web.HTTPConflict()
+                        fields = {"model", "messages", "max_tokens", "stream", "n", "cache_prompt"}
+                        streaming = payload.get("stream") is True
+                        if streaming:
+                            fields.add("stream_options")
+                        if (set(payload) != fields or type(payload["stream"]) is not bool
+                                or payload["cache_prompt"] is not False
+                                or type(payload["n"]) is not int or payload["n"] != 1
+                                or type(payload["max_tokens"]) is not int
+                                or not 1 <= payload["max_tokens"] <= 512
+                                or not isinstance(payload["messages"], list)
+                                or not 1 <= len(payload["messages"]) <= 16
+                                or streaming and (request.path.endswith("/input_tokens")
+                                    or payload["stream_options"] != {"include_usage": True})):
+                            raise web.HTTPBadRequest()
+                        # Canonicalize before forwarding so duplicate JSON keys
+                        # cannot change what the native parser receives.
+                        data = json.dumps(payload, separators=(",", ":")).encode()
                         for message in payload.get("messages", []):
+                            if (not isinstance(message, dict) or set(message) != {"role", "content"}
+                                    or message["role"] not in ("system", "user", "assistant")):
+                                raise web.HTTPBadRequest()
                             parts = message.get("content")
                             if isinstance(parts, str):
+                                if not 1 <= len(parts) <= 16384:
+                                    raise web.HTTPBadRequest()
                                 continue
-                            if (not projector or not isinstance(parts, list) or len(parts) != 2
+                            if (not projector or len(payload["messages"]) != 1 or message["role"] != "user" or not isinstance(parts, list) or len(parts) != 2
+                                    or not all(isinstance(part, dict) for part in parts)
+                                    or set(parts[0]) != {"type", "text"} or not isinstance(parts[0]["text"], str)
+                                    or not 1 <= len(parts[0]["text"]) <= 16384
+                                    or set(parts[1]) != {"type", "image_url"}
+                                    or not isinstance(parts[1]["image_url"], dict)
+                                    or set(parts[1]["image_url"]) != {"url"}
+                                    or not isinstance(parts[1]["image_url"]["url"], str)
                                     or parts[0].get("type") != "text" or parts[1].get("type") != "image_url"
                                     or not re.fullmatch("data:image/jpeg;base64,[A-Za-z0-9+/]+=*",
                                                         parts[1]["image_url"]["url"])):
@@ -231,6 +286,18 @@ async def serve(write, gate):
                 if (len(models) != 1 or models[0]["id"] != alias or props["total_slots"] != slots
                         or props["default_generation_settings"]["n_ctx"] < 4096):
                     raise RuntimeError("Listener mismatch")
+                # A healthy process that cannot measure its chat template
+                # cannot serve registered runs. Reject before publishing ready.
+                async with client.post("http://localhost/v1/chat/completions/input_tokens",
+                        json={"model": alias, "messages": [{"role": "user", "content": "ready"}],
+                              "max_tokens": 1, "stream": False, "n": 1, "cache_prompt": False},
+                        allow_redirects=False, timeout=5) as response:
+                    response.raise_for_status()
+                    measurement = await response.json()
+                    if (measurement.get("object") != "response.input_tokens"
+                            or type(measurement.get("input_tokens")) is not int
+                            or not 1 <= measurement["input_tokens"] < 4096):
+                        raise RuntimeError("Tokenizer unavailable")
                 if projector and props.get("modalities", {}).get("vision") is not True:
                     raise RuntimeError("Vision initialization failed")
                 if layers:
