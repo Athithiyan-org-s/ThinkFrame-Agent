@@ -22,3 +22,5 @@
 
 !residency.py
 !speech_receipts.py
+!Dockerfile.merge
+!merge_job.py
