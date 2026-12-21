@@ -19,30 +19,62 @@ export async function POST(request: Request) {
       return unavailable(400);
     if (typeof command.objective_id !== 'string' || command.objective_id.length !== 36)
       return unavailable(400);
+    const operation = command.operation ?? 'preview';
+    if (!['preview', 'dispatch', 'read', 'cancel'].includes(operation)) return unavailable(400);
+    const isRun = operation === 'read' || operation === 'cancel';
+    const digest = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+    if (operation === 'dispatch' && (command.confirmed !== true || !digest(command.route_token) ||
+        !Number.isSafeInteger(command.objective_version) || command.objective_version < 1))
+      return unavailable(400);
+    if (isRun && (typeof command.id !== 'string' || command.id.length !== 36)) return unavailable(400);
     const supabase = await createSupabaseServerClient();
     const { data: { user }, error } = await supabase.auth.getUser();
     if (error || !user?.email_confirmed_at) return unavailable(401);
     const { data: { session }, error: sessionError } = await supabase.auth.getSession();
     if (sessionError || session?.user.id !== user.id) return unavailable(401);
 
-    const response = await fetch(new URL('/v1/autonomous/model-route',
+    const target = isRun ? '/v1/local/runs' : operation === 'dispatch'
+      ? '/v1/autonomous/model-dispatch' : '/v1/autonomous/model-route';
+    const response = await fetch(new URL(target,
       privateCoreOrigin(process.env.PYTHON_CORE_URL ?? '')), {
       method: 'POST', redirect: 'error', cache: 'no-store',
       signal: AbortSignal.any([request.signal, AbortSignal.timeout(25000)]),
       headers: { Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workspace_id: command.workspace_id, objective_id: command.objective_id }),
+      body: JSON.stringify(isRun
+        ? { operation, id: command.id, workspace_id: command.workspace_id }
+        : { workspace_id: command.workspace_id, objective_id: command.objective_id,
+            ...(operation === 'dispatch' ? { confirmed: true, objective_version: command.objective_version,
+              route_token: command.route_token } : {}) }),
     });
     if (!response.ok) {
       await response.body?.cancel();
       return unavailable([401, 403, 404, 409, 429].includes(response.status) ? response.status : 503);
     }
-    const { engine, device, input_tokens, output_reserved, context_limit, capacity_reserved } =
-      JSON.parse(await boundedText(response, 2048));
+    const data = JSON.parse(await boundedText(response, isRun ? 512 * 1024 : 4096));
+    if (operation === 'cancel') {
+      if (typeof data.status !== 'string') return unavailable(502);
+      return Response.json({ status: data.status }, { headers });
+    }
+    if (isRun || operation === 'dispatch') {
+      if (typeof data.id !== 'string' || data.id.length !== 36 ||
+          !['queued', 'running', 'succeeded', 'cancelled', 'failed', 'reconciliation_required'].includes(data.state))
+        return unavailable(502);
+      if (isRun && (data.id !== command.id || data.workspace_id !== command.workspace_id ||
+          data.actor_id !== user.id || (data.state === 'succeeded' && typeof data.result?.text !== 'string')))
+        return unavailable(502);
+      return Response.json({ id: data.id, state: data.state,
+        cancel_requested: data.cancel_requested === true,
+        text: isRun && data.state === 'succeeded' ? data.result.text : undefined }, { headers });
+    }
+    const { engine, device, input_tokens, output_reserved, context_limit, capacity_reserved,
+      objective_version, route_token } = data;
+    if (!digest(route_token) || !Number.isSafeInteger(objective_version) || objective_version < 1)
+      return unavailable(502);
     if (capacity_reserved !== false || typeof engine !== 'string' ||
         !['cpu', 'cuda'].includes(device) ||
         ![input_tokens, output_reserved, context_limit].every(n => Number.isSafeInteger(n) && n > 0)
         || input_tokens + output_reserved > context_limit) return unavailable(502);
-    return Response.json({ engine, device, input_tokens, output_reserved, context_limit }, { headers });
+    return Response.json({ engine, device, input_tokens, output_reserved, context_limit, route_token, objective_version, dispatch_allowed: data.dispatch_allowed === true }, { headers });
   } catch {
     return unavailable(503);
   }

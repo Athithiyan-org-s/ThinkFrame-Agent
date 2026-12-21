@@ -486,7 +486,7 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
       </details>)}
       {open.state === 'ready_for_planning' &&
         <ObjectiveRun key={workspace + ':' + id} workspace={workspace} objective={id} />}
-      <LocalRoute key={workspace + ':' + id + ':' + open.version} workspace={workspace} objective={id} />
+      <LocalRoute key={workspace + ':' + id + ':' + open.version} workspace={workspace} objective={id} version={open.version} />
       <SandboxPermission key={workspace} workspace={workspace} />
       <ObjectiveResults key={workspace + ':' + id} workspace={workspace} objective={id} />
     </>}
@@ -703,38 +703,106 @@ function WorkerAvailability({ workspace }: { workspace: string }) {
   </section>;
 }
 
-function LocalRoute({ workspace, objective }: { workspace: string; objective: string }) {
+type LocalRunStatus = { id: string; state: string; cancel_requested?: boolean; text?: string };
+
+function LocalRoute({ workspace, objective, version }: { workspace: string; objective: string; version: number }) {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [token, setToken] = useState('');
+  const [run, setRun] = useState<LocalRunStatus>();
+  const [paused, setPaused] = useState(false);
   const active = useRef<AbortController | null>(null);
-  useEffect(() => () => active.current?.abort(), []);
-  async function inspect() {
+  const storage = 'thinkframe.local-run.' + workspace + '.' + objective + '.' + version;
+  const running = run?.state === 'queued' || run?.state === 'running';
+
+  useEffect(() => {
+    try {
+      const id = sessionStorage.getItem(storage);
+      if (id?.length === 36) setRun({ id, state: 'restoring' });
+    } catch { /* Private browsing can disable session storage. */ }
+    return () => { active.current?.abort(); };
+  }, [storage]);
+
+  async function send(operation: 'preview' | 'dispatch' | 'read' | 'cancel') {
     if (active.current) return;
+    if (operation === 'dispatch' && (!token || !window.confirm(
+      'Run the instructions from saved revision ' + version + ' on the checked local model and save the answer?'
+    ))) return;
     const controller = new AbortController();
     active.current = controller;
     setBusy(true);
-    setMessage('Checking the approved local listener…');
+    if (operation === 'preview') {
+      setToken('');
+      setMessage('Checking the approved local listener…');
+    }
     try {
       const response = await fetch('/api/ai/model-route', {
         method: 'POST', cache: 'no-store', signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workspace_id: workspace, objective_id: objective }),
+        body: JSON.stringify({ workspace_id: workspace, objective_id: objective, operation,
+          id: run?.id, ...(operation === 'dispatch' ? { confirmed: true, objective_version: version,
+            route_token: token } : {}) }),
       });
-      if (response.status === 409) return setMessage('No compatible local model is available for this objective.');
+      if (response.status === 409 && (operation === 'preview' || operation === 'dispatch')) {
+        setToken('');
+        setMessage('The saved revision or available model changed. Refresh the objective and check again.');
+        return;
+      }
       if (!response.ok) throw Error();
-      const route = await response.json();
-      setMessage(route.engine + ' · ' + route.device.toUpperCase() + ' · ' +
-        route.input_tokens + ' input + ' + route.output_reserved + ' output tokens within a ' +
-        route.context_limit + ' token context. Capacity will be checked again at execution.');
+      const result = await response.json();
+      if (controller.signal.aborted) return;
+      if (operation === 'preview') {
+        if (result.objective_version !== version) return setMessage('Refresh the objective to load its latest revision.');
+        setToken(result.dispatch_allowed ? result.route_token : '');
+        setMessage(result.engine + ' · ' + result.device.toUpperCase() + ' · ' +
+          result.input_tokens + ' input + ' + result.output_reserved + ' output tokens within a ' +
+          result.context_limit + ' token context. ' + (result.dispatch_allowed
+            ? 'Capacity will be checked again at execution.'
+            : 'Direct execution requires a plain text objective and an enabled durable local worker.'));
+      } else if (operation === 'cancel') {
+        setMessage('Checking cancellation status…');
+        setRun(current => current && { ...current, state: 'restoring' });
+        setPaused(false);
+      } else {
+        if (operation === 'dispatch') {
+          setToken('');
+          try { sessionStorage.setItem(storage, result.id); } catch { /* Keep the in-memory receipt. */ }
+        }
+        setRun(operation === 'dispatch' ? { id: result.id, state: 'restoring' } : result);
+        setPaused(false);
+        setMessage('');
+      }
     } catch {
-      if (!controller.signal.aborted) setMessage('Could not check the local model. Verify access and listener availability.');
+      if (!controller.signal.aborted) {
+        setPaused(true);
+        if (operation === 'dispatch') setToken('');
+        setMessage(operation === 'dispatch' ? 'Submission outcome unknown. Check local run history before submitting again.'
+          : 'Could not confirm the current model or run status. Check access and try again.');
+      }
     } finally {
       active.current = null;
       setBusy(false);
     }
   }
-  return <section aria-label="Local model availability">
-    <button type="button" disabled={busy} onClick={() => void inspect()}>Check local model fit</button>
+
+  useEffect(() => {
+    if (paused || busy || (!running && run?.state !== 'restoring')) return;
+    const timer = window.setTimeout(() => void send('read'), run?.state === 'restoring' ? 0 : 3000);
+    return () => window.clearTimeout(timer);
+  }, [run, paused, busy, running, workspace, objective, version]);
+
+  return <section aria-label="Local model execution">
+    {!running && run?.state !== 'restoring' &&
+      <button type="button" disabled={busy} onClick={() => void send('preview')}>Check local model fit</button>}
+    {token && <button type="button" disabled={busy} onClick={() => void send('dispatch')}>Run on local model</button>}
     <p role="status">{message}</p>
+    {run && <>
+      <p role="status">Local run · {run.cancel_requested && running ? 'Cancellation requested' : run.state.replaceAll('_', ' ')}</p>
+      <code>{run.id}</code>
+      <button type="button" disabled={busy} onClick={() => void send('read')}>Refresh local result</button>
+      {running && !run.cancel_requested &&
+        <button type="button" disabled={busy} onClick={() => void send('cancel')}>Cancel local run</button>}
+      {run.text && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{run.text}</pre>}
+    </>}
   </section>;
 }
