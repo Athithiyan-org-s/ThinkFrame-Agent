@@ -55,6 +55,10 @@ export const knowledgeCommandSchema = z.discriminatedUnion('operation', [
       retention_days: z.number().int().min(1).max(90),
     })
     .strict(),
+  workspace.extend({
+    operation: z.literal('replace_memory'), id, visibility, expires_at: timestamp,
+    content: z.string().min(1).max(1024),
+  }).strict(),
   workspace.extend({ operation: z.literal('forget_document'), id }).strict(),
   workspace.extend({ operation: z.literal('forget_memory'), id }).strict(),
 ]);
@@ -149,6 +153,7 @@ export const knowledgeResponseSchema = z.discriminatedUnion('operation', [
     })
     .strict(),
   z.object({ operation: z.literal('remember'), data: id }).strict(),
+  z.object({ operation: z.literal('replace_memory'), data: id }).strict(),
   z
     .object({ operation: z.literal('forget_document'), data: z.boolean() })
     .strict(),

@@ -381,7 +381,7 @@ def install_local_stream(app, runtime, credentials, authenticated_user, client):
                     evidence = {}
                     if selected:
                         from local_api import ContextChatRequest, retrieve_context
-                        context = ContextChatRequest.model_validate(body.model_dump(exclude={"adaptive", "request_id"}))
+                        context = ContextChatRequest.model_validate(body.model_dump(exclude={"adaptive", "request_id", "image"}))
                         enriched, documents, saved = await retrieve_context(upstream, headers, context, actor)
                         refs.extend(documents)
                         memories.extend(saved)

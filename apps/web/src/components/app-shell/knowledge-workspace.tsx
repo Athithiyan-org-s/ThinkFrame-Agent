@@ -443,6 +443,21 @@ export default function KnowledgeWorkspace({
       </section>
       <section>
         <h3>Remembered preferences</h3>
+        <button type="button" disabled={busy || lifecycleBusy}
+          onClick={() => void perform(async () => {
+            const result = await command({ operation: 'memories' });
+            if (result.operation !== 'memories') throw new Error('Preferences unavailable.');
+            setMemories(result.data);
+            const own = result.data.filter(row => row.author_id === actorId && Date.parse(row.expires_at) > Date.now());
+            if (!own.length) return setNotice('No personal preferences on this page.');
+            const file = new Blob([JSON.stringify(own, null, 2)], { type: 'application/json' });
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(file);
+            link.download = 'thinkframe-preferences.json';
+            link.click();
+            window.setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+            setNotice('Prepared ' + own.length + ' personal preferences from the latest page.');
+          })}>Download my preferences from this page</button>
         {canWrite && (
           <form
             onSubmit={(e) => {
@@ -505,6 +520,29 @@ export default function KnowledgeWorkspace({
           {memories.map((m) => (
             <li key={m.id}>
               <p>{m.content}</p>
+              {canWrite && m.author_id === actorId && <details>
+                <summary>Edit preference</summary>
+                <form onSubmit={(event) => {
+                  event.preventDefault();
+                  const text = String(new FormData(event.currentTarget).get('preference') ?? '').trim();
+                  if (!text || text === m.content) return;
+                  if (!window.confirm('Replace this ' + m.visibility +
+                    ' preference? Its expiry stays the same. References to the previous version will stop resolving.')) return;
+                  void perform(async () => {
+                    await command({ operation: 'replace_memory', id: m.id, content: text,
+                      visibility: m.visibility, expires_at: m.expires_at });
+                    setMemories(rows => rows.filter(row => row.id !== m.id));
+                    await refresh();
+                    setNotice('Preference replaced.');
+                  });
+                }}>
+                  <label>Updated preference
+                    <textarea name="preference" required maxLength={1024} defaultValue={m.content}
+                      disabled={busy || lifecycleBusy} />
+                  </label>
+                  <button type="submit" disabled={busy || lifecycleBusy}>Save changes</button>
+                </form>
+              </details>}
               <small>
                 {m.visibility}; expires{' '}
                 {new Date(m.expires_at).toLocaleString()}

@@ -61,6 +61,14 @@ class KnowledgeRemember(KnowledgeCommand):
     retention_days: int = Field(ge=1, le=90)
 
 
+class KnowledgeReplace(KnowledgeCommand):
+    operation: Literal["replace_memory"]
+    id: UUID
+    content: str = Field(min_length=1, max_length=1024, repr=False)
+    visibility: Literal["private", "workspace"]
+    expires_at: datetime
+
+
 class FileDocument(KnowledgeCommand):
     operation: Literal["file"]
     document_id: UUID
@@ -86,7 +94,7 @@ class KnowledgeInvalidate(KnowledgeCommand):
     revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
-Command = Annotated[OfficePreview | FileDocument | KnowledgeList | KnowledgeIngest | KnowledgeReindex | KnowledgeSearch | KnowledgeRemember | KnowledgeForget | KnowledgeConsolidate | KnowledgeInvalidate,
+Command = Annotated[OfficePreview | FileDocument | KnowledgeList | KnowledgeIngest | KnowledgeReindex | KnowledgeSearch | KnowledgeRemember | KnowledgeReplace | KnowledgeForget | KnowledgeConsolidate | KnowledgeInvalidate,
                     Field(discriminator="operation")]
 
 
@@ -133,7 +141,7 @@ class Memory(KnowledgeRecord):
 
 
 class KnowledgeResponse(KnowledgeRecord):
-    operation: Literal["office_preview","filing","file","documents","ingests","memories","ingest","reindex","search","remember","forget_document","forget_memory"]
+    operation: Literal["office_preview","filing","file","documents","ingests","memories","ingest","reindex","search","remember","replace_memory","forget_document","forget_memory"]
     data: list[Filing] | list[Document] | list[IngestStatus] | list[Citation] | list[Memory] | IngestStatus | UUID | bool | str
 
 
@@ -238,6 +246,12 @@ def install_knowledge_routes(app,credentials,authenticated_user,client):
                     name,search=await search_parameters(body.query,body.method,body.collection,allow_offline=True)
                     params.update(search)
                     shape=list[Citation]
+                elif isinstance(body, KnowledgeReplace):
+                    if body.expires_at.utcoffset() is None or not body.content.strip():
+                        raise HTTPException(400, "Invalid preference")
+                    name, shape = "replace_preference", UUID
+                    params.update(p_memory=str(body.id), p_content=body.content,
+                                  p_visibility=body.visibility, p_expires=body.expires_at.isoformat())
                 elif isinstance(body,KnowledgeRemember):
                     name,shape="remember_preference",UUID
                     params.update(p_content=body.content,p_visibility=body.visibility,p_retention_days=body.retention_days)
