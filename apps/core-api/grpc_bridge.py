@@ -52,7 +52,9 @@ def route_allowed(method: str, path: str, command: dict | None = None) -> bool:
             return all(os.getenv(key) == "true" for key in ("THINKFRAME_GRPC_LOCAL_AI_ENABLED","THINKFRAME_GRPC_GEMINI_CHAT_ENABLED"))
         if path in {"/v1/gemini/chats","/v1/gemini/routes"}:
             return os.getenv("THINKFRAME_GRPC_GEMINI_CHAT_ENABLED") == "true"
-        if path in {"/v1/local/chat","/v1/local/chat-stream","/v1/local/context-chat","/v1/local/runs","/v1/local/routes"}:
+        if path in {"/v1/autonomous/model-route", "/v1/autonomous/model-prepare",
+                    "/v1/autonomous/model-transition", "/v1/autonomous/model-dispatch",
+                    "/v1/autonomous/model-releases", "/v1/local/chat","/v1/local/chat-stream","/v1/local/context-chat","/v1/local/runs","/v1/local/routes"}:
             return os.getenv("THINKFRAME_GRPC_LOCAL_AI_ENABLED") == "true"
         return path in _POST or (_RUN.fullmatch(path) is not None and path.endswith("/cancel"))
     if method == "PATCH":
@@ -82,6 +84,8 @@ class CoreBridge(rpc.CoreTransportServicer):
         command = None
         try:
             maximum_body = 1024 * 1024 if request.method == "POST" and request.path == "/v1/workflows" else 128 * 1024
+            if request.method == "POST" and request.path == "/v1/local/chat-stream":
+                maximum_body = 735000
             if len(request.query) > 2048 or len(request.json_body) > maximum_body:
                 raise ValueError
             pairs = parse_qsl(request.query, keep_blank_values=True, strict_parsing=True,
@@ -99,7 +103,10 @@ class CoreBridge(rpc.CoreTransportServicer):
                     raise ValueError
                 if (len(request.json_body) > 128 * 1024 and not
                         (request.path == "/v1/workflows" and command.get("operation") == "caption_revisions"
-                         and command.get("action") == "append")):
+                         and command.get("action") == "append")
+                        and not (request.path == "/v1/local/chat-stream"
+                                 and isinstance(command.get("image"), str)
+                                 and 4 <= len(command["image"]) <= 700000)):
                     raise ValueError
         except (ValueError, UnicodeError, RecursionError):
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Invalid request")

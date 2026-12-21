@@ -134,10 +134,20 @@ func readRoute(path string) bool {
 		geminiEventsRoute.MatchString(path) || localEventsRoute.MatchString(path)
 }
 
+func localModelOperation(path string) bool {
+	switch path {
+	case "/v1/autonomous/model-route", "/v1/autonomous/model-prepare",
+		"/v1/autonomous/model-transition", "/v1/autonomous/model-dispatch",
+		"/v1/autonomous/model-releases":
+		return true
+	}
+	return false
+}
+
 func writeRoute(method, path string) bool {
 	switch method {
 	case http.MethodPost:
-		return path == "/v1/workspaces" || path == "/v1/knowledge" || path == "/v1/knowledge-lifecycle" || path == "/v1/agents" || path == "/v1/local/chat" || path == "/v1/local/chat-stream" || path == "/v1/local/context-chat" || path == "/v1/local/routes" || path == "/v1/intelligence/routes" || path == "/v1/local/runs" || path == "/v1/gemini/routes" || path == "/v1/gemini/chats" || path == "/v1/tools/execute" || path == "/v1/orcid-profile" || path == "/v1/github-profile" || path == "/v1/workspace-statement" || path == "/v1/billing" || path == "/v1/entitlements" || path == "/v1/execution-policy" || path == "/v1/library" || path == "/v1/connectors" || path == "/v1/training" || path == "/v1/workflows" || path == "/v1/workflow-schedules" || path == "/v1/approvals" ||
+		return localModelOperation(path) || path == "/v1/workspaces" || path == "/v1/knowledge" || path == "/v1/knowledge-lifecycle" || path == "/v1/agents" || path == "/v1/local/chat" || path == "/v1/local/chat-stream" || path == "/v1/local/context-chat" || path == "/v1/local/routes" || path == "/v1/intelligence/routes" || path == "/v1/local/runs" || path == "/v1/gemini/routes" || path == "/v1/gemini/chats" || path == "/v1/tools/execute" || path == "/v1/orcid-profile" || path == "/v1/github-profile" || path == "/v1/workspace-statement" || path == "/v1/billing" || path == "/v1/entitlements" || path == "/v1/execution-policy" || path == "/v1/library" || path == "/v1/connectors" || path == "/v1/training" || path == "/v1/workflows" || path == "/v1/workflow-schedules" || path == "/v1/approvals" ||
 			path == "/v1/models/preferences" || path == "/v1/offline/threads" || path == "/v1/offline/runs" ||
 			geminiConnectionRoute.MatchString(path) || (runRoute.MatchString(path) && strings.HasSuffix(path, "/cancel"))
 	case http.MethodPatch:
@@ -162,11 +172,30 @@ func captionAppendBody(method, path string, raw []byte) bool {
 	return json.Unmarshal(raw, &command) == nil && command.Operation == "caption_revisions" && command.Action == "append"
 }
 
-func boundedBody(r *http.Request) ([]byte, error) {
-	max := 128 * 1024
-	if r.Method == http.MethodPost && r.URL.Path == "/v1/workflows" {
-		max = 1024 * 1024
+func bodyLimit(method, path string) int {
+	if method == http.MethodPost {
+		switch path {
+		case "/v1/workflows":
+			return 1024 * 1024
+		case "/v1/local/chat-stream":
+			return 735000
+		}
 	}
+	return 128 * 1024
+}
+
+func extendedBody(method, path string, raw []byte) bool {
+	if method == http.MethodPost && path == "/v1/local/chat-stream" {
+		var request struct {
+			Image string `json:"image"`
+		}
+		return json.Unmarshal(raw, &request) == nil && len(request.Image) >= 4 && len(request.Image) <= 700000
+	}
+	return captionAppendBody(method, path, raw)
+}
+
+func boundedBody(r *http.Request) ([]byte, error) {
+	max := bodyLimit(r.Method, r.URL.Path)
 	if r.Body == nil || r.ContentLength < 1 || r.ContentLength > int64(max) ||
 		len(r.TransferEncoding) != 0 || r.Header.Get("Content-Encoding") != "" ||
 		len(r.Header.Values("Content-Type")) != 1 {
@@ -182,7 +211,7 @@ func boundedBody(r *http.Request) ([]byte, error) {
 		len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(raw) {
 		return nil, errors.New("invalid request body")
 	}
-	if len(raw) > 128*1024 && !captionAppendBody(r.Method, r.URL.Path, raw) {
+	if len(raw) > 128*1024 && !extendedBody(r.Method, r.URL.Path, raw) {
 		return nil, errors.New("invalid request body")
 	}
 	return raw, nil
@@ -201,7 +230,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := r.URL.Path
-	if ((path == "/v1/local/status" || path == "/v1/local/chat" || path == "/v1/local/chat-stream" || path == "/v1/local/context-chat" || path == "/v1/local/routes" || path == "/v1/intelligence/routes" || path == "/v1/local/runs" || localEventsRoute.MatchString(path)) && !g.allowLocalAI) ||
+	if ((localModelOperation(path) || path == "/v1/local/status" || path == "/v1/local/chat" || path == "/v1/local/chat-stream" || path == "/v1/local/context-chat" || path == "/v1/local/routes" || path == "/v1/intelligence/routes" || path == "/v1/local/runs" || localEventsRoute.MatchString(path)) && !g.allowLocalAI) ||
 		((path == "/v1/intelligence/routes" || path == "/v1/gemini/routes" || path == "/v1/gemini/chats" || geminiEventsRoute.MatchString(path)) && !g.allowGeminiChat) ||
 		(geminiConnectionRoute.MatchString(path) && !isRead && r.Method != http.MethodDelete && !g.allowGeminiConnection) {
 		writeJSON(w, http.StatusNotFound, `{"error":"NOT_FOUND"}`)
@@ -259,6 +288,9 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		body = io.NopCloser(bytes.NewReader(raw))
 	}
 	deadline := g.deadline
+	if localModelOperation(path) {
+		deadline = 25 * time.Second
+	}
 	if stream {
 		deadline = 35 * time.Second
 	}

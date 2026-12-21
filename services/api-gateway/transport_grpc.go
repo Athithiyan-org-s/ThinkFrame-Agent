@@ -58,13 +58,10 @@ func (t *grpcTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Body != nil {
 		defer r.Body.Close()
 		var err error
-		maximum := 128 << 10
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/workflows" {
-			maximum = 1 << 20
-		}
+		maximum := bodyLimit(r.Method, r.URL.Path)
 		body, err = io.ReadAll(io.LimitReader(r.Body, int64(maximum)+1))
 		if err != nil || len(body) > maximum ||
-			len(body) > 128<<10 && !captionAppendBody(r.Method, r.URL.Path, body) {
+			len(body) > 128<<10 && !extendedBody(r.Method, r.URL.Path, body) {
 			return nil, errors.New("invalid gRPC body")
 		}
 	}
