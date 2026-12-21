@@ -1807,6 +1807,10 @@ class PrepareModel(DispatchModel):
     pass
 
 
+class TransitionQuery(RoutePreview):
+    transition_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class ReleaseQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
     workspace_id: UUID
@@ -1841,6 +1845,10 @@ def install_autonomous_executor_routes(app, credentials, authenticated_user, cli
             raise HTTPException(400, "Confirm model transition")
         return await resolve(command, authorization)
 
+    @app.post("/v1/autonomous/model-transition")
+    async def transition(command: TransitionQuery, authorization: Bearer):
+        return await resolve(command, authorization)
+
     @app.post("/v1/autonomous/model-releases")
     async def releases(command: ReleaseQuery, authorization: Bearer):
         origin, headers = credentials(authorization)
@@ -1857,7 +1865,7 @@ def install_autonomous_executor_routes(app, credentials, authenticated_user, cli
 
     async def resolve(command, authorization):
         origin, headers = credentials(authorization)
-        committing = isinstance(command, DispatchModel)
+        committing = isinstance(command, (DispatchModel, TransitionQuery))
         if committing and (not local_database(origin) or not durable_enabled()):
             raise HTTPException(409, "Durable local execution is unavailable")
         try:
@@ -1869,6 +1877,9 @@ def install_autonomous_executor_routes(app, credentials, authenticated_user, cli
                 if objective is None:
                     raise HTTPException(404, "Objective unavailable")
                 context = ExecutionContext(upstream=upstream, headers=headers, workspace=command.workspace_id, actor=actor)
+                if isinstance(command, TransitionQuery):
+                    from local_registry import transition_status
+                    return {"state": await transition_status(command, actor, objective)}
                 decision = await _resident_preview(context, objective.objective_text, selection=True)
                 route = decision.route.model_dump(mode="json")
                 terms = [str(actor), str(command.workspace_id), str(command.objective_id),
@@ -1893,8 +1904,10 @@ def install_autonomous_executor_routes(app, credentials, authenticated_user, cli
                     if (not switch or command.objective_version != objective.version
                             or not hmac.compare_digest(command.route_token, transition_token)):
                         raise HTTPException(409, "Review the selected model again")
-                    request_residency(command.workspace_id, actor, objective.objective_text, candidate.digest)
-                    return {"state": "requested"}
+                    from local_registry import transition_id
+                    stamp = request_residency(command.workspace_id, actor, objective.objective_text, candidate.digest)
+                    return {"state": "requested", "transition_id": transition_id(
+                        actor, command.workspace_id, command.objective_id, objective.version, candidate.digest, stamp)}
                 if not committing:
                     active = next((item for item in inventory(command.workspace_id)
                                    if item.digest == route["artifact_digest"]

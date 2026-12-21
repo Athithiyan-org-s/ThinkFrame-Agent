@@ -42,6 +42,7 @@ def supervise(gguf=False):
     control = None
     child = None
     current = None
+    stamp = None
 
     def stop(*_):
         nonlocal stopping
@@ -51,7 +52,7 @@ def supervise(gguf=False):
     signal.signal(signal.SIGINT, stop)
 
     def record(phase, digest, capacity=None):
-        row = dict(engine=engine, capacity=capacity, instance=instance, phase=phase, digest=digest, at=time.time(),
+        row = dict(selection_ns=stamp, engine=engine, capacity=capacity, instance=instance, phase=phase, digest=digest, at=time.time(),
                    pid=child.pid if child else None, physical_memory_reclaimed=None)
         temp = STATE / (instance + ".tmp")
         with temp.open("w") as output:

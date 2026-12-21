@@ -235,6 +235,7 @@ def request_residency(workspace, actor, instructions, expected):
         if not profile or profile.digest != expected:
             raise PermissionError
         publish_target(directory, expected)
+        return (directory / "target").stat().st_mtime_ns
 
 
 def publish_target(directory, expected):
@@ -263,3 +264,45 @@ def publish_target(directory, expected):
             temporary.replace(target)
         finally:
             temporary.unlink(missing_ok=True)
+
+
+def transition_id(actor, workspace, objective, version, digest, stamp):
+    return hashlib.sha256(f"{actor}:{workspace}:{objective}:{version}:{digest}:{stamp}".encode()).hexdigest()
+
+
+async def transition_status(command, actor, objective):
+    from local_inference import LocalInference
+    import hmac
+
+    workspace = command.workspace_id
+    candidate = objective_candidate(workspace, actor, objective.objective_text)
+    if not candidate:
+        raise PermissionError
+    target = Path("/run/thinkframe/selection/target")
+    stamp = target.stat().st_mtime_ns
+    expected = transition_id(actor, workspace, command.objective_id, objective.version, candidate.digest, stamp)
+    if not hmac.compare_digest(command.transition_id, expected):
+        return "superseded"
+    path = Path("/run/thinkframe/residency/current.json")
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Missing supervisor")
+    with path.open("rb") as source:
+        row = json.loads(source.read(1024), object_pairs_hook=unique)
+    if not isinstance(row, dict) or row.get("engine") != candidate.engine:
+        raise ValueError("Supervisor changed")
+    if row.get("selection_ns") != stamp:
+        return "requested"
+    phase = row.get("phase")
+    if phase == "ready":
+        if row.get("digest") != candidate.digest:
+            return "restored"
+        route = active_route(workspace)
+        if route.artifact_digest != candidate.digest:
+            return "superseded"
+        profile = await LocalInference().listener_profile(route.alias)
+        if target.stat().st_mtime_ns != stamp:
+            return "superseded"
+        return "ready" if profile and active_route(workspace) == route else "loading"
+    if phase in ("loading", "draining", "exited", "starting"):
+        return "draining" if phase == "draining" else "loading"
+    return "failed"

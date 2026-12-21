@@ -710,6 +710,7 @@ function LocalRoute({ workspace, objective, version }: { workspace: string; obje
   const [busy, setBusy] = useState(false);
   const [token, setToken] = useState('');
   const [run, setRun] = useState<LocalRunStatus>();
+  const [transition, setTransition] = useState<{ id: string, deadline: number }>();
   const [suggestion, setSuggestion] = useState<{ name: string, token: string }>();
   const [paused, setPaused] = useState(false);
   const active = useRef<AbortController | null>(null);
@@ -724,7 +725,7 @@ function LocalRoute({ workspace, objective, version }: { workspace: string; obje
     return () => { active.current?.abort(); };
   }, [storage]);
 
-  async function send(operation: 'preview' | 'dispatch' | 'read' | 'cancel' | 'releases' | 'prepare') {
+  async function send(operation: 'preview' | 'dispatch' | 'read' | 'cancel' | 'releases' | 'prepare' | 'transition') {
     if (active.current) return;
     if (operation === 'prepare' && (!suggestion || !window.confirm(
       'Switch the shared listener to ' + suggestion.name + '? Active requests will drain. Queued jobs pinned to the previous model may be interrupted.'
@@ -746,7 +747,7 @@ function LocalRoute({ workspace, objective, version }: { workspace: string; obje
         method: 'POST', cache: 'no-store', signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ workspace_id: workspace, objective_id: objective, operation,
-          id: run?.id, ...(['prepare', 'dispatch'].includes(operation) ? { confirmed: true, objective_version: version,
+          id: run?.id, transition_id: transition?.id, ...(['prepare', 'dispatch'].includes(operation) ? { confirmed: true, objective_version: version,
             route_token: operation === 'prepare' ? suggestion?.token : token } : {}) }),
       });
       if (response.status === 409 && (operation === 'preview' || operation === 'dispatch')) {
@@ -767,7 +768,18 @@ function LocalRoute({ workspace, objective, version }: { workspace: string; obje
             ? 'Capacity will be checked again at execution.'
             : 'Direct execution requires a plain text objective and an enabled durable local worker.'));
       } else if (operation === 'prepare') {
-        setMessage('Switch requested. Check model fit again after loading, then confirm execution.');
+        setTransition({ id: result.transition_id, deadline: Date.now() + 240000 });
+        setMessage('Switch requested. Waiting for the local listener…');
+      } else if (operation === 'transition') {
+        const notices: Record<string, string> = {
+          requested: 'Waiting for the supervisor…', draining: 'Waiting for active requests to finish…',
+          loading: 'Loading the selected model…', ready: 'Model ready. Check fit again before running.',
+          restored: 'The switch failed. The previous model is selected.',
+          superseded: 'The selection or objective changed. Check model fit again.',
+          failed: 'The listener could not confirm the switch. Check model fit before retrying.',
+        };
+        if (!['requested', 'draining', 'loading'].includes(result.state)) setTransition(undefined);
+        setMessage(notices[result.state]);
       } else if (operation === 'releases') {
         setMessage(result.length ? result.map((row: { attempt: number, device: string, released: string, reason: string }) =>
           'Attempt ' + row.attempt + ' · ' + row.device.toUpperCase() + ' reservation released ' +
@@ -788,6 +800,7 @@ function LocalRoute({ workspace, objective, version }: { workspace: string; obje
       }
     } catch {
       if (!controller.signal.aborted) {
+        if (operation === 'transition') setTransition(undefined);
         setPaused(true);
         if (operation === 'dispatch') setToken('');
         setMessage(operation === 'dispatch' ? 'Submission outcome unknown. Check local run history before submitting again.'
@@ -805,8 +818,19 @@ function LocalRoute({ workspace, objective, version }: { workspace: string; obje
     return () => window.clearTimeout(timer);
   }, [run, paused, busy, running, workspace, objective, version]);
 
+  useEffect(() => {
+    if (!transition || busy) return;
+    if (Date.now() >= transition.deadline) {
+      setTransition(undefined);
+      setMessage('Status monitoring timed out. Check model fit before requesting another switch.');
+      return;
+    }
+    const timer = window.setTimeout(() => void send('transition'), 2500);
+    return () => window.clearTimeout(timer);
+  }, [transition, busy, workspace, objective, version]);
+
   return <section aria-label="Local model execution">
-    {!running && run?.state !== 'restoring' &&
+    {!transition && !running && run?.state !== 'restoring' &&
       <button type="button" disabled={busy} onClick={() => void send('preview')}>Check local model fit</button>}
     {suggestion && <button type="button" disabled={busy} onClick={() => void send('prepare')}>
       Load recommended model · {suggestion.name}
