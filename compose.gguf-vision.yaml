@@ -6,11 +6,7 @@ services:
   local-model:
     environment: *pair
   core:
-    environment:
-      <<: *pair
-      THINKFRAME_MODEL_DIRS: /models/pool
-    volumes:
-      - ${THINKFRAME_GGUF_POOL_DIR:?}:/models/pool:ro
+    environment: *pair
   web:
     environment:
       THINKFRAME_LOCAL_VISION: "true"

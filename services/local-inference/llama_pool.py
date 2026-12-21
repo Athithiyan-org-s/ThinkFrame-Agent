@@ -24,14 +24,25 @@ def capacity(minimum=64):
     return int(result.stdout)
 
 
+def approved_file(digest, timeout):
+    # Operators may mount original filenames instead of renaming large weights.
+    names = json.loads(os.getenv("THINKFRAME_GGUF_FILES") or "{}")
+    if not isinstance(names, dict) or len(names) > 64:
+        raise ValueError("Invalid file inventory")
+    name = names.get(digest, digest + ".gguf")
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,154}\.gguf", name):
+        raise ValueError("Invalid GGUF filename")
+    subprocess.run(["/opt/thinkframe/gguf-guard", digest, name], check=True, timeout=timeout)
+    return read_gguf(ROOT / name, ROOT)
+
+
 def projector_for(digest, meta):
     if digest not in os.getenv("THINKFRAME_VISION_MODELS", "").split(","):
         return None
     pin = os.environ["THINKFRAME_VISION_PROJECTOR"]
     if not re.fullmatch("[0-9a-f]{64}", pin):
         raise ValueError("Unpinned projector")
-    subprocess.run(["/opt/thinkframe/gguf-guard", pin, "pool"], check=True, timeout=30)
-    projector = read_gguf(ROOT / (pin + ".gguf"), ROOT)
+    projector = approved_file(pin, 30)
     if (not projector or not projector.projector or projector.embedding_width != meta.embedding_width
             or projector.quantization != "F16"):
         raise ValueError("Incompatible vision projector")
@@ -39,9 +50,7 @@ def projector_for(digest, meta):
 
 
 def validate(digest):
-    model = ROOT / (digest + ".gguf")
-    subprocess.run(["/opt/thinkframe/gguf-guard", digest, "pool"], check=True, timeout=90)
-    meta = read_gguf(model, ROOT)
+    meta = approved_file(digest, 90)
     if not meta or meta.embedding or meta.projector or meta.context_length < 4096:
         raise ValueError("Unsupported chat model")
     return meta, projector_for(digest, meta)

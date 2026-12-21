@@ -109,22 +109,53 @@ def read_gguf(file: Path, root: Path) -> GGUFMetadata | None:
         max_offset = 0
         names = set()
         offsets = {}
+        output_width = None
+        output_type = None
+        matrix_types = set()
+        min_end = 0
+        # (elements per block, bytes per block) for floating-point and
+        # common llama.cpp mixed Q4_K_M tensors.
+        layouts = {0: (1, 4), 1: (1, 2), 2: (32, 18), 8: (32, 34),
+                   12: (256, 144), 13: (256, 176), 14: (256, 210), 30: (1, 2)}
+        spans = {}
         for _ in range(tensors):
             name = string(256)
             rank = integer(4)
             if not name or name in names or not 1 <= rank <= 4:
                 return None
             names.add(name)
-            if any(not 0 < integer(8) <= 2**31 for _ in range(rank)):
+            shape = tuple(integer(8) for _ in range(rank))
+            if any(not 0 < dim <= 2**31 for dim in shape):
                 return None
-            read(4)  # ggml_type
+            tensor_type = integer(4)
+            if rank >= 2:
+                matrix_types.add(tensor_type)
+            if name == b"mm.2.weight" and rank == 2:
+                # Pixtral's second linear layer maps into the language
+                # embedding space. GGUF lists the input dimension first.
+                output_width = shape[1]
+                output_type = tensor_type
             offset = integer(8)
             if offset % alignment or offset in offsets:
                 return None
+            if tensor_type in layouts:
+                block, length = layouts[tensor_type]
+                if shape[0] % block:
+                    return None
+                length *= shape[0] // block
+                for dim in shape[1:]:
+                    length *= dim
+                spans[offset] = length
             offsets[offset] = name
             max_offset = max(max_offset, offset)
         data_start = (stream.tell() + alignment - 1) // alignment * alignment
         if data_start + max_offset >= size:
+            return None
+        for offset in sorted(offsets):
+            if offset < min_end:
+                return None
+            min_end = offset + spans.get(offset, 1)
+        if data_start + min_end > size:
             return None
 
     arch = fields.get("general.architecture")
@@ -134,6 +165,14 @@ def read_gguf(file: Path, root: Path) -> GGUFMetadata | None:
     if (file.stem.lower().startswith("mmproj") or arch == "clip") and not projector:
         return None
     width = fields.get("clip.vision.projection_dim" if projector else arch + ".embedding_length")
+    if projector and output_width:
+        if width and width != output_width:
+            return None
+        width = output_width
+    quantization = _FILE_TYPES.get(fields.get("general.file_type"))
+    if (projector and "general.file_type" not in fields
+            and (matrix_types == {1} or (output_type == 1 and matrix_types <= {0, 1}))):
+        quantization = "F16"
     context = fields.get(arch + ".context_length")
     if (context or 0) > 2**31 - 1 or (width or 0) > 2**31 - 1:
         return None
@@ -145,10 +184,11 @@ def read_gguf(file: Path, root: Path) -> GGUFMetadata | None:
     kv_heads = fields.get(arch + ".attention.head_count_kv", heads)
     sizes = []
     kv_bytes = None
-    if (blocks and blocks <= 1024 and heads and heads <= 65536 and width and width % heads == 0
+    if (blocks and blocks <= 1024 and heads and heads <= 65536 and width
             and kv_heads and kv_heads <= heads):
-        key_width = fields.get(arch + ".attention.key_length", width // heads)
-        value_width = fields.get(arch + ".attention.value_length", width // heads)
+        default_width = width // heads if width % heads == 0 else None
+        key_width = fields.get(arch + ".attention.key_length", default_width)
+        value_width = fields.get(arch + ".attention.value_length", default_width)
         if key_width and value_width and max(key_width, value_width) <= 65536:
             kv_bytes = 2 * blocks * kv_heads * (key_width + value_width)
         sizes = [0] * blocks
@@ -167,6 +207,6 @@ def read_gguf(file: Path, root: Path) -> GGUFMetadata | None:
         layer_bytes=tuple(sizes), kv_bytes_per_token=kv_bytes,
         path=str(target), size_bytes=size, config_hash=metadata_hash,
         architecture=arch, embedding_width=width, context_length=context,
-        quantization=_FILE_TYPES.get(fields.get("general.file_type")),
+        quantization=quantization,
         projector=projector, embedding=embedding,
     )

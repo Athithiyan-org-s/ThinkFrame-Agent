@@ -17,7 +17,15 @@ int main(int argc, char **argv) {
     if (expected.size() != 64) return 2;
     for (unsigned char ch : expected)
         if (!std::isdigit(ch) && !(ch >= 'a' && ch <= 'f')) return 2;
-    const std::filesystem::path path(argc == 3 && std::string(argv[2]) == "pool" ? "/models/pool/" + expected + ".gguf" : "/models/model.gguf");
+    std::filesystem::path path("/models/model.gguf");
+    if (argc == 3) {
+        const std::string name(argv[2]);
+        if (name.size() < 6 || name.size() > 160 || !name.ends_with(".gguf") ||
+            name[0] == '.' || name.find_first_not_of(
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != std::string::npos)
+            return 2;
+        path = std::filesystem::path("/models/pool") / name;
+    }
     std::error_code ec;
     const auto status = std::filesystem::symlink_status(path, ec);
     if (ec || !std::filesystem::is_regular_file(status)) return 3;
