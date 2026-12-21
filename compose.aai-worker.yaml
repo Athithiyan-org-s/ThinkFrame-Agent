@@ -1,0 +1,35 @@
+# Overlay compose.coordination.yaml with the tools and aai-worker profiles.
+services:
+  aai-worker:
+    profiles: ["aai-worker"]
+    build:
+      context: ./apps/core-api
+      args:
+        INCLUDE_REDIS: "true"
+    command: ["python", "-m", "aai_worker"]
+    depends_on:
+      - tool-sandbox
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 1g
+    cpus: 4
+    stop_grace_period: 45s
+    restart: "on-failure:3"
+    environment:
+      THINKFRAME_AAI_WORKER_ENABLED: ${THINKFRAME_AAI_WORKER_ENABLED:-false}
+      THINKFRAME_AAI_WORKER_SUPABASE_URL: ${THINKFRAME_AAI_WORKER_SUPABASE_URL:-}
+      THINKFRAME_AAI_WORKER_SERVICE_ROLE_KEY_FILE: /run/secrets/aai-worker-role
+      THINKFRAME_AAI_HOST_ID: ${THINKFRAME_AAI_HOST_ID:-}
+      THINKFRAME_RUST_TOOLS_ENABLED: ${THINKFRAME_RUST_TOOLS_ENABLED:-false}
+      THINKFRAME_REDIS_ENABLED: ${THINKFRAME_REDIS_ENABLED:-false}
+      THINKFRAME_REDIS_NAMESPACE: ${THINKFRAME_REDIS_NAMESPACE:-local}
+    secrets: [aai-worker-role]
+    volumes:
+      - ${THINKFRAME_REDIS_SOCKET_DIR:-./.local-runtime/redis}:/run/thinkframe/redis:ro
+      - ${THINKFRAME_TOOL_SOCKET_DIR:-./.local-runtime/tools}:/run/thinkframe/tools:ro
+secrets:
+  aai-worker-role:
+    file: ${THINKFRAME_AAI_WORKER_SERVICE_ROLE_KEY_PATH:?Mount a dedicated worker secret}

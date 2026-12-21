@@ -195,7 +195,26 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
         )
         if objective is None:
             raise JobFailure("AAI_OBJECTIVE_NOT_FOUND")
-        integrations = ExecutorIntegrations(client, headers, job.workspace_id, job.actor_id)
+        async def check_ownership():
+            current = await read_worker_objective(
+                client, headers, job.workspace_id, job.actor_id, job.resource_id
+            )
+            if (current is None or current.version != objective.version
+                    or current.id != objective.id or current.intake != objective.intake):
+                raise JobFailure("AAI_OBJECTIVE_CHANGED")
+            if not await store.heartbeat(job, worker_id, 30):
+                raise JobFailure("AAI_LEASE_LOST")
+
+        class OwnedIntegrations(ExecutorIntegrations):
+            async def record_execution_step(self, *args, **kwargs):
+                await check_ownership()
+                return await super().record_execution_step(*args, **kwargs)
+
+            async def record_deliverable_artifact(self, *args, **kwargs):
+                await check_ownership()
+                return await super().record_deliverable_artifact(*args, **kwargs)
+
+        integrations = OwnedIntegrations(client, headers, job.workspace_id, job.actor_id)
         transient_failure = False
 
         from copy import deepcopy
@@ -298,6 +317,7 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
         execution = await engine.execute_plan(
             bundle["plan"], bundle["agents"], bundle["dependency_graph"], bundle["budget"]
         )
+        await check_ownership()
         if transient_failure and all(s.get("source") == "rust" for s in bundle["plan"].steps):
             raise JobFailure("AAI_TOOL_UNAVAILABLE", retryable=True)
         return {

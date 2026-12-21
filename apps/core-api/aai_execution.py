@@ -9,6 +9,7 @@ All operations are caller-authenticated, workspace-scoped, and PostgreSQL-author
 No Ollama dependency.
 """
 import asyncio
+from graphlib import TopologicalSorter
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -150,34 +151,19 @@ class TeamAllocator:
         available_agents: list[AgentIdentity],
     ) -> dict[str, list[AgentIdentity]]:
         """Allocate agents to plan steps based on capabilities and budget."""
-        # Group steps by required capability
-        capability_groups: dict[str, list[dict]] = {}
-        for step in plan.steps:
-            cap = step.get("capability", "general")
-            if cap not in capability_groups:
-                capability_groups[cap] = []
-            capability_groups[cap].append(step)
-
-        # Match agents to capability groups
         allocations = {}
-        used_agents = set()
-
-        for cap, steps in capability_groups.items():
-            # Find agents with matching role/capability
-            matching_agents = [
-                agent for agent in available_agents
-                if cap in agent.capabilities and agent.agent_id not in used_agents
-            ]
-
-            # Assign agents to steps (round-robin if more steps than agents)
-            for i, step in enumerate(steps):
-                if matching_agents:
-                    agent = matching_agents[i % len(matching_agents)]
-                    step_id = step["id"]
-                    if step_id not in allocations:
-                        allocations[step_id] = []
-                    allocations[step_id].append(agent)
-                    used_agents.add(agent.agent_id)
+        for agent in available_agents:
+            if agent.plan_id != plan.plan_id:
+                raise ValueError("Foreign agent assignment")
+            assigned = [step for step in plan.steps if step["id"] in agent.assigned_steps]
+            if (len(assigned) != len(agent.assigned_steps)
+                    or sum(s.get("estimated_tokens", 0) for s in assigned) > agent.budget_tokens
+                    or max((s.get("estimated_vram_mb", 0) for s in assigned), default=0) > agent.budget_vram_mb):
+                raise ValueError("Invalid agent budget or assignment")
+            for step in assigned:
+                if step["capability"] not in agent.capabilities or step["id"] in allocations:
+                    raise ValueError("Ambiguous or incompatible assignment")
+                allocations[step["id"]] = [agent]
 
         return allocations
 
@@ -190,8 +176,12 @@ class TeamAllocator:
         """Execute allocated steps in parallel."""
         slots = {}
         capacity = asyncio.Semaphore(max(1, min(4, getattr(integrations, "parallel_limit", 1))))
+        device = asyncio.Lock()
         async def run(agent, step):
             async with slots.setdefault(agent.agent_id, asyncio.Lock()), capacity:
+                if step.get("estimated_vram_mb", 0):
+                    async with device:
+                        return await self._execute_step(agent, step, integrations)
                 return await self._execute_step(agent, step, integrations)
 
         tasks = []
@@ -868,6 +858,19 @@ class AAIExecutionEngine:
         if not step_ids or len(set(step_ids)) != len(step_ids):
             raise ValueError("Invalid execution step identities")
 
+        dependencies = {step["id"]: step.get("depends_on", []) for step in plan.steps}
+        edges = [(parent, child) for child, parents in dependencies.items() for parent in parents]
+        if (plan.dependencies != dependencies or dependency_graph.plan_id != plan.plan_id
+                or dependency_graph.nodes != {step["id"]: step for step in plan.steps}
+                or sorted(dependency_graph.edges) != sorted(edges)
+                or any(parent not in dependencies for parent, _ in edges)
+                or budget.plan_id != plan.plan_id
+                or sum(step.get("estimated_tokens", 0) for step in plan.steps) > budget.total_tokens
+                or max(step.get("estimated_vram_mb", 0) for step in plan.steps) > budget.total_vram_mb):
+            raise ValueError("Execution graph or budget mismatch")
+        pending = TopologicalSorter(dependencies)
+        pending.prepare()
+
         resources = list(dict.fromkeys(
             f"capability:{step['capability']}" for step in plan.steps
         ))
@@ -881,17 +884,19 @@ class AAIExecutionEngine:
                     acquired.pop()
                     raise RuntimeError("AAI_RESOURCE_BUSY")
 
-            # Determine execution strategy based on dependencies
-            if dependency_graph.edges:
-                # Sequential execution with dependencies
-                results = await self._sequential_executor.execute(
-                    plan, dependency_graph, allocations
-                )
-            else:
-                # Parallel execution
-                results = await self._team_allocator.execute_parallel(
-                    allocations, plan, self._integrations
-                )
+            # Release descendants only after all parents have finished successfully.
+            results = []
+            succeeded = set()
+            while pending.is_active():
+                ready = pending.get_ready()
+                wave = {key: allocations[key] for key in ready
+                        if key in allocations and succeeded.issuperset(dependencies[key])}
+                batch = await self._team_allocator.execute_parallel(wave, plan, self._integrations)
+                if {result.step_id for result in batch} != set(wave) or len(batch) != len(wave):
+                    raise ValueError("Unexpected dependency results")
+                results.extend(batch)
+                succeeded.update(result.step_id for result in batch if result.success)
+                pending.done(*ready)
 
             reported = {r.step_id for r in results}
             if len(reported) != len(results) or not reported.issubset(step_ids):
@@ -1016,6 +1021,10 @@ class AAIExecutionEngine:
                 )
                 if not isinstance(receipt, dict) or not receipt.get("artifact_id"):
                     persisted = False
+                else:
+                    deliverable_outcomes[-1]["artifact_id"] = str(receipt["artifact_id"])
+                    if receipt.get("content_digest"):
+                        deliverable_outcomes[-1]["digest"] = receipt["content_digest"]
             except (httpx.HTTPError, ValueError, TypeError, KeyError):
                 persisted = False
 
