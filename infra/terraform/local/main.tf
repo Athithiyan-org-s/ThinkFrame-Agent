@@ -66,7 +66,7 @@ locals {
   }
   redis_mount = var.enable_coordination ? [{source=var.redis_socket_dir,target="/run/thinkframe/redis",ro=true}] : []
   token_mount = local.local_model_enabled ? [{source=var.local_model.token_file,target="/run/secrets/local-model-token",ro=true}] : []
-  local_token_env = local.local_model_enabled ? merge(local.registry_env, {
+  local_token_env = local.local_model_enabled ? merge(local.registry_env, local.pool_env, local.pool_access, {
     THINKFRAME_LOCAL_MODEL_TOKEN_FILE = "/run/secrets/local-model-token"
     THINKFRAME_LOCAL_ENGINE = local.local_engine
     THINKFRAME_LOCAL_DEVICE = local.model_device
@@ -89,7 +89,7 @@ locals {
     THINKFRAME_GRPC_CLIENT_CERT = "/run/tls/client.pem"
     THINKFRAME_GRPC_CLIENT_KEY = "/run/tls/client.key"
   }
-  core_mounts = concat(local.orcid_mounts, local.metrics_mount, local.token_mount, local.registry_mount,
+  core_mounts = concat(local.orcid_mounts, local.metrics_mount, local.token_mount, local.registry_mount, local.state_reader, local.selection_writer,
     var.pdf_socket_dir != "" ? [{source=var.pdf_socket_dir,target="/run/thinkframe/pdf",ro=true}] : [],
     var.enable_coordination ? [{ source = var.redis_socket_dir, target = "/run/thinkframe/redis", ro = true }] : [],
     var.enable_tools ? [{ source = var.tool_socket_dir, target = "/run/thinkframe/tools", ro = true }] : []
@@ -98,7 +98,7 @@ locals {
     core = {
       network = "host"
       command = ["python", "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8000", "--no-access-log", "--no-proxy-headers"]
-      env = merge(local.public_env, local.training_flags, local.neural_flags, local.research_flags, local.delivery_flags, local.speech_flags, local.metrics_env, local.read_flags, local.write_flags, local.invitation_flags, local.local_flags, local.local_token_env, {
+      env = merge(local.public_env, local.training_flags, local.neural_flags, local.research_flags, local.delivery_flags, local.speech_flags, local.metrics_env, local.read_flags, local.write_flags, local.invitation_flags, local.local_flags, local.local_token_env, local.pool_roles, {
         PYTHON_INVITATION_EMAIL_MODE = "preview"
         PYTHON_INVITATION_APP_URL = local.frontend_origin
         PYTHON_OFFLINE_EXECUTION_ENABLED      = "false"
@@ -158,14 +158,14 @@ locals {
       "local-model" = {
         network = "host"
         command = []
-        env = merge(local.listener_env, var.local_model.backend == "gguf" ? {
+        env = merge(local.listener_env, local.pool_env, var.local_model.backend == "gguf" ? {
           THINKFRAME_LOCAL_MODEL_SHA256 = var.local_model.sha256
           THINKFRAME_LOCAL_GPU_LAYERS = "0"
         } : {
           THINKFRAME_TORCH_MODEL_MANIFEST_SHA256 = var.local_model.sha256
           THINKFRAME_TORCH_DEVICE = "cpu"
         })
-        mounts = concat(local.token_mount, var.local_model.backend == "gguf" ? [
+        mounts = concat(local.token_mount, local.pool_mounts, var.local_model.backend == "gguf" ? [
           {source=var.local_model.artifact,target="/models/model.gguf",ro=true}
         ] : [
           {source=var.local_model.artifact,target="/models/approved",ro=true},
@@ -178,11 +178,12 @@ locals {
       "local-worker" = {
         network = "host"
         command = ["python","-m","local_run_worker"]
-        env = merge(local.worker_base,local.worker_metrics_env, local.local_flags, local.local_token_env, {
+        env = merge(local.worker_base,local.worker_metrics_env, local.local_flags, local.local_token_env, local.worker_pool_env, {
           THINKFRAME_LOCAL_WORKER_SUPABASE_URL = var.supabase_origin
           THINKFRAME_LOCAL_WORKER_SERVICE_ROLE_KEY_FILE = "/run/secrets/worker-role"
         })
-        mounts = concat(local.redis_mount,local.metrics_mount,local.token_mount,local.registry_mount,
+        mounts = concat(local.redis_mount,local.metrics_mount,local.token_mount,local.registry_mount,local.state_reader,
+          local.auto_scope == null ? [] : local.selection_writer,
           var.enable_tools && var.durable_tool_grants ? [{source=var.tool_socket_dir,target="/run/thinkframe/tools",ro=true}] : [],[
           {source=lookup(var.worker_secret_files,"local-worker",""),target="/run/secrets/worker-role",ro=true}
         ])
@@ -197,7 +198,7 @@ locals {
           THINKFRAME_LOCAL_WORKER_SUPABASE_URL = var.supabase_origin
           THINKFRAME_LOCAL_WORKER_SERVICE_ROLE_KEY_FILE = "/run/secrets/worker-role"
         })
-        mounts = concat(local.token_mount,local.registry_mount,[
+        mounts = concat(local.token_mount,local.registry_mount,local.state_reader,[
           {source=lookup(var.worker_secret_files,"local-specialist",""),target="/run/secrets/worker-role",ro=true}
         ])
         memory = 384
@@ -345,6 +346,7 @@ resource "docker_container" "service" {
   cpu_quota     = each.key == "embeddings" ? 200000 : each.key == "training-supervisor" ? 400000 : null
   entrypoint    = each.key == "speech-recognizer" ? ["python", "/app/speech.py"] : each.key == "training-supervisor" ? ["python", "/app/training_server.py"] : null
   tmpfs         = (contains(["core", "neural-worker"], each.key) && var.neural != null) ? { "/tmp" = "rw,noexec,nosuid,nodev,size=64m" } : each.key == "embeddings" ? { "/tmp" = "rw,noexec,nosuid,nodev,size=128m" } : each.key == "training-supervisor" ? { "/tmp" = "rw,noexec,nosuid,nodev,size=256m" } : each.key == "neural-generator" ? { "/tmp" = "rw,noexec,nosuid,nodev,size=64m" } : each.key == "browser" ? { "/tmp" = "rw,noexec,nosuid,size=16m", "/app/apps/web/.next/cache" = "rw,nosuid,nodev,uid=65532,gid=65532,mode=0700,size=128m" } : each.key == "redis" ? { "/tmp" = "rw,noexec,nosuid,size=16m", "/data" = "rw,noexec,nosuid,size=16m" } : { "/tmp" = "rw,noexec,nosuid,size=16m" }
+  stop_timeout  = each.key == "local-model" && var.residency != null ? 110 : null
   restart       = "no"
   start         = var.start_services
   must_run      = var.start_services
