@@ -100,6 +100,37 @@ function runs(rows:Row[],resource:string){
     if(["queued","running"].includes(row.state)){
       button(node,"Cancel run",async()=>show(await call(resource,{operation:"cancel",id:row.id})));
     }
+    if(resource==="local" && ["succeeded","failed","cancelled","reconciliation_required"].includes(row.state)){
+      const workspace=space.value,owner=actor;
+      const release=document.createElement("p");
+      release.setAttribute("role","status");
+      const current=()=>release.isConnected && workspace===space.value && owner===actor;
+      button(node,"Check resource release",async()=>{
+        if(!current()||release.getAttribute("aria-busy")==="true")return;
+        release.setAttribute("aria-busy","true");
+        release.textContent="Checking reservation history…";
+        try{
+          const records=await call("modelReleases",{id:row.id});
+          if(!current())return;
+          if(!Array.isArray(records)||records.length>32)throw Error();
+          const lines=records.map(receipt=>{
+            if(receipt?.job_id!==row.id||receipt.reservation_released!==true||
+              !Number.isSafeInteger(receipt.attempt)||receipt.attempt<1||
+              !["cpu","cuda"].includes(receipt.device)||typeof receipt.release_reason!=="string"||
+              typeof receipt.released_at!=="string"||!Number.isFinite(Date.parse(receipt.released_at)))throw Error();
+            return "Attempt "+receipt.attempt+" · "+receipt.device.toUpperCase()+" reservation released "+
+              new Date(receipt.released_at).toLocaleString()+" ("+receipt.release_reason.replaceAll("_"," ")+").";
+          });
+          release.textContent=lines.length?lines.join(" ")+" Physical memory reclamation is unverified.":
+            "No reservation release has been recorded yet.";
+        }catch{
+          if(current())release.textContent="Could not retrieve release records. Check access and try again.";
+        }finally{
+          release.removeAttribute("aria-busy");
+        }
+      });
+      node.append(release);
+    }
     if(resource==="local" && row.grant && !row.tool_revoked_at){
       button(node,"Revoke tool grant",async()=>show(await call(resource,{operation:"revoke_tool",id:row.id,consent:true})));
     }

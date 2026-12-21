@@ -9,6 +9,13 @@ private struct LocalRoutePreview: Decodable {
     let route_token: String?
 }
 
+private struct ObjectiveRelease: Decodable {
+    let job_id, objective_id: UUID
+    let objective_version, attempt: Int
+    let device, release_reason, released_at: String
+    let reservation_released: Bool
+}
+
 private struct ObjectiveDispatch: Decodable {
     let id: UUID
     let state: String
@@ -347,6 +354,11 @@ struct ObjectiveIntake: View {
                     localOperation(saved, version: version, operation: "cancel")
                 }
             }
+            if !dispatch.active {
+                Button("Check resource release") {
+                    localOperation(saved, version: version, operation: "releases")
+                }
+            }
             if let localAnswer { Text(verbatim: localAnswer).textSelection(.enabled) }
         }
     }
@@ -363,15 +375,41 @@ struct ObjectiveIntake: View {
                       "route_token": token, "confirmed": true]
         } else {
             guard let previous, dispatchActor == saved.actor_id else { return }
-            values = ["operation": operation, "id": previous.id.uuidString.lowercased()]
+            values = ["id": previous.id.uuidString.lowercased()]
+            if operation != "releases" { values["operation"] = operation }
         }
         localToken = nil
         notice = "Contacting the local execution service…"
         pending = Task {
             defer { if generation == epoch { pending = nil } }
             do {
-                let data = try await api.templateCommand(workspace, saved.actor_id,
+                if operation == "releases" {
+                    let data = try await api.templateCommand(workspace, saved.actor_id, "modelReleases", values)
+                    let rows = try JSONDecoder().decode([ObjectiveRelease].self, from: data)
+                    guard rows.count <= 32, rows.allSatisfy({ row in
+                        row.job_id == previous?.id && row.objective_id == saved.id &&
+                        row.objective_version == version && row.attempt > 0 && row.reservation_released &&
+                        ["cpu", "cuda"].contains(row.device) && row.release_reason.count <= 64 &&
+                        !row.released_at.isEmpty && row.released_at.count <= 64
+                    }), try await api.approvalIdentity() == saved.actor_id else { throw APIError.invalidResponse }
+                    try Task.checkCancellation()
+                    guard generation == epoch, view?.id == saved.id, view?.version == version,
+                          view?.actor_id == saved.actor_id, saved.id == UUID(uuidString: id),
+                          dispatch?.id == previous?.id else { return }
+                    notice = rows.isEmpty ? "No reservation release recorded yet." : rows.map { row in
+                        "Attempt \(row.attempt) · \(row.device.uppercased()) reservation released \(row.released_at) · " +
+                        label(row.release_reason)
+                    }.joined(separator: "\n") + "\nPhysical memory reclamation is unverified."
+                    return
+                }
+                var data = try await api.templateCommand(workspace, saved.actor_id,
                     operation == "dispatch" ? "modelDispatch" : "agent", values)
+                if operation == "cancel" {
+                    try Task.checkCancellation()
+                    var query = values
+                    query["operation"] = "read"
+                    data = try await api.templateCommand(workspace, saved.actor_id, "agent", query)
+                }
                 let receipt = try JSONDecoder().decode(ObjectiveDispatch.self, from: data)
                 var answer: String?
                 if operation != "dispatch" {

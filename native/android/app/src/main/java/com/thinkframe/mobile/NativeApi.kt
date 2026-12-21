@@ -1409,6 +1409,7 @@ class NativeApi(context: Context) {
                 "objectives"->"/v1/intelligence/objectives"
                 "modelRoute"->"/v1/autonomous/model-route"
                 "modelDispatch"->"/v1/autonomous/model-dispatch"
+                "modelReleases"->"/v1/autonomous/model-releases"
                 "localRoutes"->"/v1/local/routes"
                 "hostedRoutes"->"/v1/gemini/routes"
                 "billing"->"/v1/billing"

@@ -177,6 +177,31 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 runNotice = "Contacting local execution service…"
                 scope.launch {
                     try {
+                        if (operation == "releases") {
+                            val rows = JSONArray(api.templateCommand(workspace, routeActor, "modelReleases",
+                                JSONObject().put("id", previous)))
+                            require(rows.length() <= 32)
+                            val details = (0 until rows.length()).joinToString("\n") { index ->
+                                val row = rows.getJSONObject(index)
+                                val device = row.getString("device")
+                                val attempt = row.getInt("attempt")
+                                require(row.getString("job_id") == previous && row.getString("objective_id") == target &&
+                                    row.get("reservation_released") == true && device in setOf("cpu", "cuda") && attempt > 0)
+                                val released = row.get("released_at") as String
+                                val reason = label(row.get("release_reason") as String)
+                                "Attempt $attempt · ${device.uppercase()} reservation released $released · $reason"
+                            }
+                            require(api.approvalIdentity() == routeActor)
+                            currentCoroutineContext().ensureActive()
+                            if (currentOwner === owner && intake === retained && id == target && runId == previous)
+                                runNotice = if (details.isEmpty()) "No release recorded yet."
+                                    else "$details\nPhysical memory reclamation is unverified."
+                            return@launch
+                        }
+                        if (operation == "cancel") {
+                            api.templateCommand(workspace, routeActor, "agent", body)
+                            body.put("operation", "read")
+                        }
                         val row = JSONObject(api.templateCommand(workspace, routeActor,
                             if (dispatch) "modelDispatch" else "agent", body))
                         val key = row.getString("id")
@@ -188,13 +213,14 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                             runId = key
                             runState = status
                             answer = (row.optJSONObject("result")?.opt("text") as? String).orEmpty()
-                            runNotice = if (operation == "cancel") "Refresh to verify cancellation." else ""
+                            runNotice = if (row.optBoolean("cancel_requested") && status == "running") "Cancellation requested." else ""
                         }
                     } catch (error: CancellationException) {
                         throw error
                     } catch (_: Exception) {
                         if (currentOwner === owner && intake === retained && id == target)
                             runNotice = if (dispatch) "Submission unconfirmed. Check local runs before retrying."
+                                else if (operation == "releases") "Release evidence unavailable. Try again."
                                 else "Run update unavailable. Refresh to check its state."
                     } finally {
                         if (currentOwner === owner) pending = false
@@ -216,6 +242,8 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 SelectionContainer { Text("Local run $runId · " + label(runState)) }
                 Button({ modelCommand("read") }, enabled = !pending) { Text("Refresh local result") }
                 if (!terminal) Button({ modelCommand("cancel") }, enabled = !pending) { Text("Cancel local run") }
+                if (terminal || runState == "reconciliation_required")
+                    Button({ modelCommand("releases") }, enabled = !pending) { Text("Check resource release") }
                 if (answer.isNotBlank()) SelectionContainer { Text(answer) }
             }
             val execution = retained.optJSONObject("execution")
