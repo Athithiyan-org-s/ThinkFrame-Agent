@@ -122,6 +122,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
             val routeActor = retained.optString("actor_id")
             var token by remember(owner, target, version, routeActor) { mutableStateOf("") }
             var transition by remember(owner, target, version, routeActor) { mutableStateOf<Pair<String, String>?>(null) }
+            var tracking by remember(owner, target, version, routeActor) { mutableStateOf<String?>(null) }
             var confirmingSwitch by remember(owner, target, version, routeActor) { mutableStateOf(false) }
             var confirming by remember(owner, target, version, routeActor) { mutableStateOf(false) }
             var runId by remember(owner, target, routeActor) { mutableStateOf("") }
@@ -129,8 +130,48 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
             var answer by remember(owner, target, routeActor) { mutableStateOf("") }
             var runNotice by remember(owner, target, routeActor) { mutableStateOf("") }
             var routeNotice by remember(owner, target, version, routeActor) { mutableStateOf("") }
+            LaunchedEffect(owner, target, version, routeActor, tracking) {
+                val ticket = tracking ?: return@LaunchedEffect
+                val deadline = android.os.SystemClock.elapsedRealtime() + 240_000L
+                try {
+                    while (android.os.SystemClock.elapsedRealtime() < deadline) {
+                        kotlinx.coroutines.delay(2500L)
+                        if (currentOwner !== owner || id != target || tracking != ticket) return@LaunchedEffect
+                        val receipt = JSONObject(api.templateCommand(workspace, routeActor, "modelTransition",
+                            JSONObject().put("objective_id", target).put("transition_id", ticket)))
+                        require(api.approvalIdentity() == routeActor)
+                        currentCoroutineContext().ensureActive()
+                        if (currentOwner !== owner || id != target || tracking != ticket) return@LaunchedEffect
+                        val phase = receipt.getString("state")
+                        routeNotice = when (phase) {
+                            "requested" -> "Waiting for the local supervisor…"
+                            "draining" -> "Waiting for active requests to finish…"
+                            "loading" -> "Loading the selected model…"
+                            "ready" -> "Model ready. Check local model fit again before running."
+                            "restored" -> "Switch failed. The previous model was restored."
+                            "superseded" -> "The selection or objective changed. Check local model fit again."
+                            "failed" -> "The switch failed. Check local model fit before retrying."
+                            else -> error("Unknown transition state")
+                        }
+                        if (phase !in setOf("requested", "draining", "loading")) {
+                            tracking = null
+                            return@LaunchedEffect
+                        }
+                    }
+                    routeNotice = "Stopped waiting for the switch. Check local model fit before retrying."
+                    tracking = null
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    if (currentOwner === owner && id == target && tracking == ticket) {
+                        routeNotice = "Switch progress unavailable. Check local model fit before retrying."
+                        tracking = null
+                    }
+                }
+            }
             Button({
-                if (pending) return@Button
+                if (pending || tracking != null) return@Button
                 pending = true
                 token = ""
                 transition = null
@@ -161,11 +202,14 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                                 "Loaded model · $active · $revision\n" else ""
                             val suggested = result.opt("suggested_model") as? String
                             val change = result.opt("transition_token") as? String
-                            if (token.isNotEmpty() && loaded.isNotEmpty() && !suggested.isNullOrBlank() &&
+                            val needsPlan = result.opt("plan_required") == true
+                            if ((token.isNotEmpty() || needsPlan) && result.opt("objective_version") == version &&
+                                loaded.isNotEmpty() && !suggested.isNullOrBlank() &&
                                 change != null && change.matches(Regex("[0-9a-f]{64}")))
                                 transition = suggested to change
                             routeNotice = loaded + "$engine · ${device.uppercase()} · $input input + $output output tokens " +
-                                "within a $limit token context. Preview only. No capacity reserved."
+                                "within a $limit token context. Preview only. No capacity reserved." +
+                                if (needsPlan) " This estimate covers instructions only. Prepare a plan to include sources and dependencies." else ""
                         }
                     } catch (error: CancellationException) {
                         throw error
@@ -176,7 +220,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                         if (currentOwner === owner) pending = false
                     }
                 }
-            }, enabled = !pending) { Text("Check local model fit") }
+            }, enabled = !pending && tracking == null) { Text("Check local model fit") }
             if (routeNotice.isNotEmpty()) Text(routeNotice)
             val terminal = runState in setOf("succeeded", "completed", "failed", "cancelled", "canceled", "expired")
             fun modelCommand(operation: String) {
@@ -185,7 +229,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 val prepare = operation == "prepare"
                 val reviewedToken = if (prepare) (transition?.second ?: return) else token
                 val previous = runId
-                if ((dispatch || prepare) && (token.isEmpty() || (previous.isNotEmpty() && !terminal))) return
+                if ((dispatch || prepare) && (tracking != null || reviewedToken.isEmpty() || (previous.isNotEmpty() && !terminal))) return
                 val body = if (dispatch || prepare) JSONObject().put("objective_id", target)
                     .put("objective_version", version).put("route_token", reviewedToken).put("confirmed", true)
                 else JSONObject().put("operation", operation).put("id", previous)
@@ -200,10 +244,15 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                     try {
                         if (prepare) {
                             val receipt = JSONObject(api.templateCommand(workspace, routeActor, "modelPrepare", body))
-                            require(receipt.opt("state") == "requested" && api.approvalIdentity() == routeActor)
+                            val ticket = receipt.getString("transition_id")
+                            require(receipt.opt("state") == "requested" && ticket.matches(Regex("[0-9a-f]{64}")) &&
+                                api.approvalIdentity() == routeActor)
                             currentCoroutineContext().ensureActive()
-                            if (currentOwner === owner && intake === retained && id == target)
-                                runNotice = "Switch requested. Check local model fit again to see which model is loaded."
+                            if (currentOwner === owner && intake === retained && id == target) {
+                                tracking = ticket
+                                runNotice = ""
+                                routeNotice = "Switch requested. Waiting for the local listener…"
+                            }
                             return@launch
                         }
                         if (operation == "releases") {
@@ -257,7 +306,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                     }
                 }
             }
-            if (token.isNotEmpty() && (runId.isEmpty() || terminal)) {
+            if (tracking == null && (runId.isEmpty() || terminal)) {
                 transition?.let { (model, _) ->
                     OutlinedButton({ confirmingSwitch = true }, enabled = !pending) { Text("Load recommended model · $model") }
                     if (confirmingSwitch) AlertDialog(
@@ -271,6 +320,8 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                         dismissButton = { TextButton({ confirmingSwitch = false }) { Text("Keep current model") } }
                     )
                 }
+            }
+            if (tracking == null && token.isNotEmpty() && (runId.isEmpty() || terminal)) {
                 Button({ confirming = true }, enabled = !pending) { Text("Run with local model") }
                 if (confirming) AlertDialog(
                     onDismissRequest = { confirming = false },

@@ -4,21 +4,34 @@ private struct LocalRoutePreview: Decodable {
     let engine, device: String
     let input_tokens, output_reserved, context_limit: Int
     let capacity_reserved: Bool
-    let dispatch_allowed: Bool?
+    let dispatch_allowed, plan_required: Bool?
     let objective_version: Int?
     let route_token, active_model, active_revision, suggested_model, transition_token: String?
 
     private func validToken(_ token: String?) -> String? {
-        guard dispatch_allowed == true, let token, token.utf8.count == 64,
+        guard let token, token.utf8.count == 64,
               token.allSatisfy({ $0.isHexDigit && !$0.isUppercase && $0.isASCII }) else { return nil }
         return token
     }
 
-    var runToken: String? { validToken(route_token) }
+    var runToken: String? { dispatch_allowed == true && plan_required != true ? validToken(route_token) : nil }
     var switchToken: String? {
-        guard runToken != nil, suggested_model?.isEmpty == false else { return nil }
+        guard dispatch_allowed == true || plan_required == true, suggested_model?.isEmpty == false else { return nil }
         return validToken(transition_token)
     }
+}
+
+private struct ModelTransition: Equatable {
+    let id: String
+    let actor, objective: UUID
+    let version: Int
+}
+
+private struct TransitionStatus: Decodable {
+    enum State: String, Decodable {
+        case requested, draining, loading, ready, restored, superseded, failed
+    }
+    let state: State
 }
 
 private struct ObjectiveRelease: Decodable {
@@ -125,6 +138,8 @@ struct ObjectiveIntake: View {
     @State private var answers: [String: String] = [:]
     @State private var localPreview: LocalRoutePreview?
     @State private var switchReview: String?
+    @State private var transition: ModelTransition?
+    @State private var transitionMessage = ""
     @State private var dispatch: ObjectiveDispatch?
     @State private var dispatchActor: UUID?
     @State private var localAnswer: String?
@@ -340,6 +355,8 @@ struct ObjectiveIntake: View {
     }
 
     private func resetDispatch() {
+        transition = nil
+        transitionMessage = ""
         switchReview = nil; localPreview = nil
         dispatch = nil
         dispatchActor = nil
@@ -348,11 +365,24 @@ struct ObjectiveIntake: View {
 
     @ViewBuilder
     private func dispatchControls(_ saved: IntakeSnapshot, version: Int) -> some View {
-        Button("Check local model fit") { checkLocalRoute(saved, version: version) }
-            .disabled(dispatch?.active == true)
+        if let current = transition, current.actor == saved.actor_id,
+           current.objective == saved.id, current.version == version {
+            ProgressView(transitionMessage)
+                .task(id: current.id) { await followTransition(current) }
+            Button("Stop tracking switch") {
+                transition = nil
+                notice = "Tracking stopped. The shared switch may still complete. Check model fit again."
+            }
+        } else {
+            Button("Check local model fit") { checkLocalRoute(saved, version: version) }
+                .disabled(dispatch?.active == true)
+        }
         if let preview = localPreview, preview.objective_version == version, dispatch?.active != true {
             if let active = preview.active_model, let revision = preview.active_revision {
                 Text("Loaded model · \(active) · \(revision)")
+            }
+            if preview.plan_required == true {
+                Text("This objective needs a plan. Switching models does not authorize execution.")
             }
             if let target = preview.suggested_model, let transition = preview.switchToken {
                 Button("Load recommended model · \(target)") { switchReview = transition }
@@ -416,15 +446,21 @@ struct ObjectiveIntake: View {
             defer { if generation == epoch { pending = nil } }
             do {
                 if operation == "prepare" {
-                    struct Receipt: Decodable { let state: String }
+                    struct Receipt: Decodable { let state, transition_id: String }
                     let data = try await api.templateCommand(workspace, saved.actor_id, "modelPrepare", values)
                     let receipt = try JSONDecoder().decode(Receipt.self, from: data)
-                    guard receipt.state == "requested", try await api.approvalIdentity() == saved.actor_id else {
+                    guard receipt.state == "requested",
+                          receipt.transition_id.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+                          receipt.transition_id.utf8.count == 64,
+                          try await api.approvalIdentity() == saved.actor_id else {
                         throw APIError.invalidResponse
                     }
                     guard generation == epoch, !Task.isCancelled, view?.id == saved.id,
                           view?.version == version, view?.actor_id == saved.actor_id else { return }
-                    notice = "Switch requested. Check local model fit again to see the loaded revision before running."
+                    notice = ""
+                    transitionMessage = "Switch requested. Waiting for the supervisor…"
+                    transition = ModelTransition(id: receipt.transition_id, actor: saved.actor_id,
+                                                 objective: saved.id, version: version)
                     return
                 }
                 if operation == "releases" {
@@ -480,6 +516,45 @@ struct ObjectiveIntake: View {
         }
     }
 
+    @MainActor private func followTransition(_ current: ModelTransition) async {
+        let epoch = generation
+        let deadline = ContinuousClock.now.advanced(by: .seconds(240))
+        func inScope() -> Bool {
+            !Task.isCancelled && generation == epoch && transition == current &&
+            view?.actor_id == current.actor && view?.workspace_id == workspace &&
+            view?.id == current.objective && view?.version == current.version &&
+            UUID(uuidString: id) == current.objective
+        }
+        do {
+            while inScope(), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .seconds(3))
+                guard inScope() else { return }
+                let data = try await api.templateCommand(workspace, current.actor, "modelTransition",
+                    ["objective_id": current.objective.uuidString.lowercased(), "transition_id": current.id])
+                let status = try JSONDecoder().decode(TransitionStatus.self, from: data)
+                guard try await api.approvalIdentity() == current.actor else { throw APIError.denied }
+                guard inScope() else { return }
+                switch status.state {
+                case .requested: transitionMessage = "Waiting for the supervisor…"; continue
+                case .draining: transitionMessage = "Waiting for active requests to finish…"; continue
+                case .loading: transitionMessage = "Loading the recommended model…"; continue
+                case .ready: notice = "Model ready. Check model fit again before running."
+                case .restored: notice = "Switch failed. The previous model was restored."
+                case .superseded: notice = "The selection or objective changed. Check model fit again."
+                case .failed: notice = "Switch failed. Check model fit before trying again."
+                }
+                transition = nil
+                return
+            }
+            guard inScope() else { return }
+            notice = "Tracking timed out. Check model fit to confirm the current selection."
+        } catch {
+            guard inScope() else { return }
+            notice = "Switch status unavailable. Check access and model fit before trying again."
+        }
+        transition = nil
+    }
+
     private func checkLocalRoute(_ saved: IntakeSnapshot, version: Int) {
         guard pending == nil, saved.workspace_id == workspace, saved.id == UUID(uuidString: id) else { return }
         let epoch = generation
@@ -516,6 +591,7 @@ struct ObjectiveIntake: View {
         guard pending == nil, let target = UUID(uuidString: id) else { return }
         let epoch = generation
         switchReview = nil; localPreview = nil
+        transition = nil
         notice = operation == "propose" ? "Assessing deliverables and routes…" : "Reading objective state…"
         pending = Task {
             defer { if generation == epoch { pending = nil } }

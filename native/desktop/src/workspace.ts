@@ -183,8 +183,42 @@ function objectiveIntake(){
     const dispatch=document.createElement("div");
     view.append(fit,dispatch);
     const sameObjective=()=>current()&&fit.isConnected&&id.value.trim().toLowerCase()===result.id;
+    let review=0;
+    async function watchSwitch(transition_id:string,version:number){
+      const observing=()=>sameObjective()&&review===version;
+      const deadline=performance.now()+240000;
+      const messages:Record<string,string>={
+        requested:"Waiting for the model supervisor…",
+        draining:"Waiting for active requests to finish…",
+        loading:"Loading the recommended model…",
+        ready:"Model ready. Check local model fit again before continuing.",
+        restored:"Switch failed. The previous model was restored.",
+        superseded:"Selection or objective changed. Check local model fit again.",
+        failed:"Switch failed. Check local model fit before retrying."
+      };
+      fit.textContent=messages.requested;
+      while(observing()){
+        await new Promise(resolve=>window.setTimeout(resolve,2500));
+        if(!observing())return;
+        if(performance.now()>=deadline){
+          fit.textContent="Progress monitoring timed out. The switch may continue. Check local model fit again.";
+          return;
+        }
+        try{
+          const {state}=await call("objectiveModelTransition",{objective_id:result.id,transition_id});
+          if(!observing())return;
+          if(typeof state!=="string"||!Object.hasOwn(messages,state))throw Error();
+          if(fit.textContent!==messages[state])fit.textContent=messages[state];
+          if(!["requested","draining","loading"].includes(state))return;
+        }catch{
+          if(observing())fit.textContent="Switch progress unavailable. Check local model fit before retrying.";
+          return;
+        }
+      }
+    }
     button(view,"Check local model fit",async()=>{
       if(!sameObjective()||fit.getAttribute("aria-busy")==="true")return;
+      review++;
       fit.setAttribute("aria-busy","true");
       dispatch.replaceChildren();
       fit.textContent="Checking the local listener…";
@@ -202,7 +236,8 @@ function objectiveIntake(){
         fit.textContent="Loaded model "+loaded+" · "+engine+" · "+device.toUpperCase()+" · "+input_tokens+" input + "+output_reserved+
           " output tokens within a "+context_limit+" token context. No capacity reserved.";
         const {dispatch_allowed,objective_version,route_token}=route;
-        if(dispatch_allowed!==true||objective_version!==result.version||
+        if(route.plan_required===true)fit.textContent+=" This estimate covers instructions only. Prepare a plan for sources and specialist budgets.";
+        if((dispatch_allowed!==true&&route.plan_required!==true)||objective_version!==result.version||
            !Number.isSafeInteger(objective_version)||objective_version<1||
            typeof route_token!=="string"||!/^[a-f0-9]{64}$/i.test(route_token))return;
         if(modelName(suggested_model)&&typeof transition_token==="string"&&/^[a-f0-9]{64}$/.test(transition_token)){
@@ -217,18 +252,20 @@ function objectiveIntake(){
               try{
                 const receipt=await call("objectiveModelPrepare",{objective_id:result.id,objective_version,
                   route_token:transition_token,confirmed:true});
-                if(receipt?.state!=="requested")throw Error();
-                if(sameObjective())fit.textContent="Switch requested. Check local model fit again to see which model is ready before running.";
+                if(receipt?.state!=="requested"||typeof receipt.transition_id!=="string"||
+                   !/^[a-f0-9]{64}$/.test(receipt.transition_id))throw Error();
+                if(sameObjective())void watchSwitch(receipt.transition_id,review);
               }catch{
                 if(sameObjective())fit.textContent="Switch unconfirmed. Check local model fit before retrying.";
               }
             });
             button(dispatch,"Keep current model",async()=>{
               dispatch.replaceChildren();
-              fit.textContent="No switch requested. Check local model fit again to run.";
+              fit.textContent="No switch requested. Check local model fit again to review options.";
             });
           });
         }
+        if(dispatch_allowed!==true||route.plan_required===true)return;
         button(dispatch,"Run objective locally",async()=>{
           if(!sameObjective()||!window.confirm("Run revision "+objective_version+" with "+loaded+" via "+engine+
              " on "+device.toUpperCase()+" and save its result?"))return;

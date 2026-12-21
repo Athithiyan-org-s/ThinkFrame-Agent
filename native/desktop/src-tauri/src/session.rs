@@ -36,6 +36,10 @@ fn origin(key:&str)->Result<String,String>{
     Ok(url.origin().ascii_serialization())
 }
 
+fn transition_digest(value:&str)->bool{
+    value.len()==64 && value.bytes().all(|b|b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn uuid(s:&str)->bool{
     s.len()==36 && s.bytes().enumerate().all(|(i,b)| if [8,13,18,23].contains(&i){b==b'-'}
         else {b.is_ascii_hexdigit() && !b.is_ascii_uppercase()})
@@ -406,12 +410,19 @@ pub(crate) async fn desktop_request(window:WebviewWindow,state:State<'_,DesktopS
                 || !payload["objective_id"].as_str().is_some_and(uuid)
                 || !payload["objective_version"].as_u64().is_some_and(|v|v>0 && v<=9_007_199_254_740_991)
                 || payload["confirmed"]!=true
-                || !payload["route_token"].as_str().is_some_and(|t|
-                    t.len()==64 && t.bytes().all(|b|b.is_ascii_hexdigit())){
+                || !payload["route_token"].as_str().is_some_and(transition_digest){
                 return Err(INVALID.into());
             }
             if resource=="objectiveModelPrepare" {"/v1/autonomous/model-prepare"}
             else {"/v1/autonomous/model-dispatch"}
+        },
+        "objectiveModelTransition"=>{
+            if payload.as_object().is_none_or(|fields|fields.len()!=2)
+                || !payload["objective_id"].as_str().is_some_and(uuid)
+                || !payload["transition_id"].as_str().is_some_and(transition_digest){
+                return Err(INVALID.into());
+            }
+            "/v1/autonomous/model-transition"
         },
         "modelReleases"=>{
             if payload.as_object().is_none_or(|fields|fields.len()!=1)
@@ -458,8 +469,19 @@ pub(crate) async fn desktop_request(window:WebviewWindow,state:State<'_,DesktopS
     }
     if resource=="objectiveModelPrepare" {
         let receipt=read(request.timeout(Duration::from_secs(25)),4096).await?;
-        if receipt["state"]!="requested" {return Err(UNAVAILABLE.into());}
-        return Ok(json!({"state":"requested"}));
+        if receipt["state"]!="requested" ||
+            !receipt["transition_id"].as_str().is_some_and(transition_digest){
+            return Err(UNAVAILABLE.into());
+        }
+        return Ok(json!({"state":"requested","transition_id":receipt["transition_id"]}));
+    }
+    if resource=="objectiveModelTransition" {
+        let receipt=read(request.timeout(Duration::from_secs(25)),4096).await?;
+        if !matches!(receipt["state"].as_str(),
+            Some("requested"|"draining"|"loading"|"ready"|"failed"|"restored"|"superseded")){
+            return Err(UNAVAILABLE.into());
+        }
+        return Ok(json!({"state":receipt["state"]}));
     }
     let result=read(request,2097152).await?;
     let scoped=|v:&Value|v.get("workspace_id").is_none_or(|id|id==&w)
