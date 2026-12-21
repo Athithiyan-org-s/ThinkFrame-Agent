@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import re
+import struct
 from dataclasses import dataclass, replace
 
 import httpx
@@ -67,8 +68,104 @@ class ModelDiscovery:
     adapter_type: str | None = None  # lora, qlora, peft
 
 
+    architecture: str | None = None
+    embedding_width: int | None = None
+    projector_candidates: tuple[str, ...] = ()
+
+
+def _gguf(file: Path, root: Path) -> ModelDiscovery | None:
+    """Read bounded v2/v3 metadata only. Never load tensor weights."""
+    target = file.resolve(strict=True)
+    if not target.is_relative_to(root) or not target.is_file():
+        return None
+    with target.open("rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        limit = min(size, 64 << 20)
+        digest = sha256()
+
+        def read(n):
+            if n < 0 or stream.tell() + n > limit:
+                raise ValueError("GGUF metadata limit")
+            raw = stream.read(n)
+            if len(raw) != n:
+                raise ValueError("Truncated GGUF")
+            digest.update(raw)
+            return raw
+
+        def integer(n):
+            return int.from_bytes(read(n), "little")
+
+        def string(maximum):
+            n = integer(8)
+            if n > maximum:
+                raise ValueError("GGUF string limit")
+            return read(n)
+
+        magic, version, tensors, count = struct.unpack("<4sIQQ", read(24))
+        if magic != b"GGUF" or version not in (2, 3) or not 0 < tensors <= 100000 or not 0 < count <= 4096:
+            return None
+        widths = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+        fields = {}
+        for _ in range(count):
+            key = string(1024).decode("utf-8")
+            if key in fields:
+                return None
+            kind = integer(4)
+            value = None
+            if kind == 8:
+                raw = string(8 << 20)
+                if key == "general.architecture":
+                    value = raw.decode("ascii")
+            elif kind == 9:
+                element, length = integer(4), integer(8)
+                if length > 2000000:
+                    return None
+                if element == 8:
+                    for _ in range(length):
+                        string(1 << 20)
+                elif element in widths:
+                    remaining = widths[element] * length
+                    while remaining:
+                        chunk = min(remaining, 65536)
+                        read(chunk)
+                        remaining -= chunk
+                else:
+                    return None
+            elif kind in widths:
+                raw = read(widths[kind])
+                if kind in (0, 2, 4, 7, 10):
+                    value = int.from_bytes(raw, "little")
+            else:
+                return None
+            fields[key] = value
+        if stream.tell() + tensors * 32 >= size:
+            return None
+
+    arch = fields.get("general.architecture")
+    if not isinstance(arch, str) or not re.fullmatch(r"[a-z0-9_-]{1,64}", arch):
+        return None
+    projector = arch == "clip" and fields.get("clip.has_vision_encoder") == 1
+    if (file.stem.lower().startswith("mmproj") or arch == "clip") and not projector:
+        return None
+    width = fields.get("clip.vision.projection_dim" if projector else arch + ".embedding_length")
+    context = fields.get(arch + ".context_length")
+    if not projector and (not context or not width):
+        return None
+    embedding = arch in {"bert", "nomic-bert", "jina-bert-v2"} or fields.get(arch + ".pooling_type") in (1, 2, 3)
+    kind = ModelType.multimodal if projector else ModelType.embeddings if embedding else ModelType.text_generation
+    quant = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 7: "Q8_0", 15: "Q4_K_M", 17: "Q5_K_M", 18: "Q6_K"}
+    return ModelDiscovery(
+        model_id=sha256(str(file).encode()).hexdigest()[:16], alias=file.stem,
+        engine=ModelEngine.llamacpp, model_type=kind, format=ModelFormat.gguf,
+        path=str(target), size_bytes=size, config_hash=digest.hexdigest()[:16],
+        architecture=arch, embedding_width=width, context_length=context,
+        quantization=quant.get(fields.get("general.file_type")),
+        capabilities=["vision_projector"] if projector else [kind.value],
+    )
+
+
 class ModelRegistry:
-    """In-memory model registry backed by PostgreSQL via RPC. No Ollama."""
+    """Operator-scoped, in-memory catalog of local model files."""
 
     def __init__(self):
         self._models: dict[str, ModelDiscovery] = {}
@@ -83,6 +180,15 @@ class ModelRegistry:
             except asyncio.CancelledError:
                 await asyncio.gather(scan, return_exceptions=True)
                 raise
+            # Matching projection dimensions alone cannot prove vision support.
+            # Report candidates only; runtime pairing still requires validation.
+            projectors = [m for m in models.values() if "vision_projector" in m.capabilities]
+            for key, model in models.items():
+                if model.engine == ModelEngine.llamacpp and model.model_type == ModelType.text_generation:
+                    candidates = tuple(p.model_id for p in projectors if p.embedding_width
+                                       and p.embedding_width == model.embedding_width
+                                       and Path(p.path).parent == Path(model.path).parent)
+                    models[key] = replace(model, projector_candidates=candidates)
             self._models = models
             return list(models.values())
 
@@ -111,33 +217,19 @@ class ModelRegistry:
                             file = base / name
                             if not name.lower().endswith(".gguf"):
                                 continue
-                            if not file.resolve().is_relative_to(root) or not file.is_file():
+                            try:
+                                model = _gguf(file, root)
+                            except (OSError, ValueError, RuntimeError):
                                 continue
-                            with file.open("rb") as stream:
-                                header = stream.read(24)
-                            if (len(header) != 24 or header[:4] != b"GGUF"
-                                    or int.from_bytes(header[4:8], "little") not in (2, 3)
-                                    or not int.from_bytes(header[8:16], "little")):
-                                continue
-                            size = file.stat().st_size
-                            identity = sha256(str(file).encode()).hexdigest()[:16]
-                            projector = file.stem.lower().startswith("mmproj")
-                            quant = re.search(r"(?i)(?:^|[-.])(Q[0-9][A-Z0-9_]*|F16)$", file.stem)
-                            models[identity] = ModelDiscovery(
-                                model_id=identity, alias=file.stem, engine=ModelEngine.llamacpp,
-                                model_type=ModelType.multimodal if projector else ModelType.text_generation,
-                                format=ModelFormat.gguf, path=str(file), size_bytes=size,
-                                config_hash=sha256(header + str(size).encode()).hexdigest()[:16],
-                                quantization=quant.group(1) if quant else None,
-                                capabilities=["vision_projector"] if projector else ["text_generation"],
-                            )
+                            if model:
+                                models[model.model_id] = model
                         if "config.json" not in files or not any(
                             f.endswith((".safetensors", ".bin", ".onnx")) for f in files
                         ):
                             continue
                         if any(not (base / f).resolve().is_relative_to(root) for f in files):
                             continue
-                        if (base / "config.json").stat().st_size > 1048576:
+                        if not (base / "config.json").is_file() or (base / "config.json").stat().st_size > 1048576:
                             continue
                         model = self._discover_model(str(base))
                         if model:
@@ -161,7 +253,7 @@ class ModelRegistry:
             with open(config_path, "r") as f:
                 config = json.load(f)
 
-            model_id = os.path.basename(path.rstrip("/"))
+            model_id = Path(path).name
             alias = model_id.replace("_", "-").lower()
 
             # Determine engine
@@ -191,10 +283,9 @@ class ModelRegistry:
             files = os.listdir(path)
             if any(f.endswith(".safetensors") for f in files):
                 format_enum = ModelFormat.safetensors
-            elif any(f.endswith(".gguf") for f in files):
-                format_enum = ModelFormat.gguf
             elif any(f.endswith(".onnx") for f in files):
                 format_enum = ModelFormat.onnx
+                engine = ModelEngine.onnx
 
             # Compute size
             size_bytes = sum(
@@ -266,6 +357,8 @@ class ModelRegistry:
                 continue
             if cpu_only and model.gpu_required:
                 continue
+            if model.adapter_type or "vision_projector" in model.capabilities:
+                continue
             results.append(model)
         return results
 
@@ -303,6 +396,9 @@ def install_hf_model_routes(app, credentials, authenticated_user, client):
                         "size_bytes": m.size_bytes,
                         "config_hash": m.config_hash,
                         "context_length": m.context_length,
+                        "architecture": m.architecture,
+                        "embedding_width": m.embedding_width,
+                        "projector_candidates": m.projector_candidates,
                         "quantization": m.quantization,
                         "capabilities": m.capabilities,
                         "gpu_required": m.gpu_required,
@@ -334,6 +430,9 @@ def install_hf_model_routes(app, credentials, authenticated_user, client):
                     "size_bytes": model.size_bytes,
                     "config_hash": model.config_hash,
                     "context_length": model.context_length,
+                    "architecture": model.architecture,
+                    "embedding_width": model.embedding_width,
+                    "projector_candidates": model.projector_candidates,
                     "quantization": model.quantization,
                     "capabilities": model.capabilities,
                     "gpu_required": model.gpu_required,
