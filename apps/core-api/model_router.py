@@ -12,7 +12,7 @@ import os
 import time
 from dataclasses import dataclass
 from local_registry import active_route, RegisteredRoute
-from local_inference import LocalInference, LocalChatRequest
+from local_inference import LocalInference, LocalChatRequest, check_resident_capacity
 from provider_contracts import Message
 from uuid import UUID
 
@@ -113,14 +113,7 @@ class ModelRouter:
         measurement = await runtime.measure_prompt(request, route, profile)
         if budget_tokens is not None and measurement.input_tokens + output > budget_tokens:
             raise ValueError("Prompt exceeds authorized budget")
-        hardware = await self._optimizer.discover_hardware()
-        if not hardware.cpu.available or hardware.cpu.logical_cores < 1 or (hardware.cpu.available_ram_bytes or 0) < 128 * 1024**2:
-            raise ValueError("Insufficient CPU or RAM headroom")
-        if route.device == "cuda":
-            gpu = hardware.gpu
-            if (not gpu.available or gpu.device_id != route.device_identity
-                    or (gpu.free_vram_bytes or 0) < 64 * 1024**2):
-                raise ValueError("GPU unavailable or under pressure")
+        await check_resident_capacity(route, profile, self._optimizer)
         if active_route(workspace, output) != route:
             raise ValueError("Deployment changed")
         history = self._latency_history.get(route.alias, [])

@@ -364,7 +364,9 @@ class Handler(BaseHTTPRequestHandler):
                     return
             except Exception:
                 self.reply(400,{"error":"context_unavailable"});return
-            self.reply(200,{"object":"response.input_tokens","input_tokens":count})
+            self.reply(200,{"object":"response.input_tokens","input_tokens":count,
+                "capacity_checked": capacity is not None,
+                "device_identity": os.getenv("THINKFRAME_GPU_UUID") if capacity is not None else None})
             return
         if stream:
             self.stream_completion(messages,maximum)

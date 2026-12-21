@@ -192,12 +192,45 @@ def completion_payload(alias, request, *, stream=False):
     return payload
 
 
+async def check_resident_capacity(route, profile, optimizer=None):
+    """Check the operator-pinned listener. No caller-provided model or URL."""
+    if route.mode != "registered":
+        return
+    if profile.engine != route.engine:
+        raise LocalUnavailable("LOCAL_ROUTE_CHANGED")
+    from compute_optimizer import get_compute_optimizer
+    preview = optimizer is not None
+    optimizer = optimizer or await get_compute_optimizer()
+    hardware = await optimizer.discover_hardware()
+    cpu = hardware.cpu
+    if (not cpu.available or not cpu.logical_cores
+            or (cpu.available_ram_bytes or 0) < 128 * 1024**2):
+        raise LocalUnavailable("LOCAL_CAPACITY_UNAVAILABLE")
+    if route.device == "cuda":
+        gpu = hardware.gpu
+        if gpu.available:
+            if gpu.device_id != route.device_identity or (gpu.free_vram_bytes or 0) < 64 * 1024**2:
+                raise LocalUnavailable("LOCAL_GPU_UNAVAILABLE")
+        elif preview and route.engine != "transformers":
+            # The Transformers adapter checks its own pinned CUDA device at
+            # token measurement and again under its exclusive generation slot.
+            raise LocalUnavailable("LOCAL_GPU_UNKNOWN")
+        # A previously pinned llama.cpp deployment can still use its fixed
+        # preallocated slots when Core is isolated from the NVIDIA driver.
+
+
 async def reserve_input(client, alias, key, request, profile):
     # The pinned llama-server and the Transformers adapter count the exact
     # chat template without inference. Never send an over-capacity generation.
     value=await listener_json(client,"POST","/v1/chat/completions/input_tokens",key,
                               completion_payload(alias,request))
     count=value.get("input_tokens")
+    if profile.engine == "transformers":
+        current = active_route(request.workspace_id, request.max_output_tokens)
+        if current.mode == "registered" and current.device == "cuda":
+            if (value.get("capacity_checked") is not True
+                    or value.get("device_identity") != current.device_identity):
+                raise LocalUnavailable("LOCAL_GPU_UNKNOWN")
     if (value.get("object")!="response.input_tokens" or type(count) is not int
             or count<1 or count+request.max_output_tokens>profile.effective):
         raise LocalUnavailable("LOCAL_CONTEXT_EXCEEDED")
@@ -289,6 +322,7 @@ class LocalInference:
                 context=profile.effective
                 if reauthorize is not None:
                     await reauthorize()
+                await check_resident_capacity(route, profile)
                 reserved=await reserve_input(client,alias,key,request,profile)
                 observed_measurement=build_prompt_measurement(route,profile,request,reserved)
                 if expected_measurement is not None and observed_measurement!=expected_measurement:
