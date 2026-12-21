@@ -1,0 +1,31 @@
+# Optional overlay after compose.torch-ai.yaml. Provision the state directory
+# writable by uid 65532 and mount selection/target as an atomic digest file.
+x-reader: &reader
+  THINKFRAME_LOCAL_ENGINE: transformers
+  THINKFRAME_LOCAL_DEVICE: cpu
+  THINKFRAME_LOCAL_ARTIFACT_SHA256: ${THINKFRAME_TORCH_MODEL_MANIFEST_SHA256:?}
+  THINKFRAME_LOCAL_REGISTRY_FILE: /run/thinkframe/inventory.json
+  THINKFRAME_LOCAL_REGISTRY_SHA256: ${THINKFRAME_LOCAL_REGISTRY_SHA256:?}
+  THINKFRAME_TORCH_POOL: ${THINKFRAME_TORCH_POOL:?}
+x-mounts: &mounts
+  - ${THINKFRAME_LOCAL_REGISTRY_FILE:?}:/run/thinkframe/inventory.json:ro
+  - ${THINKFRAME_RESIDENCY_DIR:?}:/run/thinkframe/residency:ro
+services:
+  core:
+    environment: *reader
+    volumes: *mounts
+  local-ai-worker:
+    environment: *reader
+    volumes: *mounts
+  local-model:
+    stop_grace_period: 100s
+    environment:
+      THINKFRAME_BIND_ARTIFACT: "true"
+      THINKFRAME_REGISTRY_ARTIFACT: ${THINKFRAME_TORCH_MODEL_MANIFEST_SHA256:?}
+      THINKFRAME_REGISTRY_ENGINE: transformers
+      THINKFRAME_REGISTRY_DEVICE: cpu
+      THINKFRAME_TORCH_POOL: ${THINKFRAME_TORCH_POOL:?}
+    volumes:
+      - ${THINKFRAME_TORCH_POOL_DIR:?}:/models/pool:ro
+      - ${THINKFRAME_SELECTION_DIR:?}:/run/thinkframe/selection:ro
+      - ${THINKFRAME_RESIDENCY_DIR:?}:/run/thinkframe/residency:rw
