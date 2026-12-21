@@ -24,6 +24,11 @@ All operations are caller-authenticated, workspace-scoped, and PostgreSQL-author
 No Ollama dependency. No production inference transport.
 """
 import asyncio
+import hashlib
+import hmac
+import json
+from local_run_contracts import enabled as durable_enabled, local_database
+from offline_api import rpc
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -1792,9 +1797,23 @@ class RoutePreview(BaseModel):
     objective_id: UUID
 
 
-async def _resident_preview(context, text):
+class DispatchModel(RoutePreview):
+    objective_version: int = Field(strict=True, ge=1, le=16)
+    route_token: str = Field(pattern=r"^[0-9a-f]{64}$")
+    confirmed: bool = Field(strict=True)
+
+
+class ReleaseQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workspace_id: UUID
+    id: UUID
+
+
+async def _resident_preview(context, text, *, selection=False):
     router = ModelRouter(None, await get_compute_optimizer())
     decision = await router.route_model("general", text, 1, str(context.workspace), str(context.actor))
+    if selection:
+        return decision
     return {"engine": decision.selected_model.engine, "device": decision.device,
             "input_tokens": decision.input_tokens, "output_reserved": decision.output_reserved,
             "context_limit": decision.selected_model.context_length, "capacity_reserved": False}
@@ -1804,7 +1823,33 @@ def install_autonomous_executor_routes(app, credentials, authenticated_user, cli
     """Expose read-only routing. Legacy actions stay outside the registered API."""
     @app.post("/v1/autonomous/model-route")
     async def preview(command: RoutePreview, authorization: Bearer):
+        return await resolve(command, authorization)
+
+    @app.post("/v1/autonomous/model-dispatch")
+    async def dispatch(command: DispatchModel, authorization: Bearer):
+        if not command.confirmed:
+            raise HTTPException(400, "Explicit local execution confirmation required")
+        return await resolve(command, authorization)
+
+    @app.post("/v1/autonomous/model-releases")
+    async def releases(command: ReleaseQuery, authorization: Bearer):
         origin, headers = credentials(authorization)
+        if not local_database(origin):
+            raise HTTPException(404, "Local storage unavailable")
+        try:
+            async with asyncio.timeout(10), client(origin) as upstream:
+                await authenticated_user(upstream, headers)
+                return await rpc(upstream, headers, "read_local_release_receipts", {
+                    "p_workspace": str(command.workspace_id), "p_id": str(command.id),
+                }, list[dict])
+        except (TimeoutError, httpx.HTTPError, ValueError):
+            raise HTTPException(503, "Release evidence unavailable") from None
+
+    async def resolve(command, authorization):
+        origin, headers = credentials(authorization)
+        committing = isinstance(command, DispatchModel)
+        if committing and (not local_database(origin) or not durable_enabled()):
+            raise HTTPException(409, "Durable local execution is unavailable")
         try:
             async with asyncio.timeout(20), client(origin) as upstream:
                 actor = await authenticated_user(upstream, headers)
@@ -1814,7 +1859,35 @@ def install_autonomous_executor_routes(app, credentials, authenticated_user, cli
                 if objective is None:
                     raise HTTPException(404, "Objective unavailable")
                 context = ExecutionContext(upstream=upstream, headers=headers, workspace=command.workspace_id, actor=actor)
-                return await _resident_preview(context, objective.objective_text)
+                decision = await _resident_preview(context, objective.objective_text, selection=True)
+                route = decision.route.model_dump(mode="json")
+                terms = [str(actor), str(command.workspace_id), str(command.objective_id),
+                         objective.version, route, decision.prompt_digest,
+                         decision.input_tokens, decision.output_reserved]
+                token = hashlib.sha256(json.dumps(terms, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                intake = objective.intake or {}
+                eligible = (objective.state == "ready_for_planning"
+                            and len(objective.objective_text.encode()) <= 4000
+                            and not any(intake.get(k) for k in (
+                                "deliverables", "sources", "models", "constraints", "exclusions",
+                                "missing_inputs", "interpretation_only", "deadline", "conversation_anchor",
+                                "followup_model", "continue_after_interpretation"))
+                            and not any((intake.get("ceilings") or {}).values()))
+                if not committing:
+                    return {"engine": decision.selected_model.engine, "device": decision.device,
+                            "input_tokens": decision.input_tokens, "output_reserved": decision.output_reserved,
+                            "context_limit": decision.selected_model.context_length, "capacity_reserved": False,
+                            "objective_version": objective.version, "route_token": token,
+                            "dispatch_allowed": eligible and local_database(origin) and durable_enabled()}
+                if (not eligible or command.objective_version != objective.version
+                        or not hmac.compare_digest(command.route_token, token)):
+                    raise HTTPException(409, "Review the current objective and route")
+                result = await rpc(upstream, headers, "dispatch_objective_model", {
+                    "p_workspace": str(command.workspace_id), "p_objective": str(command.objective_id),
+                    "p_version": objective.version, "p_route": route,
+                    "p_input": decision.input_tokens, "p_output": decision.output_reserved,
+                }, dict)
+                return {"id": str(UUID(result["id"])), "state": result["state"]}
         except PermissionError:
             raise HTTPException(403, "Local catalog permission required") from None
         except (ValueError, OSError, KeyError, LocalUnavailable, httpx.HTTPError, TimeoutError):

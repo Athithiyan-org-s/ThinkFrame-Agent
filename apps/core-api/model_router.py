@@ -34,6 +34,8 @@ class ModelCandidate:
 
 @dataclass(frozen=True)
 class RoutingDecision:
+    route: RegisteredRoute
+    prompt_digest: str
     selected_model: ModelCandidate
     reasoning: str
     confidence: float  # 0.0 to 1.0
@@ -125,6 +127,7 @@ class ModelRouter:
                                None, profile.effective, ["text_generation", "chat_completion"],
                                route.device == "cuda", route.device == "cpu", None)
         return RoutingDecision(
+            route=route, prompt_digest=measurement.prompt_digest,
             selected_model=model, alternatives=[],
             reasoning="Only authorized resident text deployment with measured context and device headroom",
             confidence=self._reliability_scores.get(route.alias, 0.0),
