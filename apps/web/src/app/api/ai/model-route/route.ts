@@ -100,6 +100,7 @@ export async function POST(request: Request) {
       active_revision: typeof data.active_revision === 'string' ? data.active_revision : undefined,
       suggestion: digest(data.transition_token) && typeof data.suggested_model === 'string'
         ? { name: data.suggested_model, token: data.transition_token } : undefined,
+      plan_required: data.plan_required === true,
       dispatch_allowed: data.dispatch_allowed === true }, { headers });
   } catch {
     return unavailable(503);

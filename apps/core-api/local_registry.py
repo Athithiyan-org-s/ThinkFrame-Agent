@@ -212,10 +212,13 @@ def objective_candidate(workspace, actor, instructions):
     for key in ("THINKFRAME_MODEL_CATALOG_ACTORS", "THINKFRAME_SWITCH_ACTORS"):
         if str(actor) not in {x.strip() for x in os.getenv(key, "").split(",")}:
             return None
+    from objective_assessment import assess_objective
+    assessment = assess_objective(instructions)
+    intents = {item.intent for item in assessment.deliverables if item.required}
     role = "INSTRUCTION"
-    if re.search(r"\b(debug|refactor|programming|python|typescript|compiler|code|sql)\b", instructions, re.I):
+    if intents & {"coding", "debugging"} or re.search(r"\b(debug|refactor|programming|python|typescript|compiler|code|sql)\b", instructions, re.I):
         role = "CODING"
-    elif re.search(r"\b(prove|proof|reasoning|derive|solve|math|equation|calculate)\b", instructions, re.I):
+    elif assessment.strategy == "assess_team" or intents & {"reasoning", "mathematics"} or re.search(r"\b(prove|proof|reasoning|derive|solve|math|equation|calculate)\b", instructions, re.I):
         role = "REASONING"
     digest = os.getenv("THINKFRAME_POOL_" + role)
     if not digest or digest not in pool.split(","):
@@ -270,12 +273,19 @@ def transition_id(actor, workspace, objective, version, digest, stamp):
     return hashlib.sha256(f"{actor}:{workspace}:{objective}:{version}:{digest}:{stamp}".encode()).hexdigest()
 
 
+def routing_subject(objective):
+    """Only user-authored tasks influence switching. Never feed source snippets into routing."""
+    outcomes = [item["outcome"] for item in (objective.intake or {}).get("deliverables", [])
+                if item.get("required", True)]
+    return "\n".join([objective.objective_text, *outcomes])
+
+
 async def transition_status(command, actor, objective):
     from local_inference import LocalInference
     import hmac
 
     workspace = command.workspace_id
-    candidate = objective_candidate(workspace, actor, objective.objective_text)
+    candidate = objective_candidate(workspace, actor, routing_subject(objective))
     if not candidate:
         raise PermissionError
     target = Path("/run/thinkframe/selection/target")

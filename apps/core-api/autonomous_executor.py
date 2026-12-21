@@ -1895,9 +1895,26 @@ def install_autonomous_executor_routes(app, credentials, authenticated_user, cli
                                 "missing_inputs", "interpretation_only", "deadline", "conversation_anchor",
                                 "followup_model", "continue_after_interpretation"))
                             and not any((intake.get("ceilings") or {}).values()))
-                from local_registry import inventory, objective_candidate, request_residency
-                candidate = objective_candidate(command.workspace_id, actor, objective.objective_text)
-                switch = bool(eligible and candidate and candidate.digest != route["artifact_digest"]
+                from local_registry import inventory, objective_candidate, request_residency, routing_subject
+                from objective_assessment import assess_objective
+                from objective_intake import Intake
+                subject = routing_subject(objective)
+                assessment = assess_objective(subject)
+                # A complex task needs the existing durable proposal, budget and
+                # launch review. Preparing the listener never grants those rights.
+                requires_plan = not eligible or assessment.strategy == "assess_team"
+                eligible = eligible and not requires_plan
+                preparable = eligible
+                if requires_plan and objective.state == "ready_for_planning":
+                    contract = Intake.model_validate(intake)
+                    preparable = (contract.privacy == "local_only" and not contract.models
+                                  and not contract.missing_inputs and not contract.interpretation_only
+                                  and not contract.followup_model and not contract.continue_after_interpretation
+                                  and not contract.deadline and not contract.conversation_anchor
+                                  and not any(d.operation or d.hosted_model or d.when for d in contract.deliverables)
+                                  and all(s.kind in {"document", "memory"} for s in contract.sources))
+                candidate = objective_candidate(command.workspace_id, actor, subject)
+                switch = bool(preparable and candidate and candidate.digest != route["artifact_digest"]
                               and local_database(origin) and durable_enabled())
                 transition_token = hashlib.sha256((token + candidate.digest).encode()).hexdigest() if switch else None
                 if isinstance(command, PrepareModel):
@@ -1905,7 +1922,7 @@ def install_autonomous_executor_routes(app, credentials, authenticated_user, cli
                             or not hmac.compare_digest(command.route_token, transition_token)):
                         raise HTTPException(409, "Review the selected model again")
                     from local_registry import transition_id
-                    stamp = request_residency(command.workspace_id, actor, objective.objective_text, candidate.digest)
+                    stamp = request_residency(command.workspace_id, actor, subject, candidate.digest)
                     return {"state": "requested", "transition_id": transition_id(
                         actor, command.workspace_id, command.objective_id, objective.version, candidate.digest, stamp)}
                 if not committing:
@@ -1921,6 +1938,7 @@ def install_autonomous_executor_routes(app, credentials, authenticated_user, cli
                             "input_tokens": decision.input_tokens, "output_reserved": decision.output_reserved,
                             "context_limit": decision.selected_model.context_length, "capacity_reserved": False,
                             "objective_version": objective.version, "route_token": token,
+                            "plan_required": requires_plan and objective.state == "ready_for_planning",
                             "dispatch_allowed": eligible and local_database(origin) and durable_enabled()}
                 if (not eligible or command.objective_version != objective.version
                         or not hmac.compare_digest(command.route_token, token)):

@@ -486,7 +486,9 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
       </details>)}
       {open.state === 'ready_for_planning' &&
         <ObjectiveRun key={workspace + ':' + id} workspace={workspace} objective={id} />}
-      <LocalRoute key={workspace + ':' + id + ':' + open.version} workspace={workspace} objective={id} version={open.version} />
+      <LocalRoute planning={busy} propose={() => void send('propose', {
+        proposal_id: crypto.randomUUID(), version: open.version,
+      })} key={workspace + ':' + id + ':' + open.version} workspace={workspace} objective={id} version={open.version} />
       <SandboxPermission key={workspace} workspace={workspace} />
       <ObjectiveResults key={workspace + ':' + id} workspace={workspace} objective={id} />
     </>}
@@ -705,7 +707,10 @@ function WorkerAvailability({ workspace }: { workspace: string }) {
 
 type LocalRunStatus = { id: string; state: string; cancel_requested?: boolean; text?: string };
 
-function LocalRoute({ workspace, objective, version }: { workspace: string; objective: string; version: number }) {
+function LocalRoute({ workspace, objective, version, propose, planning }: {
+  workspace: string; objective: string; version: number; propose: () => void; planning: boolean;
+}) {
+  const [needsPlan, setNeedsPlan] = useState(false);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [token, setToken] = useState('');
@@ -761,12 +766,15 @@ function LocalRoute({ workspace, objective, version }: { workspace: string; obje
       if (operation === 'preview') {
         if (result.objective_version !== version) return setMessage('Refresh the objective to load its latest revision.');
         setSuggestion(result.suggestion);
+        setNeedsPlan(result.plan_required === true);
         setToken(result.dispatch_allowed ? result.route_token : '');
         setMessage((result.active_model ? result.active_model + ' (' + result.active_revision + ') · ' : '') + result.engine + ' · ' + result.device.toUpperCase() + ' · ' +
           result.input_tokens + ' input + ' + result.output_reserved + ' output tokens within a ' +
           result.context_limit + ' token context. ' + (result.dispatch_allowed
             ? 'Capacity will be checked again at execution.'
-            : 'Direct execution requires a plain text objective and an enabled durable local worker.'));
+            : result.plan_required
+              ? 'This estimate covers the instructions only. Prepare a plan to measure sources, dependencies and specialist budgets.'
+              : 'Direct execution requires a plain text objective and an enabled durable local worker.'));
       } else if (operation === 'prepare') {
         setTransition({ id: result.transition_id, deadline: Date.now() + 240000 });
         setMessage('Switch requested. Waiting for the local listener…');
@@ -835,6 +843,8 @@ function LocalRoute({ workspace, objective, version }: { workspace: string; obje
     {suggestion && <button type="button" disabled={busy} onClick={() => void send('prepare')}>
       Load recommended model · {suggestion.name}
     </button>}
+    {needsPlan && !transition && <button type="button" disabled={planning || busy}
+      onClick={() => { setNeedsPlan(false); propose(); }}>Prepare a plan for review</button>}
     {token && <button type="button" disabled={busy} onClick={() => void send('dispatch')}>Run on local model</button>}
     <p role="status">{message}</p>
     {run && <>
