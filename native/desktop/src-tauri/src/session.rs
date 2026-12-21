@@ -401,6 +401,17 @@ pub(crate) async fn desktop_request(window:WebviewWindow,state:State<'_,DesktopS
         "local"=>"/v1/local/runs","gemini"=>"/v1/gemini/chats","approvals"=>"/v1/approvals",
         "localRoutes"=>"/v1/local/routes","routes"=>"/v1/intelligence/routes","hostedRoutes"=>"/v1/gemini/routes",
         "objectives"=>"/v1/intelligence/objectives",
+        "objectiveModelDispatch"=>{
+            if payload.as_object().is_none_or(|fields|fields.len()!=4)
+                || !payload["objective_id"].as_str().is_some_and(uuid)
+                || !payload["objective_version"].as_u64().is_some_and(|v|v>0 && v<=9_007_199_254_740_991)
+                || payload["confirmed"]!=true
+                || !payload["route_token"].as_str().is_some_and(|t|
+                    t.len()==64 && t.bytes().all(|b|b.is_ascii_hexdigit())){
+                return Err(INVALID.into());
+            }
+            "/v1/autonomous/model-dispatch"
+        },
         "objectiveModelFit"=>{
             if payload.as_object().is_none_or(|fields|fields.len()!=1)
                 || !payload["objective_id"].as_str().is_some_and(uuid){return Err(INVALID.into());}

@@ -149,11 +149,13 @@ function objectiveIntake(){
     text(view,result.state.replaceAll("_"," ")+" · revision "+result.version);
     const fit=document.createElement("p");
     fit.setAttribute("role","status");
-    view.append(fit);
+    const dispatch=document.createElement("div");
+    view.append(fit,dispatch);
     const sameObjective=()=>current()&&fit.isConnected&&id.value.trim().toLowerCase()===result.id;
     button(view,"Check local model fit",async()=>{
       if(!sameObjective()||fit.getAttribute("aria-busy")==="true")return;
       fit.setAttribute("aria-busy","true");
+      dispatch.replaceChildren();
       fit.textContent="Checking the local listener…";
       try{
         const route=await call("objectiveModelFit",{objective_id:result.id});
@@ -164,6 +166,27 @@ function objectiveIntake(){
           || input_tokens+output_reserved>context_limit)throw Error();
         fit.textContent=engine+" · "+device.toUpperCase()+" · "+input_tokens+" input + "+output_reserved+
           " output tokens within a "+context_limit+" token context. No capacity reserved.";
+        const {dispatch_allowed,objective_version,route_token}=route;
+        if(dispatch_allowed!==true||objective_version!==result.version||
+           !Number.isSafeInteger(objective_version)||objective_version<1||
+           typeof route_token!=="string"||!/^[a-f0-9]{64}$/i.test(route_token))return;
+        button(dispatch,"Run objective locally",async()=>{
+          if(!sameObjective()||!window.confirm("Run revision "+objective_version+" with "+engine+
+             " on "+device.toUpperCase()+" and save its result?"))return;
+          dispatch.replaceChildren();
+          fit.textContent="Submitting local run…";
+          try{
+            const run=await call("objectiveModelDispatch",{objective_id:result.id,objective_version,
+              route_token,confirmed:true});
+            if(!sameObjective())return;
+            if(typeof run.id!=="string"||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(run.id)
+                ||typeof run.state!=="string")throw Error();
+            fit.textContent="Submitted local run "+run.id+".";
+            runs([run],"local");
+          }catch{
+            if(sameObjective())fit.textContent="Submission unconfirmed. Check recent local runs before retrying.";
+          }
+        });
       }catch{
         if(sameObjective())fit.textContent="Model fit unavailable. Check listener availability and access.";
       }finally{
