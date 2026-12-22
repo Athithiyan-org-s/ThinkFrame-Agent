@@ -16,11 +16,20 @@ def fixture():
             "effect_started": False, "cancel_requested": False, "result": None, "error_code": None}
 
 
+def usage_receipt(row, params):
+    assert params["p_id"] == row["id"] and params["p_fence"] == row["fence"]
+    assert 0 <= params["p_elapsed_ms"] <= 86400000
+    return json.dumps({"job_id": row["id"], "fence": row["fence"],
+                       "state": "recorded", "receipt_digest": "a" * 64}).encode()
+
+
 def test_worker_dispatch_and_fenced_result():
     row = fixture()
     calls = []
     async def rpc(name, params):
         calls.append((name, params))
+        if name == "record_job_resource_usage":
+            return usage_receipt(row, params)
         return json.dumps(row if name == "claim_durable_job" else "SUCCEEDED").encode()
     async def handler(job):
         assert str(job.resource_id) == row["resource_id"]
@@ -54,12 +63,16 @@ def test_retryable_handler_requests_bounded_retry():
     calls = []
     async def rpc(name, params):
         calls.append((name, params))
+        if name == "record_job_resource_usage":
+            return usage_receipt(row, params)
         return json.dumps(row if name == "claim_durable_job" else "QUEUED").encode()
     async def handler(_):
         raise JobFailure("TEMPORARY", retryable=True)
     assert asyncio.run(DurableWorker(WorkerStore(rpc), {"agent_run": handler}).run_once())
-    assert calls[-1][1]["p_outcome"] == "retry"
-    assert calls[-1][1]["p_error"] == "TEMPORARY"
+    assert [name for name, _ in calls] == [
+        "claim_durable_job", "finish_durable_job", "record_job_resource_usage"]
+    assert calls[1][1]["p_outcome"] == "retry"
+    assert calls[1][1]["p_error"] == "TEMPORARY"
 
 
 def test_unknown_finish_outcome_is_never_replayed():
@@ -72,9 +85,10 @@ def test_unknown_finish_outcome_is_never_replayed():
         raise WorkerUnavailable("Outcome unknown")
     async def handler(_):
         return {"fixture": True}
-    with pytest.raises(WorkerUnavailable):
-        asyncio.run(DurableWorker(WorkerStore(rpc), {"agent_run": handler}).run_once())
-    assert calls == ["claim_durable_job", "finish_durable_job"]
+    assert asyncio.run(DurableWorker(WorkerStore(rpc), {"agent_run": handler}).run_once())
+    # Observe once, then reconcile only the independent resource receipt.
+    assert calls == ["claim_durable_job", "finish_durable_job", "read_durable_job",
+                     "record_job_resource_usage", "reconcile_job_resource_usage"]
 
 
 def test_lost_heartbeat_cancels_handler_and_never_finishes():
@@ -82,12 +96,14 @@ def test_lost_heartbeat_cancels_handler_and_never_finishes():
     calls = []
     async def rpc(name, params):
         calls.append(name)
+        if name == "record_job_resource_usage":
+            return json.dumps({"job_id": row["id"], "fence": 1, "state": "stale"}).encode()
         return json.dumps(row if name == "claim_durable_job" else "LOST").encode()
     async def handler(_):
         await asyncio.sleep(10)
         return {"stale": True}
     assert asyncio.run(DurableWorker(WorkerStore(rpc), {"agent_run": handler}, lease_seconds=3).run_once())
-    assert calls == ["claim_durable_job", "heartbeat_durable_job"]
+    assert calls == ["claim_durable_job", "heartbeat_durable_job", "record_job_resource_usage"]
 
 
 def test_atomic_handler_commit_is_not_finished_twice():
@@ -96,9 +112,11 @@ def test_atomic_handler_commit_is_not_finished_twice():
     calls = []
     async def rpc(name, params):
         calls.append((name, params))
+        if name == "record_job_resource_usage":
+            return usage_receipt(row, params)
         return json.dumps(row).encode()
     async def committed(_):
         raise JobCommitted()
     worker = DurableWorker(WorkerStore(rpc), {"knowledge_ingest": committed}, lease_seconds=3)
     assert asyncio.run(worker.run_once())
-    assert [name for name, _ in calls] == ["claim_durable_job"]
+    assert [name for name, _ in calls] == ["claim_durable_job", "record_job_resource_usage"]

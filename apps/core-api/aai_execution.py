@@ -11,6 +11,7 @@ No Ollama dependency.
 import asyncio
 from graphlib import TopologicalSorter
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -830,6 +831,30 @@ class RedisDispatcher:
             await self._redis.close()
 
 
+class ExecutionReceiptError(Exception):
+    """A durable write could not be bound to the current execution."""
+
+
+def _claim_receipt(receipt, seen):
+    if not isinstance(receipt, str):
+        return False
+    try:
+        identity = UUID(receipt)
+    except ValueError:
+        return False
+    if not identity.int or identity in seen:
+        return False
+    seen.add(identity)
+    return True
+
+
+def _draft_receipt(receipt, seen):
+    return (isinstance(receipt, dict) and receipt.get("status") == "draft"
+            and isinstance(receipt.get("content_digest"), str)
+            and re.fullmatch("[0-9a-f]{64}", receipt["content_digest"]) is not None
+            and _claim_receipt(receipt.get("artifact_id"), seen))
+
+
 class AAIExecutionEngine:
     """Main AAI execution engine combining all components."""
 
@@ -851,6 +876,12 @@ class AAIExecutionEngine:
         budget: RootBudget,
     ) -> dict:
         """Execute a full plan with all AAI-05/06/07 features."""
+        if (plan.workspace_id != str(self._integrations.workspace)
+                or plan.actor_id != str(self._integrations.actor)):
+            raise ValueError("Execution scope mismatch")
+        if any(type(step.get(key, 0)) is not int or step.get(key, 0) < 0
+               for step in plan.steps for key in ("estimated_tokens", "estimated_vram_mb")):
+            raise ValueError("Invalid execution estimate")
         # AAI-05: Team allocation over the plan's actual agent identities.
         allocations = await self._team_allocator.allocate_team(plan, agents)
 
@@ -887,26 +918,30 @@ class AAIExecutionEngine:
             # Release descendants only after all parents have finished successfully.
             results = []
             succeeded = set()
+            step_receipts = set()
+            steps = {step["id"]: step for step in plan.steps}
             while pending.is_active():
                 ready = pending.get_ready()
                 wave = {key: allocations[key] for key in ready
                         if key in allocations and succeeded.issuperset(dependencies[key])}
                 batch = await self._team_allocator.execute_parallel(wave, plan, self._integrations)
-                if {result.step_id for result in batch} != set(wave) or len(batch) != len(wave):
+                reported = {result.step_id: result for result in batch}
+                if set(reported) != set(wave) or len(batch) != len(wave):
                     raise ValueError("Unexpected dependency results")
-                results.extend(batch)
-                succeeded.update(result.step_id for result in batch if result.success)
+                for key in ready:
+                    result = reported.get(key)
+                    if result is None:
+                        result = ExecutionResult(
+                            step_id=key, success=False,
+                            error="DEPENDENCY_BLOCKED" if key in allocations else "NO_AGENT_ASSIGNED",
+                        )
+                    # Persist the whole wave before releasing any descendants.
+                    await self._record_step(plan, steps[key], allocations.get(key, []),
+                                            result, step_receipts)
+                    results.append(result)
+                    if result.success:
+                        succeeded.add(key)
                 pending.done(*ready)
-
-            reported = {r.step_id for r in results}
-            if len(reported) != len(results) or not reported.issubset(step_ids):
-                raise ValueError("Unexpected execution result identities")
-            for step_id in step_ids:
-                if step_id not in reported:
-                    results.append(ExecutionResult(
-                        step_id=step_id, success=False,
-                        error="DEPENDENCY_BLOCKED" if allocations.get(step_id) else "NO_AGENT_ASSIGNED",
-                    ))
 
             # Observe results
             observations = []
@@ -917,8 +952,7 @@ class AAIExecutionEngine:
             # Evaluate completion
             evaluation = await self._observability.evaluate_completion(plan, results)
 
-            # Persist durable execution-step artifacts (best effort).
-            await self._record_execution_artifacts(plan, allocations, results)
+            evaluation["recorded_steps"] = len(step_receipts)
 
             saved = await self._synthesize_artifacts(plan, results)
             evaluation["artifacts_saved"] = saved
@@ -933,45 +967,30 @@ class AAIExecutionEngine:
             for resource in reversed(acquired):
                 await self._fence.release_fence(resource, plan.plan_id)
 
-    async def _record_execution_artifacts(
-        self,
-        plan: StructuredPlan,
-        allocations: dict,
-        results: list,
-    ) -> None:
-        """Record each executed step as a durable execution artifact.
-
-        Best effort: a persistence rejection never aborts or fabricates
-        execution. The executors do not capture per-step absolute timestamps,
-        so the measured duration is recorded and the ledger creation time
-        reflects the artifact write; no timestamp is invented.
-        """
-        steps_by_id = {str(s.get("id")): s for s in plan.steps}
-        for result in results:
-            step = steps_by_id.get(str(result.step_id), {})
-            step_agents = allocations.get(result.step_id, [])
-            agent_id = step_agents[0].agent_id if step_agents else ""
-            arguments = step.get("arguments", {})
-            try:
-                await self._integrations.record_execution_step(
-                    plan_id=plan.plan_id,
-                    step_id=str(result.step_id),
-                    agent_id=agent_id,
-                    capability=str(step.get("capability", "")),
-                    arguments=arguments if isinstance(arguments, dict) else {},
-                    status="completed" if result.success else "failed",
-                    started_at=None,
-                    completed_at=None,
-                    result=result.result if isinstance(result.result, dict)
-                    else ({"value": result.result} if result.result is not None else None),
-                    error=result.error,
-                    tokens_used=int(result.tokens_used or 0),
-                    vram_used_mb=int(result.vram_used_mb or 0),
-                    execution_time_ms=int(result.execution_time_ms or 0),
-                    retry_count=0,
-                )
-            except Exception:
-                pass
+    async def _record_step(self, plan, step, agents, result, seen):
+        status = "completed" if result.success else "failed"
+        if result.error in ("DEPENDENCY_BLOCKED", "NO_AGENT_ASSIGNED"):
+            status = "skipped"
+        try:
+            receipt = await self._integrations.record_execution_step(
+                plan_id=plan.plan_id, step_id=result.step_id,
+                agent_id=agents[0].agent_id if agents else "",
+                capability=step["capability"], arguments=step.get("arguments", {}),
+                status=status, started_at=None, completed_at=None,
+                result=result.result if isinstance(result.result, dict)
+                else ({"value": result.result} if result.result is not None else None),
+                error=result.error, tokens_used=result.tokens_used,
+                vram_used_mb=result.vram_used_mb, execution_time_ms=result.execution_time_ms,
+                retry_count=0,
+            )
+        except (httpx.HTTPError, TimeoutError, ValueError):
+            raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED") from None
+        if (not isinstance(receipt, dict) or receipt.get("state") != "recorded"
+                or receipt.get("plan_id") != plan.plan_id
+                or receipt.get("step_id_str") != result.step_id
+                or receipt.get("status") != status
+                or not _claim_receipt(receipt.get("step_id"), seen)):
+            raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
 
     async def _synthesize_artifacts(self, plan: StructuredPlan, results: list) -> bool:
         """Persist deliverable-associated artifacts from actual execution
@@ -986,7 +1005,7 @@ class AAIExecutionEngine:
         """
         objective_id = plan.objective_id
         steps_by_id = {str(s.get("id")): s for s in plan.steps}
-        persisted = True
+        artifacts = set()
         succeeded = 0
         deliverable_outcomes = []
         for result in results:
@@ -1019,14 +1038,13 @@ class AAIExecutionEngine:
                     storage_ref=None,
                     provenance={"plan_id": plan.plan_id, "artifact_origin": "execution_step"},
                 )
-                if not isinstance(receipt, dict) or not receipt.get("artifact_id"):
-                    persisted = False
-                else:
-                    deliverable_outcomes[-1]["artifact_id"] = str(receipt["artifact_id"])
-                    if receipt.get("content_digest"):
-                        deliverable_outcomes[-1]["digest"] = receipt["content_digest"]
+                if not _draft_receipt(receipt, artifacts):
+                    return False
+                deliverable_outcomes[-1].update(
+                    artifact_id=receipt["artifact_id"], digest=receipt["content_digest"]
+                )
             except (httpx.HTTPError, ValueError, TypeError, KeyError):
-                persisted = False
+                return False
 
         final_content = {
             "objective_id": str(objective_id),
@@ -1034,7 +1052,7 @@ class AAIExecutionEngine:
             "steps_total": len(plan.steps),
             "steps_succeeded": succeeded,
             "deliverable_outcomes": deliverable_outcomes,
-            "step_artifacts_saved": persisted,
+            "step_artifacts_saved": True,
             "execution_complete": len(plan.steps) > 0 and succeeded == len(plan.steps),
         }
         try:
@@ -1050,7 +1068,7 @@ class AAIExecutionEngine:
                 storage_ref=None,
                 provenance={"plan_id": plan.plan_id, "artifact_origin": "synthesis"},
             )
-            return persisted and isinstance(receipt, dict) and bool(receipt.get("artifact_id"))
+            return _draft_receipt(receipt, artifacts)
         except (httpx.HTTPError, ValueError, TypeError, KeyError):
             return False
 

@@ -42,7 +42,7 @@ from worker_secret import worker_secret
 from durable_worker import DurableWorker, JobFailure, WorkerRPC, WorkerStore
 from objective_intake import ObjectiveRecord
 from aai_pipeline import AAIOrchestrator
-from aai_execution import AAIExecutionEngine
+from aai_execution import AAIExecutionEngine, ExecutionReceiptError
 from autonomous_executor_integrations import ExecutorIntegrations
 
 
@@ -314,9 +314,13 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
         approved_steps = {s["id"]: deepcopy(s) for s in bundle["plan"].steps}
         integrations.authorize_step = authorize_step
         engine = AAIExecutionEngine(integrations)
-        execution = await engine.execute_plan(
-            bundle["plan"], bundle["agents"], bundle["dependency_graph"], bundle["budget"]
-        )
+        try:
+            execution = await engine.execute_plan(
+                bundle["plan"], bundle["agents"], bundle["dependency_graph"], bundle["budget"]
+            )
+        except ExecutionReceiptError:
+            # A step may already have run. Do not automatically repeat its effects.
+            raise JobFailure("AAI_STEP_UNCONFIRMED") from None
         await check_ownership()
         if transient_failure and all(s.get("source") == "rust" for s in bundle["plan"].steps):
             raise JobFailure("AAI_TOOL_UNAVAILABLE", retryable=True)
