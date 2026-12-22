@@ -90,8 +90,8 @@ class WorkflowDefinition:
     workspace_id: str
     actor_id: str
     name: str
-    description: str | None = None
     trigger_type: TriggerType
+    description: str | None = None
     schedule: ScheduleConfig | None = None
     retry_policy: RetryPolicy | None = None
     nodes: list[dict] = field(default_factory=list)

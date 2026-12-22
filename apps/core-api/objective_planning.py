@@ -1552,7 +1552,9 @@ async def record_specialist_isolation(upstream, headers, actor, workspace, objec
             "p_objective": str(objective_id), "p_intake_version": intake_version,
             "p_isolated": isolated,
             "p_boundary_violations": boundary_violations,
-            except HTTPException:
+            "p_shared_context_nodes": shared_context_nodes,
+        }, dict)
+    except HTTPException:
         raise
     except (ValueError, KeyError, TypeError):
         return {"recorded": False}
@@ -2083,6 +2085,8 @@ async def record_physical_feasibility(upstream, headers, actor, workspace, objec
             "p_blocking_reasons": blocking_reasons,
             "p_observed_cpu_millis": observed_cpu_millis,
             "p_observed_gpu_millis": observed_gpu_millis,
+            "p_observed_storage_bytes": observed_storage_bytes,
+        }, dict)
     except HTTPException:
         raise
     except (ValueError, KeyError, TypeError):
@@ -2555,13 +2559,6 @@ async def record_capability_lifecycle_event(upstream, headers, actor, workspace,
     return {"recorded": True}
 
 
-    except HTTPException:
-        raise
-    except (ValueError, KeyError, TypeError):
-        return {"recorded": False}
-    return {"recorded": True}
-
-
 def build_mixed_join_extended(plan, join_node_id, predecessor_nodes, join_strategy="fan_in", release_required=True, threshold=None, any_success=False):
     """Build an extended mixed join configuration with full strategy support.
 
@@ -2848,13 +2845,6 @@ async def deterministic_output_aggregation(plan, join_node_id):
     return {"aggregated": aggregated, "reason": "Deterministic concatenation", "source_count": len(outputs)}
 
 
-    except HTTPException:
-        raise
-    except (ValueError, KeyError, TypeError):
-        return {"recorded": False}
-    return {"recorded": True}
-
-
 async def record_specialist_reassignment(upstream, headers, actor, workspace, objective_id, intake_version, original_task_id, new_specialist_id, reason):
     """Record specialist reassignment for audit trail.
 
@@ -2872,13 +2862,6 @@ async def record_specialist_reassignment(upstream, headers, actor, workspace, ob
     except (ValueError, KeyError, TypeError):
         return {"recorded": False}
     return {"recorded": True}
-
-
-        "stage_count": len(stages),
-        "max_stages": max_stages,
-        "max_depth": max_depth,
-        "reason": "Max stages/depth reached" if len(stages) >= max_stages else "Within limits",
-    }
 
 
 async def validate_transformation_compatibility(source_type, target_type, transformation, runtime_context=None):
@@ -3460,6 +3443,3 @@ async def prevent_infinite_compaction(stages, max_stages=16, max_depth=8):
         "max_depth": max_depth,
         "reason": "Max stages/depth reached" if len(stages) >= max_stages else "Within limits",
     }
-
-
-async def discover_knowledge_sources(upstream, headers, workspace, actor, objective_id, intake_version):

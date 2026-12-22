@@ -1395,3 +1395,10 @@ Units 171–173 add opt-in interpretation for compound text, reviewed output sug
 S6-02, S6-04 source in PR #90 adds a registered llama.cpp pool sharing the Transformers selection, drain and rollback protocol. CPU and UUID-locked CUDA overlays use digest-named GGUF files. Native clients require confirmation and a fresh route preview. Hardware, runtime and client acceptance remain pending.
 
 PR #90, units 316–348, in progress. S3-02/04 cover the local gateway routes. S5-01/02/04/05 cover dependency scheduling, scoped tool consent and retrieved context. S6-01–04 cover offline reviewed merges, GGUF and Transformers supervision, and CUDA readings before and after residency. S7-01–04 cover native model selection and cancellation. S8-01/02 cover optional Compose profiles and Terraform pool settings. Migrations 20261216015800 through 20261216016100 remain unapplied. No runtime acceptance is recorded.
+
+PR #90 continuation from 3a86cb29 (S2, S5, S7, AAI-02/03/07/08/09).
+Plan and acceptance criteria: restore importable objective planning, exercise
+bounded dependency execution offline, and expose the existing actor-scoped
+switch history alongside release receipts on all clients. Keep publication
+and context binding distinct from physical memory release. Reject foreign
+or stale results and preserve provider and migration gates.

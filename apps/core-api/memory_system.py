@@ -48,7 +48,7 @@ class ExtractedMemory(BaseModel):
     keywords: list[str] = Field(default_factory=list, max_length=10)
     entities: list[str] = Field(default_factory=list, max_length=10)
     topics: list[str] = Field(default_factory=list, max_length=10)
-    source_objective_id: str | None = field(default=None, pattern=r"^[0-9a-f]{64}$")
+    source_objective_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     source_conversation_turn: str | None = None
     retention_days: int = Field(ge=1, le=90, default=30)
 

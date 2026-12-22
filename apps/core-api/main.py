@@ -24,7 +24,6 @@ from dashboard import DashboardSummary, read_dashboard_summary
 from offline_api import install_offline_routes
 from objective_intake import install_objective_intake
 from agent_api import install_agent_routes
-from agent_team import install_agent_team_routes
 from gemini_byok import GeminiConnectionStatus, manage as manage_gemini_connection, read_mutation as read_gemini_mutation, request_schema as gemini_request_schema, require_enabled as require_gemini_byok
 from knowledge_api import install_knowledge_routes
 from tool_api import install_tool_routes
@@ -34,13 +33,11 @@ from github_profile import install_github
 from orcid_profile import install_orcid
 from connector_registry import install_connector_routes
 from model_training import install_training_routes
-from billing import install_billing
 from knowledge_lifecycle import install_knowledge_lifecycle
 from library_api import install_library_routes
 from private_media import install_private_media
 from workflow_api import install_workflow_routes
 from workflow_schedule_api import install_workflow_schedule_routes
-from workflow_scheduler import install_workflow_scheduler_routes
 from local_api import install_local_routes
 from local_run_api import install_local_run_routes
 from gemini_chat_api import install_gemini_chat_routes
@@ -632,14 +629,12 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
             raise HTTPException(503, "Preferences unavailable; reload before retrying") from None
 
     install_agent_routes(app, credentials, authenticated_user, client)
-    install_agent_team_routes(app, credentials, authenticated_user, client)
     install_offline_routes(app, credentials, authenticated_user, client)
     install_objective_intake(app, credentials, authenticated_user, client)
     install_knowledge_routes(app, credentials, authenticated_user, client)
     install_tool_routes(app, credentials, authenticated_user, client)
     install_approval_routes(app, credentials, authenticated_user, client)
     install_execution_policy(app, credentials, authenticated_user, client)
-    install_billing(app, credentials, authenticated_user, client)
     install_github(app, credentials, authenticated_user, client)
     install_orcid(app, credentials, authenticated_user, client)
     install_connector_routes(app, credentials, authenticated_user, client)
@@ -649,7 +644,6 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     install_private_media(app, credentials, authenticated_user, client, transport)
     install_workflow_routes(app, credentials, authenticated_user, client)
     install_workflow_schedule_routes(app, credentials, authenticated_user, client)
-    install_workflow_scheduler_routes(app, credentials, authenticated_user, client)
     local_direct = install_local_routes(app, credentials, authenticated_user, client)
     install_local_run_routes(app, credentials, authenticated_user, client, local_direct)
     install_gemini_chat_routes(app, credentials, authenticated_user, client)
