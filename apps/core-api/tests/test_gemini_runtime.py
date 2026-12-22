@@ -24,6 +24,10 @@ class Backend:
     def __init__(self, reserve="RESERVED", claim="valid", settle="AMBIGUOUS"):
         self.reserve, self.claim, self.settle = reserve, claim, settle
         self.calls = []
+        self.evidence = []
+
+    async def record_count(self, evidence):
+        self.evidence.append(evidence)
 
     async def call(self, name, params):
         self.calls.append((name, params))
@@ -49,6 +53,8 @@ def transport_fixture(body=GEMINI, status=200, headers=None):
 
     def handler(request):
         calls.append(request)
+        if request.url.path.endswith(":countTokens"):
+            return httpx.Response(200, json={"totalTokens": 2})
         return httpx.Response(status, content=body, headers=headers or {"Content-Type": "text/event-stream"})
 
     return httpx.MockTransport(handler), calls
@@ -56,7 +62,7 @@ def transport_fixture(body=GEMINI, status=200, headers=None):
 
 def run(fixture, backend, transport, **kwargs):
     return asyncio.run(rehearse_claimed_gemini(*fixture, rpc=backend, claim_query=backend.query,
-        transport=transport, **kwargs))
+        transport=transport, record_token_count=backend.record_count, **kwargs))
 
 
 def test_claim_stream_and_settle_once(fixture):
@@ -72,9 +78,13 @@ def test_claim_stream_and_settle_once(fixture):
     assert [name for name, _ in backend.calls] == ["reserve_ai_scoped_execution", "broker_claim", "transition_ai_free_execution"]
     assert backend.calls[0][1]["p_token_ceiling"] == backend.calls[1][1][-1] == 150
     assert backend.calls[-1][1]["p_action"] == "settle" and backend.calls[-1][1]["p_cost_status"] == "unknown"
-    assert len(calls) == 1 and calls[0].method == "POST"
-    assert str(calls[0].url) == "https://generativelanguage.googleapis.com/v1beta/models/fixture:streamGenerateContent?alt=sse"
-    assert calls[0].headers["x-goog-api-key"] == "synthetic-key"
+    assert len(calls) == 2 and calls[0].method == "POST"
+    assert calls[0].url.path.endswith(":countTokens")
+    assert len(backend.evidence) == 1 and backend.evidence[0]["status"] == "exact"
+    assert backend.evidence[0]["counted_tokens"] == 2
+    assert backend.evidence[0]["request_digest"] == result.metrics.provider_input_digest
+    assert str(calls[1].url) == "https://generativelanguage.googleapis.com/v1beta/models/fixture:streamGenerateContent?alt=sse"
+    assert calls[1].headers["x-goog-api-key"] == "synthetic-key"
     assert "synthetic-key" not in repr(result) and "synthetic private prompt" not in repr(backend.calls)
 
 
@@ -103,7 +113,7 @@ def test_rejected_stream_never_redirects_or_replays(fixture, status, code):
     transport, calls = transport_fixture(b"synthetic private response", status, {"Location": "https://elsewhere.test/"})
     result = run(fixture, backend, transport)
     assert result.code == code and result.metrics.reconciliation_required
-    assert len(calls) == 1 and backend.calls[-1][1]["p_action"] == "cancel"
+    assert len(calls) == 2 and backend.calls[-1][1]["p_action"] == "cancel"
     assert result.text is None and "synthetic private response" not in repr(result)
 
 
@@ -113,7 +123,7 @@ def test_total_tokens_above_ceiling_withholds_text_and_keeps_usage_unknown(fixtu
     result = run(fixture, backend, transport)
     assert result.code == "TOKEN_CEILING_EXCEEDED" and result.text is None
     assert result.metrics.observed_usage.total_tokens == 151 and result.metrics.reconciliation_required
-    assert backend.calls[-1][1]["p_cost_status"] == "unknown" and len(calls) == 1
+    assert backend.calls[-1][1]["p_cost_status"] == "unknown" and len(calls) == 2
 
 
 def test_missing_health_denies_before_reservation(fixture):
@@ -140,6 +150,8 @@ def test_cancellation_while_awaiting_response_headers(fixture):
         backend = Backend()
 
         async def handler(request):
+            if request.url.path.endswith(":countTokens"):
+                return httpx.Response(200, json={"totalTokens": 2})
             try:
                 cancel.set()
                 await asyncio.sleep(60)
@@ -147,7 +159,7 @@ def test_cancellation_while_awaiting_response_headers(fixture):
                 closed.set()
 
         result = await rehearse_claimed_gemini(*fixture, rpc=backend, claim_query=backend.query,
-            transport=httpx.MockTransport(handler), cancel=cancel)
+            transport=httpx.MockTransport(handler), cancel=cancel, record_token_count=backend.record_count)
         assert result.code == "PROVIDER_STREAM_CANCELLED" and result.metrics.dispatch_attempted
         assert closed.is_set() and result.metrics.reconciliation_required
         assert backend.calls[-1][1]["p_action"] == "cancel"
@@ -206,9 +218,30 @@ def test_expired_lease_during_stream_does_not_return_text(fixture):
 
     def handler(request):
         nonlocal offset
+        if request.url.path.endswith(":countTokens"):
+            return httpx.Response(200, json={"totalTokens": 2})
         offset = timedelta(seconds=25)
         return httpx.Response(200, content=GEMINI, headers={"Content-Type": "text/event-stream"})
 
     result = run(fixture, backend, httpx.MockTransport(handler), clock=clock)
     assert result.code == "CREDENTIAL_LEASE_EXPIRED" and result.metrics.reconciliation_required
     assert result.text is None and backend.calls[-1][1]["p_action"] == "cancel"
+
+def test_count_without_evidence_recorder_cannot_dispatch(fixture):
+    backend = Backend()
+    transport, calls = transport_fixture()
+    result = asyncio.run(rehearse_claimed_gemini(*fixture, rpc=backend, claim_query=backend.query,
+                                                 transport=transport))
+    assert result.code == "TOKEN_EVIDENCE_UNAVAILABLE"
+    assert not result.metrics.dispatch_attempted and result.text is None
+    assert len(calls) == 1 and calls[0].url.path.endswith(":countTokens")
+
+
+def test_expired_lease_after_count_prevents_generation(fixture):
+    backend = Backend()
+    transport, calls = transport_fixture()
+    def clock():
+        return datetime.now(UTC) + timedelta(seconds=25 if backend.evidence else 0)
+    result = run(fixture, backend, transport, clock=clock)
+    assert result.code == "CREDENTIAL_LEASE_EXPIRED" and not result.metrics.dispatch_attempted
+    assert len(calls) == 1 and calls[0].url.path.endswith(":countTokens")

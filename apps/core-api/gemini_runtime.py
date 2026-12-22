@@ -55,6 +55,7 @@ async def _cancellable(operation: Callable[[], Awaitable[T]], cancel: asyncio.Ev
 async def rehearse_claimed_gemini(
     request: ExecutionRequest, candidate: RouteCandidate, health: Mapping[HealthScope, AccountHealth],
     *, rpc: TrustedQuotaRPC, claim_query: ClaimQuery, transport: httpx.MockTransport,
+    record_token_count: RecordTokenCount | None = None,
     cancel: asyncio.Event | None = None, clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> RehearsalResult:
     """Exercise the full Gemini claim/stream/accounting boundary on fixtures.
@@ -67,7 +68,8 @@ async def rehearse_claimed_gemini(
     if type(transport) is not httpx.MockTransport or not callable(claim_query):
         raise RuntimeErrorCode("LIVE_EXECUTION_DISABLED")
     return await _execute_claimed_gemini(request, candidate, health, rpc=rpc,
-        claim_query=claim_query, transport=transport, cancel=cancel, clock=clock)
+        claim_query=claim_query, transport=transport, cancel=cancel, clock=clock,
+        record_token_count=record_token_count)
 
 
 def _live_scope(request: ExecutionRequest, candidate: RouteCandidate) -> bool:
@@ -288,6 +290,10 @@ async def _execute_claimed_gemini(
                         if measured is not None and measured.input_tokens>bound:
                             raise RuntimeErrorCode("TOKEN_CEILING_EXCEEDED")
                         check_cancel()
+                        # Counting and recording can outlive a short credential lease.
+                        # Never mark the generation effect after that lease expires.
+                        if (grant.claimed_until - clock()).total_seconds() <= 0.5:
+                            raise RuntimeErrorCode("CREDENTIAL_LEASE_EXPIRED")
                         if live and before_dispatch is not None:
                             await before_dispatch()
                             check_cancel()

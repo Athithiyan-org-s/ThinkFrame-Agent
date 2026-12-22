@@ -76,7 +76,14 @@ def test_duplicate_and_oversized_body(api):
 def test_disabled_and_unauthenticated(api, monkeypatch):
     client, calls, auth = api
     monkeypatch.setenv("PYTHON_GEMINI_BYOK_ENABLED", "false")
-    assert client.get(URL).status_code == 404
+    # Saving and verification are disabled. Status and revocation stay available.
+    assert client.put(URL, json={"revision": 0, "api_key": KEY}).status_code == 404
+    assert client.post(URL, json={"revision": 0}).status_code == 404
+    assert not calls and not auth
+    assert client.get(URL).json() == EMPTY
+    assert len(calls) == 1 and calls[0][2] == "get"
+    calls.clear()
+    auth.clear()
     monkeypatch.setenv("PYTHON_GEMINI_BYOK_ENABLED", "true")
     assert client.get(URL, headers={"Authorization": ""}).status_code == 401
     assert not calls and not auth

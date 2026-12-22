@@ -225,13 +225,14 @@ def test_knowledge_ingestion_search_memory_and_confirmed_forget(web):
     assert any(body.get('method') == 'vector' for _, _, _, body in calls)
 
 
-def test_gemini_credentials_never_render_and_owner_only(web, monkeypatch):
+def test_gemini_credentials_never_render_and_require_reviewed_actor(web, monkeypatch):
     client, calls, state = web
     login(client)
     monkeypatch.setenv('PYTHON_GEMINI_BYOK_ENABLED', 'true')
     path = BASE + '/ai-settings'
     assert 'type="password"' in client.get(path).text
-    assert post(client, path + '/save', revision='0', api_key=SECRET).status_code == 303
+    assert post(client, path + '/save', revision='0', api_key=SECRET).status_code == 403
+    assert post(client, path + '/save', actor=USER, revision='0', api_key=SECRET).status_code == 303
     response = client.get(path)
     assert 'pending verification' in response.text and SECRET not in response.text
     state['bad_gemini'] = True
@@ -241,7 +242,7 @@ def test_gemini_credentials_never_render_and_owner_only(web, monkeypatch):
     state['role'] = 'member'
     assert post(client, path + '/disconnect', revision='1', confirm='yes').status_code == 403
     state['role'] = 'owner'
-    assert post(client, path + '/disconnect', revision='1', confirm='yes').status_code == 303
+    assert post(client, path + '/disconnect', actor=USER, revision='1', confirm='yes').status_code == 303
     assert client.get('/app/models/detail?provider=openrouter&model_id=fixture%2Fhub-alpha%3Afree').status_code == 404
     assert not any(path == '/v1/models/detail' for _, path, _, _ in calls)
 
