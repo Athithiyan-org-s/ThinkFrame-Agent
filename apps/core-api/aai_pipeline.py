@@ -448,12 +448,30 @@ class PlanValidator:
         return validation_results
 
 
+class PlanReceiptError(Exception):
+    """The worker cannot match a planning acknowledgement to its write."""
+
+
 class PlanPersistence:
     """Persists plan revisions and metadata."""
 
     def __init__(self, integrations: ExecutorIntegrations, *, required: bool = False):
         self.required = required
         self._integrations = integrations
+
+    def _confirm(self, receipt, row_key, **expected):
+        if not self.required:
+            return
+        if (not isinstance(receipt, dict) or receipt.get("state") != "recorded"
+                or not isinstance(receipt.get(row_key), str)
+                or any(type(receipt.get(k)) is not type(v) or receipt[k] != v
+                       for k, v in expected.items())):
+            raise PlanReceiptError()
+        try:
+            if not UUID(receipt[row_key]).int:
+                raise PlanReceiptError()
+        except ValueError:
+            raise PlanReceiptError() from None
 
     async def save_plan(self, plan: StructuredPlan, intent: Optional["IntentAssessment"] = None) -> str:
         """Save a plan (creates initial revision) through the authoritative RPCs.
@@ -474,7 +492,7 @@ class PlanPersistence:
                 "reasoning": intent.reasoning,
             }
         try:
-            await self._integrations.record_structured_plan(
+            receipt = await self._integrations.record_structured_plan(
                 objective_id=plan.objective_id,
                 plan_id=plan.plan_id,
                 steps=plan.steps,
@@ -484,6 +502,8 @@ class PlanPersistence:
                 status=getattr(plan.status, "value", str(plan.status)),
                 intent=intent_dict,
             )
+            self._confirm(receipt, "plan_id", plan_id_str=plan.plan_id, workspace_id=plan.workspace_id,
+                          actor_id=plan.actor_id, objective_id=plan.objective_id, status=plan.status.value)
         except Exception:
             if self.required:
                 raise
@@ -498,7 +518,7 @@ class PlanPersistence:
             change_reason="Initial plan creation",
         )
         try:
-            await self._integrations.record_plan_revision(
+            receipt = await self._integrations.record_plan_revision(
                 plan_id=plan.plan_id,
                 revision_number=revision.revision_number,
                 steps=revision.steps,
@@ -506,10 +526,11 @@ class PlanPersistence:
                 changed_by=revision.changed_by,
                 change_reason=revision.change_reason,
             )
+            self._confirm(receipt, "revision_id", plan_id=plan.plan_id, revision_number=revision.revision_number)
         except Exception:
             if self.required:
                 raise
-        return revision.revision_id
+        return receipt["revision_id"] if self.required else revision.revision_id
 
     async def save_revision(
         self,
@@ -529,7 +550,7 @@ class PlanPersistence:
             change_reason=change_reason,
         )
         try:
-            await self._integrations.record_plan_revision(
+            receipt = await self._integrations.record_plan_revision(
                 plan_id=plan.plan_id,
                 revision_number=revision_number,
                 steps=plan.steps,
@@ -537,10 +558,11 @@ class PlanPersistence:
                 changed_by=changed_by,
                 change_reason=change_reason,
             )
+            self._confirm(receipt, "revision_id", plan_id=plan.plan_id, revision_number=revision.revision_number)
         except Exception:
             if self.required:
                 raise
-        return revision
+        return replace(revision, revision_id=receipt["revision_id"]) if self.required else revision
 
     async def save_agent_identities(
         self,
@@ -551,7 +573,7 @@ class PlanPersistence:
         agent_ids = []
         for agent in agents:
             try:
-                await self._integrations.record_agent_identity(
+                receipt = await self._integrations.record_agent_identity(
                     plan_id=plan.plan_id,
                     agent_id=agent.agent_id,
                     role=agent.role,
@@ -560,6 +582,7 @@ class PlanPersistence:
                     budget_tokens=agent.budget_tokens,
                     budget_vram_mb=agent.budget_vram_mb,
                 )
+                self._confirm(receipt, "identity_id", plan_id=plan.plan_id, agent_id=agent.agent_id, role=agent.role)
             except Exception:
                 if self.required:
                     raise
@@ -569,12 +592,13 @@ class PlanPersistence:
     async def save_dependency_graph(self, graph: DependencyGraph) -> str:
         """Save dependency graph through the authoritative RPC."""
         try:
-            await self._integrations.record_dependency_graph(
+            receipt = await self._integrations.record_dependency_graph(
                 plan_id=graph.plan_id,
                 nodes=graph.nodes,
                 edges=[list(edge) for edge in graph.edges],
                 topological_order=graph.topological_order,
             )
+            self._confirm(receipt, "graph_id", plan_id=graph.plan_id)
         except Exception:
             if self.required:
                 raise
@@ -583,7 +607,7 @@ class PlanPersistence:
     async def save_root_budget(self, budget: RootBudget) -> str:
         """Save root budget through the authoritative RPC."""
         try:
-            await self._integrations.record_root_budget(
+            receipt = await self._integrations.record_root_budget(
                 plan_id=budget.plan_id,
                 budget_id=budget.budget_id,
                 total_tokens=budget.total_tokens,
@@ -593,6 +617,8 @@ class PlanPersistence:
                 shared_reserve_tokens=budget.shared_reserve_tokens,
                 shared_reserve_vram_mb=budget.shared_reserve_vram_mb,
             )
+            self._confirm(receipt, "budget_id", plan_id=budget.plan_id, total_tokens=budget.total_tokens,
+                          total_vram_mb=budget.total_vram_mb)
         except Exception:
             if self.required:
                 raise

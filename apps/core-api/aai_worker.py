@@ -41,7 +41,7 @@ import httpx
 from worker_secret import worker_secret
 from durable_worker import DurableWorker, JobFailure, WorkerRPC, WorkerStore
 from objective_intake import ObjectiveRecord
-from aai_pipeline import AAIOrchestrator
+from aai_pipeline import AAIOrchestrator, PlanReceiptError
 from aai_execution import AAIExecutionEngine, ExecutionReceiptError
 from autonomous_executor_integrations import ExecutorIntegrations
 
@@ -151,23 +151,25 @@ async def read_worker_objective(
     )
     response.raise_for_status()
     row = response.json()
-    if not isinstance(row, dict) or row.get("id") is None:
+    if row is None:
         return None
-    intake = row.get("intake") if isinstance(row.get("intake"), dict) else None
-    objective_text = ""
-    if isinstance(intake, dict):
-        instructions = intake.get("instructions")
-        if isinstance(instructions, str):
-            objective_text = instructions
+    if (not isinstance(row, dict) or
+            (row.get("id"), row.get("workspace_id"), row.get("actor_id")) !=
+            (str(objective_id), str(workspace), str(actor))):
+        raise JobFailure("AAI_OBJECTIVE_SCOPE_MISMATCH")
+    if "cancelled_at" not in row:
+        raise JobFailure("AAI_OBJECTIVE_INVALID")
+    if row["cancelled_at"] is not None:
+        raise JobFailure("AAI_OBJECTIVE_CANCELLED")
+    intake = row.get("intake")
     version = row.get("version")
+    if (type(version) is not int or version < 1 or not isinstance(intake, dict)
+            or not isinstance(intake.get("instructions"), str)
+            or not intake["instructions"].strip()):
+        raise JobFailure("AAI_OBJECTIVE_INVALID")
     return ObjectiveRecord(
-        id=str(row["id"]),
-        workspace_id=str(row.get("workspace_id") or workspace),
-        actor_id=str(row.get("actor_id") or actor),
-        version=int(version) if isinstance(version, int) and version >= 1 else 1,
-        objective_text=objective_text,
-        state=None,
-        intake=intake,
+        id=row["id"], workspace_id=row["workspace_id"], actor_id=row["actor_id"],
+        version=version, objective_text=intake["instructions"], intake=intake,
     )
 
 
@@ -293,6 +295,8 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
             bundle = await orchestrator.prepare_execution(
                 objective, str(job.workspace_id), str(job.actor_id)
             )
+        except PlanReceiptError:
+            raise JobFailure("AAI_PLAN_UNCONFIRMED") from None
         except httpx.HTTPStatusError as exc:
             code = exc.response.status_code
             raise JobFailure("AAI_PLAN_RPC_REJECTED", retryable=code >= 500 or code == 429) from None

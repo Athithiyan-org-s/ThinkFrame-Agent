@@ -1,0 +1,91 @@
+"""Exercise the trusted worker's objective and planning RPC boundaries offline."""
+import asyncio
+import json
+from uuid import uuid4
+
+import httpx
+import pytest
+
+from aai_pipeline import AAIOrchestrator, PlanPersistence, PlanReceiptError, PlanStatus, StructuredPlan
+from aai_worker import read_worker_objective
+from autonomous_executor_integrations import ExecutorIntegrations
+from durable_worker import JobFailure
+
+
+def read(changes):
+    workspace, actor, objective = uuid4(), uuid4(), uuid4()
+
+    def respond(request):
+        assert json.loads(request.content) == dict(p_workspace=str(workspace), p_actor=str(actor),
+                                                  p_objective_id=str(objective))
+        row = dict(workspace_id=str(workspace), actor_id=str(actor), id=str(objective),
+                   version=3, intake={"instructions": "Count these words"}, cancelled_at=None)
+        row.update(changes)
+        return httpx.Response(200, json=row)
+
+    async def run():
+        async with httpx.AsyncClient(base_url="https://example.test", transport=httpx.MockTransport(respond)) as client:
+            return await read_worker_objective(client, {}, workspace, actor, objective)
+    return asyncio.run(run())
+
+
+def test_scoped_retained_objective():
+    assert read({}).version == 3
+
+
+@pytest.mark.parametrize("changed", [
+    {"actor_id": None}, {"workspace_id": str(uuid4())}, {"id": str(uuid4())},
+    {"version": True}, {"version": None}, {"cancelled_at": "2026-12-21T00:00:00Z"},
+    {"intake": None}, {"intake": {"instructions": "    "}},
+])
+def test_invalid_scope_or_cancelled_objective_cannot_be_planned(changed):
+    with pytest.raises(JobFailure) as failure:
+        read(changed)
+    assert not failure.value.retryable
+
+
+@pytest.mark.parametrize("fault", [None, "structured_plan", "plan_revision", "dependency_graph",
+                                   "root_budget", "agent_identity"])
+def test_required_planning_receipts(fault):
+    workspace, actor = uuid4(), uuid4()
+    step = dict(id="first", capability="text_stats", depends_on=[], estimated_tokens=1)
+    plan = StructuredPlan(str(uuid4()), str(uuid4()), str(workspace), str(actor),
+                          [step], {"first": []}, 1, 0, status=PlanStatus.validated)
+    revision = str(uuid4())
+    receipts = {
+        "structured_plan": dict(plan_id=str(uuid4()), plan_id_str=plan.plan_id,
+                                workspace_id=str(workspace), actor_id=str(actor),
+                                objective_id=plan.objective_id, status="validated"),
+        "plan_revision": dict(revision_id=revision, revision_number=1),
+        "dependency_graph": dict(graph_id=str(uuid4())),
+        "root_budget": dict(budget_id=str(uuid4()), total_tokens=1, total_vram_mb=0),
+        "agent_identity": dict(identity_id=str(uuid4()), role="text_stats",
+                               agent_id=f"agent_{plan.plan_id[:8]}_0"),
+    }
+    calls = []
+
+    def respond(request):
+        name = request.url.path.split("/record_")[-1]
+        calls.append(name)
+        assert json.loads(request.content)["p_plan_id"] == plan.plan_id
+        data = {"state": "recorded", "plan_id": plan.plan_id, **receipts[name]}
+        if name == fault:
+            data["plan_id_str" if name == "structured_plan" else "plan_id"] = str(uuid4())
+        return httpx.Response(200, json=data)
+
+    async def run():
+        async with httpx.AsyncClient(base_url="https://example.test", transport=httpx.MockTransport(respond)) as client:
+            scope = ExecutorIntegrations(client, {}, workspace, actor)
+            store = PlanPersistence(scope, required=True)
+            graph, budget, agents = AAIOrchestrator(scope)._build_execution_objects(plan)
+            assert await store.save_plan(plan) == revision
+            await store.save_dependency_graph(graph)
+            await store.save_root_budget(budget)
+            await store.save_agent_identities(plan, agents)
+    if fault:
+        with pytest.raises(PlanReceiptError):
+            asyncio.run(run())
+        assert calls[-1] == fault
+    else:
+        asyncio.run(run())
+        assert calls == list(receipts)
