@@ -230,7 +230,7 @@ export function workspaceConnectors(parent:HTMLElement,workspace:string,actor:st
         button(node,'Read current '+d.name+' status',()=>readStatus(entry));
         if(allows(entry,'start')&&!c.credential_stored&&(entry.id==='github'||c.identity_label===null))button(node,'Review browser connection',()=>prepare(entry,'connect'));
         if(entry.id==='github'&&allows(entry,'reauthorize')&&c.credential_stored&&c.credential_revision!==null)button(node,'Review same-account credential rotation',()=>prepare(entry,'reauthorize'));
-        if(identityConnector===entry.id&&identity?.revision===c.revision){
+        if(identityConnector===entry.id&&identity&&identity.revision===c.revision){
           const base=identity;text(node,'Current public identity: '+(base.login??base.researcher??'Not linked'));
           if(entry.id==='github'&&base.login){
             text(node,'Public repositories: '+(base.public_repos??'Not reported'));

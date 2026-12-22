@@ -37,7 +37,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from offline_api import Bearer
 
@@ -1818,6 +1818,32 @@ class ReleaseQuery(BaseModel):
     id: UUID
 
 
+class SwitchAttempt(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    attempt: int = Field(ge=1, le=3)
+    requested: AwareDatetime
+    published: AwareDatetime | None
+    expired: bool
+
+
+class SwitchHistory(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    context_bound: bool
+    attempts: list[SwitchAttempt] = Field(max_length=3)
+
+    @field_validator("attempts")
+    @classmethod
+    def newest_first(cls, attempts):
+        ids = [row.attempt for row in attempts]
+        if ids != sorted(set(ids), reverse=True):
+            raise ValueError("Invalid residency history")
+        return attempts
+
+
+class RunSwitchHistory(SwitchHistory):
+    run_id: UUID
+
+
 async def _resident_preview(context, text, *, selection=False):
     router = ModelRouter(None, await get_compute_optimizer())
     decision = await router.route_model("general", text, 1, str(context.workspace), str(context.actor))
@@ -1850,7 +1876,7 @@ def install_autonomous_executor_routes(app, credentials, authenticated_user, cli
     async def transition(command: TransitionQuery, authorization: Bearer):
         return await resolve(command, authorization)
 
-    @app.post("/v1/autonomous/model-history")
+    @app.post("/v1/autonomous/model-history", response_model=RunSwitchHistory)
     async def history(command: ReleaseQuery, authorization: Bearer):
         origin, headers = credentials(authorization)
         if not local_database(origin):
@@ -1858,9 +1884,10 @@ def install_autonomous_executor_routes(app, credentials, authenticated_user, cli
         try:
             async with asyncio.timeout(10), client(origin) as upstream:
                 await authenticated_user(upstream, headers)
-                return await rpc(upstream, headers, "read_residency_history", {
+                history = await rpc(upstream, headers, "read_residency_history", {
                     "p_workspace": str(command.workspace_id), "p_id": str(command.id),
-                }, dict)
+                }, SwitchHistory)
+                return RunSwitchHistory(run_id=command.id, **history.model_dump())
         except (TimeoutError, httpx.HTTPError, ValueError):
             raise HTTPException(503, "Transition evidence unavailable") from None
 

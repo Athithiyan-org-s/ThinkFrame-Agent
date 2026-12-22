@@ -299,6 +299,37 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                             }
                             return@launch
                         }
+                        if (operation == "history") {
+                            val history = JSONObject(api.templateCommand(workspace, routeActor, "modelHistory",
+                                JSONObject().put("id", previous)))
+                            require(history.get("run_id") == previous)
+                            val bound = history.get("context_bound") as Boolean
+                            val rows = history.getJSONArray("attempts")
+                            require(rows.length() <= 3)
+                            var limit = 4
+                            val attempts = (0 until rows.length()).joinToString("\n") { index ->
+                                val row = rows.getJSONObject(index)
+                                val attempt = row.get("attempt") as Int
+                                require(attempt in 1 until limit)
+                                limit = attempt
+                                val published = row.get("published")
+                                require(published == JSONObject.NULL || (published is String && published.isNotBlank()))
+                                val expired = row.get("expired") as Boolean
+                                val state = when {
+                                    published != JSONObject.NULL -> "selection published"
+                                    expired -> "lease expired without confirmation"
+                                    else -> "awaiting publication"
+                                }
+                                "Attempt $attempt · $state"
+                            }
+                            require(api.approvalIdentity() == routeActor)
+                            currentCoroutineContext().ensureActive()
+                            if (currentOwner === owner && intake === retained && id == target && runId == previous) {
+                                runNotice = attempts.ifEmpty { "No worker switch recorded." } + "\n" +
+                                    (if (bound) "Listener profile bound." else "No listener profile bound.")
+                            }
+                            return@launch
+                        }
                         if (operation == "releases") {
                             val rows = JSONArray(api.templateCommand(workspace, routeActor, "modelReleases",
                                 JSONObject().put("id", previous)))
@@ -343,6 +374,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                         if (currentOwner === owner && intake === retained && id == target)
                             runNotice = if (dispatch) "Submission unconfirmed. Check local runs before retrying."
                                 else if (prepare) "Switch unconfirmed. Check local model fit before retrying."
+                                else if (operation == "history") "Model handoff history unavailable."
                                 else if (operation == "releases") "Release evidence unavailable. Try again."
                                 else "Run update unavailable. Refresh to check its state."
                     } finally {
@@ -378,6 +410,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
             if (runNotice.isNotEmpty()) Text(runNotice)
             if (runId.isNotEmpty()) {
                 SelectionContainer { Text("Local run $runId · " + label(runState)) }
+                Button({ modelCommand("history") }, enabled = !pending) { Text("Check model handoff") }
                 Button({ modelCommand("read") }, enabled = !pending) { Text("Refresh local result") }
                 if (!terminal) Button({ modelCommand("cancel") }, enabled = !pending) { Text("Cancel local run") }
                 if (terminal || runState == "reconciliation_required")

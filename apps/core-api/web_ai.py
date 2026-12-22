@@ -120,6 +120,26 @@ def record(value: object) -> dict:
     return value
 
 
+def model_handoff(value, run_id):
+    history = record(value)
+    if history.get("run_id") != run_id or type(history.get("context_bound")) is not bool:
+        bad_core()
+    labels = []
+    previous = 4
+    for row in rows(history.get("attempts"), 3):
+        attempt = row.get("attempt")
+        if (type(attempt) is not int or not 1 <= attempt < previous
+                or type(row.get("expired")) is not bool or "published" not in row
+                or (row["published"] is not None and not isinstance(row["published"], str))):
+            bad_core()
+        previous = attempt
+        status = ("selection published" if row["published"] is not None else
+                  "lease expired without confirmation" if row["expired"] else "awaiting publication")
+        labels.append(f"Attempt {attempt} · {status}")
+    binding = "Listener profile bound." if history["context_bound"] else "No listener profile bound."
+    return '<p>' + e((". ".join(labels) or "No worker switch recorded") + ". " + binding) + '</p>'
+
+
 def bound(value: object, workspace: str, identifier: str | None = None) -> dict:
     row = record(value)
     if row.get("workspace_id") != workspace or (identifier is not None and row.get("id") != identifier):
@@ -2166,6 +2186,10 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 if not isinstance(answer, str):
                     bad_core()
                 content += '<pre>' + e(answer) + '</pre>'
+            try:
+                content += model_handoff(await invoke(session, 'POST', '/v1/autonomous/model-history', lookup), run_id)
+            except HTTPException:
+                content += '<p>Model handoff history unavailable.</p>'
             if job['state'] not in ('running', 'queued'):
                 try:
                     receipts = rows(await invoke(session, 'POST', '/v1/autonomous/model-releases',

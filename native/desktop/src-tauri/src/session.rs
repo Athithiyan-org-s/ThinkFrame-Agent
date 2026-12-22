@@ -427,10 +427,10 @@ pub(crate) async fn desktop_request(window:WebviewWindow,state:State<'_,DesktopS
             }
             "/v1/autonomous/model-transition"
         },
-        "modelReleases"=>{
+        "modelReleases"|"modelHistory"=>{
             if payload.as_object().is_none_or(|fields|fields.len()!=1)
                 || !payload["id"].as_str().is_some_and(uuid){return Err(INVALID.into());}
-            "/v1/autonomous/model-releases"
+            if resource=="modelHistory" {"/v1/autonomous/model-history"} else {"/v1/autonomous/model-releases"}
         },
         "objectiveModelFit"=>{
             if payload.as_object().is_none_or(|fields|fields.len()!=1)

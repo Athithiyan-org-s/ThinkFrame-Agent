@@ -100,6 +100,39 @@ function runs(rows:Row[],resource:string){
     if(["queued","running"].includes(row.state)){
       button(node,"Cancel run",async()=>show(await call(resource,{operation:"cancel",id:row.id})));
     }
+    if(resource==="local"){
+      const workspace=space.value,owner=actor;
+      const status=document.createElement("p");
+      status.setAttribute("role","status");
+      const current=()=>status.isConnected && workspace===space.value && owner===actor;
+      button(node,"Check model handoff",async()=>{
+        if(!current()||status.getAttribute("aria-busy")==="true")return;
+        status.setAttribute("aria-busy","true");
+        status.textContent="Checking model handoff…";
+        try{
+          const data=await call("modelHistory",{id:row.id});
+          if(!current())return;
+          if(data?.run_id!==row.id||typeof data.context_bound!=="boolean"||
+             !Array.isArray(data.attempts)||data.attempts.length>3)throw Error();
+          let previous=4;
+          const lines=data.attempts.map((item:Row)=>{
+            if(!Number.isInteger(item.attempt)||item.attempt<1||item.attempt>=previous||
+               typeof item.expired!=="boolean"||(item.published!==null&&
+               (typeof item.published!=="string"||!Number.isFinite(Date.parse(item.published)))))throw Error();
+            previous=item.attempt;
+            return "Attempt "+item.attempt+" · "+(item.published!==null?"selection published":
+              item.expired?"lease expired without confirmation":"awaiting publication");
+          });
+          status.textContent=(lines.join(". ")||"No worker switch recorded")+". "+
+            (data.context_bound?"Listener profile bound.":"No listener profile bound.");
+        }catch{
+          if(current())status.textContent="Model handoff history unavailable for this run.";
+        }finally{
+          status.removeAttribute("aria-busy");
+        }
+      });
+      node.append(status);
+    }
     if(resource==="local" && ["succeeded","failed","cancelled","reconciliation_required"].includes(row.state)){
       const workspace=space.value,owner=actor;
       const release=document.createElement("p");

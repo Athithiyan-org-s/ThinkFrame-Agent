@@ -54,7 +54,7 @@ def route_allowed(method: str, path: str, command: dict | None = None) -> bool:
             return os.getenv("THINKFRAME_GRPC_GEMINI_CHAT_ENABLED") == "true"
         if path in {"/v1/autonomous/model-route", "/v1/autonomous/model-prepare",
                     "/v1/autonomous/model-transition", "/v1/autonomous/model-dispatch",
-                    "/v1/autonomous/model-releases", "/v1/local/chat","/v1/local/chat-stream","/v1/local/context-chat","/v1/local/runs","/v1/local/routes"}:
+                    "/v1/autonomous/model-releases", "/v1/autonomous/model-history", "/v1/local/chat","/v1/local/chat-stream","/v1/local/context-chat","/v1/local/runs","/v1/local/routes"}:
             return os.getenv("THINKFRAME_GRPC_LOCAL_AI_ENABLED") == "true"
         return path in _POST or (_RUN.fullmatch(path) is not None and path.endswith("/cancel"))
     if method == "PATCH":

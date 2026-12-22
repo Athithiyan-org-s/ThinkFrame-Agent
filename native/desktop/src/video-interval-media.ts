@@ -77,7 +77,7 @@ export async function videoIntervalMedia(parent:HTMLElement,workspace:string,act
       const result=await bridge({operation:'video_intervals',job_id:job,action:ordinal?'export':'read',consent:false,...(ordinal?{interval:ordinal}:{})});
       if(!current())return;
       validate(result,workspace,actor,job);if(previous && !sameSource(previous,result))throw Error();
-      let prepared:{artifact:Row;bytes:Uint8Array;evidence:string}|undefined;
+      let prepared:{artifact:Row;bytes:Uint8Array<ArrayBuffer>;evidence:string}|undefined;
       if(ordinal){
         const artifact=result.export;
         if(!artifact || artifact.ordinal!==ordinal || artifact.checkpoint_sha256!==checkpoint?.sha256)throw Error();

@@ -131,7 +131,7 @@ export async function captionMedia(parent:HTMLElement,workspace:string,actor:str
     const value=await bridge({operation:'caption_regeneration',job_id:job.id,action,consent:action==='adopt',...settings});
     if(!current())throw Error();requireScope(value);return value;
   }
-  function save(artifact:Row,bytes:Uint8Array){
+  function save(artifact:Row,bytes:Uint8Array<ArrayBuffer>){
     if(!current())return;
     const link=document.createElement('a'),url=URL.createObjectURL(new Blob([bytes],{type:artifact.mime}));
     link.download=artifact.filename;link.href=url;parent.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);

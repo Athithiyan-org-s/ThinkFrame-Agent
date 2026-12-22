@@ -78,7 +78,7 @@ export async function streamingCaptionMedia(parent:HTMLElement,workspace:string,
       if(!current())return;
       validate(result,workspace,actor,job);
       if(previous && !sameSource(previous,result))throw Error();
-      let prepared:{bytes:Uint8Array;artifact:Row;caption:string}|undefined;
+      let prepared:{bytes:Uint8Array<ArrayBuffer>;artifact:Row;caption:string}|undefined;
       if(ordinal){
         const artifact=result.export;
         if(!artifact || artifact.ordinal!==ordinal || artifact.format!==format || artifact.checkpoint_sha256!==checkpoint?.sha256)throw Error();

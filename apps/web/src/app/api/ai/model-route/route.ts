@@ -69,11 +69,13 @@ export async function POST(request: Request) {
       return Response.json({ state: data.state }, { headers });
     }
     if (operation === 'history') {
-      if (typeof data?.context_bound !== 'boolean' || !Array.isArray(data.attempts) ||
+      if (data?.run_id !== command.id || typeof data.context_bound !== 'boolean' || !Array.isArray(data.attempts) ||
           data.attempts.length > 3) return unavailable(502);
+      let previous = 4;
       const attempts = data.attempts.map((row: Record<string, unknown>) => {
-        if (![1, 2, 3].includes(Number(row.attempt)) || typeof row.expired !== 'boolean' ||
-            (row.published !== null && typeof row.published !== 'string')) throw Error();
+        if (typeof row.attempt !== 'number' || !Number.isInteger(row.attempt) || row.attempt < 1 || row.attempt >= previous || typeof row.expired !== 'boolean' ||
+            (row.published !== null && (typeof row.published !== 'string' || !Number.isFinite(Date.parse(row.published))))) throw Error();
+        previous = row.attempt;
         return { attempt: Number(row.attempt), expired: row.expired, published: row.published !== null };
       });
       return Response.json({ bound: data.context_bound, attempts }, { headers });

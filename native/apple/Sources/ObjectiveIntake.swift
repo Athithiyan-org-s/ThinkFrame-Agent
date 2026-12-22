@@ -1,5 +1,33 @@
 import SwiftUI
 
+private struct ModelHandoff: Decodable {
+    struct Attempt: Decodable {
+        let attempt: Int
+        let expired: Bool
+        let published: String?
+    }
+    let run_id: UUID
+    let context_bound: Bool
+    let attempts: [Attempt]
+
+    func summary() throws -> String {
+        var limit = 4
+        var lines: [String] = []
+        for item in attempts {
+            guard (1..<limit).contains(item.attempt), item.published?.isEmpty != true else {
+                throw APIError.invalidResponse
+            }
+            limit = item.attempt
+            let state = item.published != nil ? "selection published" :
+                (item.expired ? "lease expired without confirmation" : "awaiting publication")
+            lines.append("Attempt \(item.attempt) · " + state)
+        }
+        if lines.isEmpty { lines.append("No worker switch recorded.") }
+        lines.append(context_bound ? "Listener profile bound." : "No listener profile bound.")
+        return lines.joined(separator: "\n")
+    }
+}
+
 private struct LocalRoutePreview: Decodable {
     let engine, device: String
     let input_tokens, output_reserved, context_limit: Int
@@ -419,6 +447,9 @@ struct ObjectiveIntake: View {
         if let dispatch, dispatchActor == saved.actor_id {
             Text("Local run · " + label(dispatch.state))
             Text(dispatch.id.uuidString).textSelection(.enabled)
+            Button("Check model handoff") {
+                localOperation(saved, version: version, operation: "history")
+            }
             Button("Refresh local result") {
                 localOperation(saved, version: version, operation: "read")
             }
@@ -451,7 +482,7 @@ struct ObjectiveIntake: View {
         } else {
             guard let previous, dispatchActor == saved.actor_id else { return }
             values = ["id": previous.id.uuidString.lowercased()]
-            if operation != "releases" { values["operation"] = operation }
+            if operation != "releases" && operation != "history" { values["operation"] = operation }
         }
         switchReview = nil; localPreview = nil
         notice = "Contacting the local execution service…"
@@ -474,6 +505,17 @@ struct ObjectiveIntake: View {
                     transitionMessage = "Switch requested. Waiting for the supervisor…"
                     transition = ModelTransition(id: receipt.transition_id, actor: saved.actor_id,
                                                  objective: saved.id, version: version)
+                    return
+                }
+                if operation == "history" {
+                    let data = try await api.templateCommand(workspace, saved.actor_id, "modelHistory", values)
+                    let history = try JSONDecoder().decode(ModelHandoff.self, from: data)
+                    guard history.run_id == previous?.id,
+                          try await api.approvalIdentity() == saved.actor_id else { throw APIError.invalidResponse }
+                    guard !Task.isCancelled, generation == epoch, view?.id == saved.id,
+                          view?.actor_id == saved.actor_id, view?.version == version,
+                          saved.id == UUID(uuidString: id), dispatch?.id == previous?.id else { return }
+                    notice = try history.summary()
                     return
                 }
                 if operation == "releases" {
