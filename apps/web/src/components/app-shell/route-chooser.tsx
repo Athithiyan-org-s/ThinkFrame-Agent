@@ -362,7 +362,7 @@ export default function RouteChooser({ workspace }: { workspace: string }) {
         Previewing uses workspace services only. Reviewed graphs support bounded
         sequential dependencies, parallel branches and multi-parent joins.
         Each model, tool or knowledge node has its own exact approval and shares
-        the root objective's resource limits.
+        the root objective’s resource limits.
       </p>
       <form
         onChange={() => {

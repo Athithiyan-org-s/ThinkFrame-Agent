@@ -1,5 +1,7 @@
 'use client';
 
+import { hasNoAsciiControls } from '@/lib/text-controls';
+
 import { useEffect, useRef, useState } from 'react';
 import { captionView, type CaptionView } from '@/lib/workflows';
 import { captionOrigin, sameCaptionLimits } from '@/lib/caption-contracts';
@@ -115,7 +117,7 @@ export default function CaptionPanel({ workspace, actor, job, generatedSha256, s
   const firstCue = Math.min(cuePage, pageCount - 1) * 32;
   const textBytes = texts.reduce((total, text) => total + new TextEncoder().encode(text).length, 0);
   const textValid = !!view && texts.length <= view.limits.max_cues && textBytes <= view.limits.max_bytes && texts.every((text) => text.trim().length > 0 && new TextEncoder().encode(text).length <= 384 &&
-    !/[\u0000-\u001f\u007f<>&]/u.test(text) && !text.includes('-->'));
+    hasNoAsciiControls(text) && !/[<>&]/u.test(text) && !text.includes('-->'));
   return <details>
     <summary>Caption text revisions and private SRT/WebVTT export</summary>
     <p>Text edits preserve their selected generated timing track and remain labelled user-edited. Independently generated tracks require the separate receipt review below; neither operation verifies subtitle alignment.</p>

@@ -25,9 +25,9 @@ export default function ProjectTaskDependencies({ workspace, actor, board, revis
     {task.dependents.length > 0 && <details><summary>Tasks that depend on this task</summary>
       <ul>{task.dependents.map((id) => <li key={id}>{label(id)}</li>)}</ul></details>}
     {task.reopen_blocked_by.length > 0 && <p>Reopening is blocked by active or completed dependent work: {task.reopen_blocked_by.map(label).join('; ')}</p>}
-    <p>Task relationships do not authorize AI execution. State changes and dependency edits use the server's current policy.</p>
+    <p>Task relationships do not authorize AI execution. State changes and dependency edits use the server’s current policy.</p>
     {task.can_edit_dependencies && <fieldset disabled={busy}>
-      <legend>Review this task's prerequisites</legend>
+      <legend>Review this task’s prerequisites</legend>
       <p>{selected.length} of {limit} prerequisites selected. Cycles and current task state are checked atomically by the server.</p>
       {tasks.filter((item) => item.id !== task.id).map((item) => <label key={item.id} style={{ display: 'block' }}>
         <input type="checkbox" checked={selected.includes(item.id)}

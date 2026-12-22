@@ -1,3 +1,4 @@
+import { hasNoAsciiControls } from './text-controls';
 import { z } from 'zod';
 
 const id = z.string().uuid();
@@ -7,7 +8,7 @@ const revision = z.number().int().min(0).max(2147483647);
 const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const amount = z.string().regex(/^(0|[1-9][0-9]{0,27})$/);
 const signed = z.string().regex(/^(0|-?[1-9][0-9]{0,27})$/);
-const text = (maximum: number) => z.string().min(1).max(maximum).regex(/^[^\x00-\x1f\x7f]+$/);
+const text = (maximum: number) => z.string().min(1).max(maximum).refine(hasNoAsciiControls);
 const currency = z.enum(['USD', 'EUR', 'GBP', 'INR']);
 const taxInformation = z.object({
   jurisdiction: text(80).nullable().optional(), reference: text(80).nullable().optional(), note: text(240).nullable().optional(),

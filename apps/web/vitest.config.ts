@@ -1,6 +1,8 @@
 import { defineConfig } from 'vitest/config';
 import { fileURLToPath } from 'node:url';
 export default defineConfig({
+  // Next builds preserve JSX for SWC. Vitest must still use the React automatic runtime.
+  esbuild: { jsx: "automatic" },
   test: {
     environment: 'jsdom',
     setupFiles: ['./vitest.setup.ts'],

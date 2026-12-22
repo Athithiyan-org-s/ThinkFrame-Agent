@@ -1,3 +1,4 @@
+import { hasNoAsciiControls } from './text-controls';
 import { z } from 'zod';
 
 export const entitlementFeatures = ['chat', 'comparisons', 'agents', 'knowledge', 'workflows', 'tools',
@@ -24,7 +25,7 @@ export const entitlementLimits = z.object({ daily_jobs: whole.max(100000), month
   member_daily_jobs: whole.max(100000), concurrent_jobs: whole.max(128), local_input_tokens_monthly: whole,
   local_output_tokens_monthly: whole, gemini_tokens_monthly: whole, media_jobs_monthly: whole.max(3100000),
   cpu_time_reserved_ms_monthly: whole, gpu_time_reserved_ms_monthly: whole }).strict();
-export const entitlementDefinition = z.object({ plan_id: identifier, name: z.string().trim().min(1).max(80).regex(/^[^\x00-\x1f\x7f]+$/),
+export const entitlementDefinition = z.object({ plan_id: identifier, name: z.string().trim().min(1).max(80).refine(hasNoAsciiControls),
   seat_limit: whole.min(1).max(100000), member_limit: whole.min(1).max(100000), max_period_days: whole.min(1).max(366),
   features, limits: entitlementLimits }).strict().refine((value) => value.member_limit >= value.seat_limit);
 const renewal = { period_days: whole.min(1).max(366), renewal_mode: z.enum(['manual', 'automatic']),

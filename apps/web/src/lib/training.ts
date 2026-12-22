@@ -1,3 +1,4 @@
+import { hasNoAsciiControls } from './text-controls';
 import { z } from 'zod';
 
 const sha = z.string().regex(/^[a-f0-9]{64}$/);
@@ -29,7 +30,7 @@ export const trainingProfile = z.object({
   retention_hours: z.number().int().min(24).max(168),
   runtime: z.object({ torch: z.enum(['2.9.1', '2.9.1+cpu', '2.9.1+cu128']), transformers: z.literal('4.57.1'), safetensors: z.literal('0.6.2') }).strict(),
   expires_at: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/).refine((value) => Number.isFinite(Date.parse(value))),
-  review_reference: z.string().min(1).max(200).regex(/^[^\x00-\x1f\x7f]+$/), approved_for_training: z.literal(true),
+  review_reference: z.string().min(1).max(200).refine(hasNoAsciiControls), approved_for_training: z.literal(true),
 }).strict();
 export type TrainingProfile = z.infer<typeof trainingProfile>;
 const trainingRoute = z.object({

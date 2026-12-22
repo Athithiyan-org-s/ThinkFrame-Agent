@@ -1,10 +1,11 @@
+import { hasNoAsciiControls } from './text-controls';
 import { z } from 'zod';
 import { templateManifest } from './library';
 
 const uuid = z.string().uuid();
 const sha = z.string().regex(/^[a-f0-9]{64}$/);
 const base = { id: uuid, publisher: uuid, source_id: uuid, source_revision: z.number().int().min(1).max(100),
-  fingerprint: sha, listing_revision: z.number().int().min(0).max(2147483646), consent: z.literal(true), reason: z.string().trim().min(1).max(200).regex(/^[^\x00-\x1f\x7f]+$/) };
+  fingerprint: sha, listing_revision: z.number().int().min(0).max(2147483646), consent: z.literal(true), reason: z.string().trim().min(1).max(200).refine(hasNoAsciiControls) };
 const share = { recipients: z.array(uuid).max(25), group_id: uuid.nullable(), group_revision: z.number().int().positive().nullable(),
   members_digest: sha.nullable(), expires_at: z.string().datetime({ offset: true }).nullable() };
 export const marketplaceChange = z.union([
