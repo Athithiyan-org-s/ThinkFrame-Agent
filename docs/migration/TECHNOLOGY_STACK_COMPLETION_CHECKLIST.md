@@ -1402,3 +1402,19 @@ bounded dependency execution offline, and expose the existing actor-scoped
 switch history alongside release receipts on all clients. Keep publication
 and context binding distinct from physical memory release. Reject foreign
 or stale results and preserve provider and migration gates.
+
+### PR #90 · 2026-12-23 · In Progress
+
+- S1-07, S2-02/04, S5-01 — `5d5b990b` restored Python planning and worker imports and removed duplicate or unawaited route registration calls. `08573654` checks the credential lease again after Gemini token evidence. Rehearsal uses a mock transport and requires an evidence recorder. No live provider was called.
+- S5-01/02, AAI-02–08 — `e57c9271` requires matching step receipts before releasing descendants, records skipped dependencies and rejects duplicate or malformed draft receipts. `37e6042a` checks retained actor, objective, workspace, version and cancellation on worker reads. Required plan, revision, graph, budget and agent writes must return matching receipts. This does not make separate RPC calls transactional.
+- S3-02/04, S7-01–04, AAI-08/09 — `58c63237` adds run-bound switch evidence, refreshes the Core OpenAPI snapshot and aligns the local gRPC route with Go. Next.js, Python compatibility, Tauri, SwiftUI and Compose distinguish selection publication, lease expiry and context binding. This depends on the existing residency history migration. A published selection does not prove physical memory reclamation.
+- S2-02/04, S3-04 — `60bc88ad` repairs dashboard guards and exercises the same-origin auth handlers with synthetic sessions. `0352361c` preserves control-character filtering, fixes the post-build JSX test configuration and checks the authenticated Go handoff route.
+
+Local evidence through `0352361c` used Python 3.12 and the pinned Core requirements.
+942 Python tests passed, including the opt-in Chromium test, plus 34 subtests.
+337 web tests passed. The hosted-only catalog fixture accounts for 16 skips.
+The standard Go gateway suite, Python gRPC route checks, desktop TypeScript
+and Vite build passed. Next.js built with synthetic local settings and warnings.
+The native shells and device behavior, real database grants and recovery,
+GPU execution, authorized live Gemini acceptance and external release gates
+remain unverified. No SQL changes, hosted migration, merge or deployment.

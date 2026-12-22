@@ -37,6 +37,13 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-23 · In Progress · PR #90.** From `3a86cb29` through `0352361c`,
+Core startup, scoped worker planning receipts, dependency release, strict-free
+credential expiry checks and run-specific model handoff history advanced.
+The [stack checklist](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--2026-12-23--in-progress)
+records local tests and remaining gates. Batch 02 still requires broader mixed
+dependency and source handling. No phase or batch was promoted to Verified.
+
 Implementation status describes source and integration coverage in [draft PR #90](https://github.com/Athithiyan-org-s/ThinkFrame-Agent/pull/90). Historical acceptance evidence follows this table. The [integration record](migration/INTEGRATION_IMPLEMENTATION.md) lists commits, migrations, dependencies and rollback.
 
 **Single frontend (implemented, pending verification).** The local launcher starts
