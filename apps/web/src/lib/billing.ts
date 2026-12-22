@@ -95,7 +95,7 @@ const event = z.object({
   action: z.enum(['subscribe', 'cancel', 'draft', 'issue', 'void', 'adjust', 'reverse_adjustment',
     'define_entitlements', 'withdraw_entitlements', 'subscribe_entitlements', 'suspend_entitlements',
     'cancel_entitlements', 'restore_entitlements', 'renew_entitlements', 'expire_entitlements', 'configure_entitlement_renewal']),
-  created_at: timestamp, details: z.record(z.unknown()),
+  created_at: timestamp, details: z.record(z.string(), z.unknown()),
 }).strict();
 const receipt = z.object({
   id, revision: revision.min(1), action: z.enum(['subscribe', 'cancel', 'draft', 'issue', 'void', 'adjust', 'reverse_adjustment']),
@@ -120,7 +120,7 @@ function canonical(value: unknown): string {
   return '{' + Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
     .map(([key, item]) => JSON.stringify(key) + ':' + canonical(item)).join(',') + '}';
 }
-async function hash(bytes: Uint8Array) {
+async function hash(bytes: Uint8Array<ArrayBuffer>) {
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (value) => value.toString(16).padStart(2, '0')).join('');
 }
 function bytes(value: unknown) { return new TextEncoder().encode(canonical(value)); }

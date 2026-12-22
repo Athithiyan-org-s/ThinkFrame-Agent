@@ -1,13 +1,20 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
+import { useSessionRoute } from '../auth-session-test-helper';
 import userEvent from '@testing-library/user-event';
 
-const { auth, createSupabaseBrowserClient } = vi.hoisted(() => {
-  const auth = { signUp: vi.fn(), resend: vi.fn() };
-  return { auth, createSupabaseBrowserClient: vi.fn(() => ({ auth })) };
+beforeEach(useSessionRoute);
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
 });
 
-vi.mock('@/server/supabase/browser', () => ({ createSupabaseBrowserClient }));
+const { auth, createSupabaseServerClient } = vi.hoisted(() => {
+  const auth = { signUp: vi.fn(), resend: vi.fn() };
+  return { auth, createSupabaseServerClient: vi.fn(() => ({ auth })) };
+});
+
+vi.mock('@/server/supabase/server', () => ({ createSupabaseServerClient }));
 
 import Signup from './page';
 
@@ -77,7 +84,7 @@ describe('signup form', () => {
     expect(screen.getByRole('alert').textContent).toMatch(
       /passwords do not match/i,
     );
-    expect(createSupabaseBrowserClient).not.toHaveBeenCalled();
+    expect(createSupabaseServerClient).not.toHaveBeenCalled();
   });
 
   it('offers verification resend after registration is submitted', async () => {

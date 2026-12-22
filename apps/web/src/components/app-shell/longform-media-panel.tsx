@@ -4,6 +4,10 @@ import { useEffect, useRef, useState } from 'react';
 import { longformView, sameLongformSource, type LongformView } from '@/lib/longform-media';
 import { streamingCaptionView, sameStreamingCaptionSource, type StreamingCaptionView } from '@/lib/streaming-captions';
 
+function isStreaming(view: LongformView | StreamingCaptionView): view is StreamingCaptionView {
+  return 'schema' in view && view.schema === 'thinkframe.streaming-captions.v2';
+}
+
 export default function LongformMediaPanel({ workspace, actor, job, streaming = false }: { workspace: string; actor: string; job: string; streaming?: boolean }) {
   const [view, setView] = useState<LongformView | StreamingCaptionView>();
   const [busy, setBusy] = useState(false);
@@ -26,7 +30,7 @@ export default function LongformMediaPanel({ workspace, actor, job, streaming = 
   async function send(ordinal?: number, format?: 'srt' | 'vtt') {
     if (!active.current || request.current || document.visibilityState !== 'visible') return;
     const previous = view;
-    const checkpoint = ordinal && previous?.chunks[ordinal - 1]?.attempts.find((item) => item.state === 'published');
+    const checkpoint = ordinal ? previous?.chunks[ordinal - 1]?.attempts.find((item) => item.state === 'published') : undefined;
     if (ordinal && (!previous?.source_current || !checkpoint || !format)) return;
     const controller = new AbortController(); request.current = controller; setBusy(true); setDownload(undefined);
     try {
@@ -38,8 +42,8 @@ export default function LongformMediaPanel({ workspace, actor, job, streaming = 
       if (!response.ok) throw Error();
       const result = (streaming ? streamingCaptionView : longformView).parse((await response.json()).data);
       if (result.workspace_id !== workspace || result.actor_id !== actor || result.job_id !== job ||
-        (previous && (streaming ? !('schema' in previous) || !('schema' in result) ||
-          !sameStreamingCaptionSource(previous, result) : !sameLongformSource(previous, result)))) throw Error();
+        (previous && (streaming ? !isStreaming(previous) || !isStreaming(result) ||
+          !sameStreamingCaptionSource(previous, result) : isStreaming(previous) || isStreaming(result) || !sameLongformSource(previous, result)))) throw Error();
       let artifact: typeof download;
       if (ordinal) {
         const value = result.export;

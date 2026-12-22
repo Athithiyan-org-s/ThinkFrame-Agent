@@ -63,7 +63,7 @@ const KnowledgeLifecyclePanel = forwardRef<KnowledgeLifecycleHandle, { workspace
       if (page) { setBefore(page.before); setPages(page.pages); }
       if (result.source) { setExpiry(result.source.expires_at); setSourceKind(result.source.source_kind); setSourceId(result.source.source_id); }
       if (body.action !== 'citation') setOrdinal(0);
-      if (mutation || body.action === 'read' && recovery?.source_id === body.source_id && recovery.source_kind === body.source_kind ||
+      if (mutation || body.action === 'read' && recovery && recovery.source_id === body.source_id && recovery.source_kind === body.source_kind ||
         body.action === 'list' && recovery && result.history.some((item) => item.command_id === recovery.command_id && item.source_id === recovery.source_id && item.source_kind === recovery.source_kind)) setRecovery(undefined);
       if (mutation && onChanged) void onChanged().catch(() => { /* The independently confirmed receipt remains visible. */ });
       setNotice(mutation ? 'Exact lifecycle receipt confirmed. The source below is the current server state; a replayed historical receipt may precede later changes or deletion.' :

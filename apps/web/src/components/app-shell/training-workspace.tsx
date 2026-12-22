@@ -39,7 +39,7 @@ export default function TrainingWorkspace({ workspace, actor, canStart }: { work
     const body = parsed.data;
     if (['review', 'submit'].includes(body.action) && (!canStart || recovery || unreleased)) return;
     if (body.action === 'submit' && (!confirmed || !exact || exact.job_id !== body.id || exact.decision_digest !== body.decision_digest || Date.parse(exact.profile.expires_at) <= Date.now())) return;
-    if (['cancel', 'erase'].includes(body.action) && (recovery || !changeConfirmed || change?.job.id !== body.id || change.action !== body.action)) return;
+    if (['cancel', 'erase'].includes(body.action) && (recovery || !changeConfirmed || !change || change.job.id !== body.id || change.action !== body.action)) return;
     const mutation = ['submit', 'cancel', 'erase'].includes(body.action);
     const controller = new AbortController(); pending.current = { binding, controller };
     setBusy(true); setConfirmed(false); setChangeConfirmed(false); setNotice('Reading the authoritative training ledger…');

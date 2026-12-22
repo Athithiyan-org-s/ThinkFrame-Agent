@@ -40,7 +40,7 @@ function request(
 ) {
   return new Request(url, {
     method,
-    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    headers: { Origin: origin, 'X-ThinkFrame-Actor': user, 'Content-Type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
 }
@@ -89,6 +89,15 @@ describe('Gemini BYOK settings route', () => {
     expect(options.redirect).toBe('error');
   });
 
+  it('rejects missing or changed actors before a credential mutation', async () => {
+    const write = request('PUT', { revision: 0, api_key: key });
+    write.headers.delete('X-ThinkFrame-Actor');
+    expect((await PUT(write)).status).toBe(409);
+    write.headers.set('X-ThinkFrame-Actor', workspace);
+    expect((await PUT(write)).status).toBe(409);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it('denies cross-origin writes and missing authorization', async () => {
     expect(
       (
@@ -110,6 +119,7 @@ describe('Gemini BYOK settings route', () => {
         method: 'PUT',
         headers: {
           Origin: 'https://app.example.test',
+          'X-ThinkFrame-Actor': user,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ revision: 0, api_key: key }),
@@ -127,7 +137,7 @@ describe('Gemini BYOK settings route', () => {
     const forged = { revision: 0, api_key: key, user_id: user };
     expect((await PUT(request('PUT', forged))).status).toBe(400);
     vi.stubEnv('PYTHON_GEMINI_BYOK_ENABLED', 'false');
-    expect((await GET(request())).status).toBe(404);
+    expect((await PUT(request('PUT', { revision: 0, api_key: key }))).status).toBe(404);
     expect(fetcher).not.toHaveBeenCalled();
   });
 

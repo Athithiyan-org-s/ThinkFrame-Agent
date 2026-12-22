@@ -39,8 +39,8 @@ export default function BillingPanel({ workspace }: { workspace: string }) {
   const [notice, setNotice] = useState('');
   const [selected, setSelected] = useState<BillingOffer>();
   const [download, setDownload] = useState<{ url: string; name: string }>();
-  const generation = useRef(0), abort = useRef<AbortController>(), working = useRef(false);
-  const currentWorkspace = useRef(workspace), downloadURL = useRef<string>();
+  const generation = useRef(0), abort = useRef<AbortController | undefined>(undefined), working = useRef(false);
+  const currentWorkspace = useRef(workspace), downloadURL = useRef<string | undefined>(undefined);
   currentWorkspace.current = workspace;
   useEffect(() => {
     generation.current += 1;

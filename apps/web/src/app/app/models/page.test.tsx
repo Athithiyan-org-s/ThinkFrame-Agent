@@ -43,9 +43,7 @@ describe('read-only model catalog preview', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<ModelsPage />);
 
-    expect(screen.getByRole('status')).toHaveTextContent(
-      'Loading model catalog',
-    );
+    expect(screen.getByText(/Loading model catalog/)).toHaveAttribute('role', 'status');
     expect(
       await screen.findByRole('heading', { name: candidate.displayName }),
     ).toBeVisible();

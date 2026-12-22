@@ -3,7 +3,7 @@ import { render, screen } from '@testing-library/react';
 import ModulePlaceholder from './page';
 
 vi.mock('@/server/supabase/server', () => ({
-  createSupabaseServerClient: vi.fn(),
+  createSupabaseServerClient: vi.fn(async () => ({ auth: { getUser: async () => ({ data: { user: null } }) } })),
 }));
 vi.mock('next/headers', () => ({ cookies: vi.fn() }));
 vi.mock('@/server/ai/python-offline', () => ({
@@ -14,8 +14,6 @@ describe('planned module placeholders', () => {
   it.each([
     ['agents', 'Agents', 'Phase 06'],
     ['agent-teams', 'Agent teams', 'Phase 07'],
-    ['knowledge', 'Knowledge', 'Phase 08'],
-    ['integrations', 'Integrations', 'Phase 09'],
     ['workflows', 'Workflows', 'Phase 10'],
     ['activity', 'Activity', 'Phase 12'],
   ])(
@@ -42,4 +40,8 @@ describe('planned module placeholders', () => {
       ).toHaveAttribute('href', '/app');
     },
   );
+});
+
+it.each(['knowledge', 'integrations'])('requires a verified account before rendering %s', async (module) => {
+  expect(await ModulePlaceholder({ params: Promise.resolve({ module }) })).toBeNull();
 });
