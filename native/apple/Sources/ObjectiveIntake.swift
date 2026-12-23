@@ -1,5 +1,44 @@
 import SwiftUI
 
+private struct DeliverablePage: Decodable {
+    struct Item: Decodable {
+        let workspace_id, actor_id, objective_id, plan_id: UUID
+        let title, status: String
+        let publication_receipt_digest: String?
+        let steps_succeeded, steps_total: Int?
+    }
+    let workspace_id, actor_id, objective_id: UUID
+    let version: Int
+    let at_limit: Bool
+    let items: [Item]
+
+    func summary() throws -> String {
+        guard items.count <= 50 else { throw APIError.invalidResponse }
+        var lines: [String] = []
+        if at_limit { lines.append("Only the latest 50 records were checked.") }
+        if items.isEmpty { lines.append("No recent results to display.") }
+        for item in items {
+            guard item.workspace_id == workspace_id, item.actor_id == actor_id, item.objective_id == objective_id,
+                  ["published", "draft"].contains(item.status) else { throw APIError.invalidResponse }
+            var line = item.title + " · " + item.status + " · plan " + item.plan_id.uuidString
+            if let total = item.steps_total {
+                guard (1...50).contains(total), let passed = item.steps_succeeded,
+                      (0...total).contains(passed) else { throw APIError.invalidResponse }
+                line += " · \(passed) of \(total) linked steps succeeded"
+            }
+            if item.status == "published" {
+                guard let receipt = item.publication_receipt_digest, receipt.utf8.count == 64,
+                      receipt.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else {
+                    throw APIError.invalidResponse
+                }
+                line += " · receipt " + receipt
+            }
+            lines.append(line)
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
 private struct ModelHandoff: Decodable {
     struct Attempt: Decodable {
         let attempt: Int
@@ -198,7 +237,7 @@ struct ObjectiveIntake: View {
             TextField("Saved objective ID", text: $id)
                 .onChange(of: id) { _, _ in resetDispatch(); notice = ""; view = nil; proposals = []; evaluations = []; answers = [:]; launch = nil }
             Button("Read objective and history") { send("read") }.disabled(UUID(uuidString: id) == nil)
-            if !notice.isEmpty { Text(notice) }
+            if !notice.isEmpty { Text(verbatim: notice).textSelection(.enabled) }
             if let view, view.workspace_id == workspace, view.id == UUID(uuidString: id), let version = view.version {
                 dispatchControls(view, version: version)
                     .accessibilityHint("Checks the saved objective without running it or reserving capacity.")
@@ -444,6 +483,11 @@ struct ObjectiveIntake: View {
                 localOperation(saved, version: version, operation: "dispatch", token: token)
             }
         }
+        if saved.state == "ready_for_planning" || saved.state == "clarification_required" {
+            Button("Review recent results across plans") {
+                localOperation(saved, version: version, operation: "deliverables")
+            }
+        }
         if let dispatch, dispatchActor == saved.actor_id {
             Text("Local run · " + label(dispatch.state))
             Text(dispatch.id.uuidString).textSelection(.enabled)
@@ -479,6 +523,8 @@ struct ObjectiveIntake: View {
                   previous?.active != true else { return }
             values = ["objective_id": saved.id.uuidString.lowercased(), "objective_version": version,
                       "route_token": token, "confirmed": true]
+        } else if operation == "deliverables" {
+            values = ["objective_id": saved.id.uuidString.lowercased(), "version": version]
         } else {
             guard let previous, dispatchActor == saved.actor_id else { return }
             values = ["id": previous.id.uuidString.lowercased()]
@@ -489,6 +535,18 @@ struct ObjectiveIntake: View {
         pending = Task {
             defer { if generation == epoch { pending = nil } }
             do {
+                if operation == "deliverables" {
+                    let data = try await api.templateCommand(workspace, saved.actor_id, "deliverables", values)
+                    let page = try JSONDecoder().decode(DeliverablePage.self, from: data)
+                    guard page.workspace_id == workspace, page.actor_id == saved.actor_id,
+                          page.objective_id == saved.id, page.version == version,
+                          try await api.approvalIdentity() == saved.actor_id else { throw APIError.invalidResponse }
+                    guard generation == epoch, !Task.isCancelled, view?.id == saved.id,
+                          view?.actor_id == saved.actor_id, view?.version == version,
+                          saved.id == UUID(uuidString: id) else { return }
+                    notice = try page.summary()
+                    return
+                }
                 if operation == "prepare" {
                     struct Receipt: Decodable { let state, transition_id: String }
                     let data = try await api.templateCommand(workspace, saved.actor_id, "modelPrepare", values)
@@ -563,6 +621,10 @@ struct ObjectiveIntake: View {
                 notice = operation == "dispatch" ? "Refresh the local result to check execution." : ""
             } catch {
                 if generation == epoch && !Task.isCancelled {
+                    if operation == "deliverables" {
+                        notice = "Results unavailable. Refresh the saved objective."
+                        return
+                    }
                     notice = operation == "prepare"
                         ? "Switch outcome unknown. Check local model fit before another action."
                         : "Could not confirm the operation. Check local run history before retrying."

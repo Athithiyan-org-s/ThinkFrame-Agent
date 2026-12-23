@@ -216,6 +216,43 @@ function objectiveIntake(){
     const dispatch=document.createElement("div");
     view.append(fit,dispatch);
     const sameObjective=()=>current()&&fit.isConnected&&id.value.trim().toLowerCase()===result.id;
+    if(["ready_for_planning","clarification_required"].includes(result.state)){
+      const evidence=document.createElement("div");
+      evidence.setAttribute("role","status");
+      button(view,"Review recent results across plans",async()=>{
+        if(!sameObjective())return;
+        evidence.textContent="Checking saved results…";
+        try{
+          const data=await call("deliverables",{objective_id:result.id,version:result.version});
+          if(!sameObjective())return;
+          const scoped=(row:Row)=>row.workspace_id===workspace&&row.actor_id===owner&&row.objective_id===result.id;
+          if(!scoped(data)||data.version!==result.version||typeof data.at_limit!=="boolean"||
+            !Array.isArray(data.items)||data.items.length>50)throw Error();
+          const lines=data.items.map((item:Row)=>{
+            if(!scoped(item)||typeof item.title!=="string"||typeof item.plan_id!=="string"||
+              !["draft","published"].includes(item.status))throw Error();
+            let line=item.title+" · "+item.status+" · plan "+item.plan_id;
+            if(item.steps_total!==undefined){
+              if(!Number.isInteger(item.steps_total)||!Number.isInteger(item.steps_succeeded)||
+                item.steps_succeeded<0||item.steps_succeeded>item.steps_total||item.steps_total>50)throw Error();
+              line+=" · "+item.steps_succeeded+" of "+item.steps_total+" linked steps succeeded";
+            }
+            if(item.status==="published"){
+              if(!/^[a-f0-9]{64}$/.test(item.publication_receipt_digest))throw Error();
+              line+=" · receipt "+item.publication_receipt_digest;
+            }
+            return line;
+          });
+          evidence.replaceChildren();
+          if(data.at_limit)text(evidence,"Only the latest 50 records were checked.");
+          if(!lines.length)text(evidence,"No recent results to display.");
+          for(const line of lines)text(evidence,line).style.overflowWrap="anywhere";
+        }catch{
+          if(sameObjective())evidence.textContent="Results unavailable. Refresh the saved objective.";
+        }
+      });
+      view.append(evidence);
+    }
     let review=0;
     async function watchSwitch(transition_id:string,version:number){
       const observing=()=>sameObjective()&&review===version;

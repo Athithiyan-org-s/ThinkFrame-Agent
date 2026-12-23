@@ -20,6 +20,36 @@ import java.util.UUID
 private fun JSONArray?.objects(): List<JSONObject> =
     if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }
 
+private fun deliverableSummary(page: JSONObject, workspace: String, actor: String, id: String, version: Int): String {
+    fun scoped(item: JSONObject) = item.get("workspace_id") == workspace &&
+        item.get("actor_id") == actor && item.get("objective_id") == id
+    require(scoped(page) && page.get("version") == version)
+    val items = page.getJSONArray("items")
+    require(items.length() <= 50)
+    val lines = mutableListOf<String>()
+    if (page.get("at_limit") as Boolean) lines.add("Only the latest 50 records were checked.")
+    if (items.length() == 0) lines.add("No recent results to display.")
+    for (item in items.objects()) {
+        val status = item.get("status") as String
+        require(scoped(item) && status in setOf("draft", "published"))
+        val plan = UUID.fromString(item.getString("plan_id"))
+        var line = (item.get("title") as String) + " · $status · plan $plan"
+        if (item.has("steps_total")) {
+            val total = item.get("steps_total") as Int
+            val passed = item.get("steps_succeeded") as Int
+            require(total in 1..50 && passed in 0..total)
+            line += " · $passed of $total linked steps succeeded"
+        }
+        if (status == "published") {
+            val receipt = item.getString("publication_receipt_digest")
+            require(receipt.matches(Regex("[a-f0-9]{64}")))
+            line += " · receipt $receipt"
+        }
+        lines.add(line)
+    }
+    return lines.joinToString("\n")
+}
+
 private fun label(value: String) = value.replace('_', ' ')
 
 @Composable
@@ -128,7 +158,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
             var runId by remember(owner, target, routeActor) { mutableStateOf("") }
             var runState by remember(owner, target, routeActor) { mutableStateOf("") }
             var answer by remember(owner, target, routeActor) { mutableStateOf("") }
-            var runNotice by remember(owner, target, routeActor) { mutableStateOf("") }
+            var runNotice by remember(owner, target, version, routeActor) { mutableStateOf("") }
             var routeNotice by remember(owner, target, version, routeActor) { mutableStateOf("") }
             LaunchedEffect(owner, target, version, routeActor, tracking) {
                 val ticket = tracking ?: return@LaunchedEffect
@@ -299,6 +329,15 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                             }
                             return@launch
                         }
+                        if (operation == "deliverables") {
+                            val page = JSONObject(api.templateCommand(workspace, routeActor, "deliverables",
+                                JSONObject().put("objective_id", target).put("version", version)))
+                            val summary = deliverableSummary(page, workspace, routeActor, target, version)
+                            require(api.approvalIdentity() == routeActor)
+                            currentCoroutineContext().ensureActive()
+                            if (currentOwner === owner && intake === retained && id == target) runNotice = summary
+                            return@launch
+                        }
                         if (operation == "history") {
                             val history = JSONObject(api.templateCommand(workspace, routeActor, "modelHistory",
                                 JSONObject().put("id", previous)))
@@ -374,6 +413,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                         if (currentOwner === owner && intake === retained && id == target)
                             runNotice = if (dispatch) "Submission unconfirmed. Check local runs before retrying."
                                 else if (prepare) "Switch unconfirmed. Check local model fit before retrying."
+                                else if (operation == "deliverables") "Results unavailable. Refresh the saved objective."
                                 else if (operation == "history") "Model handoff history unavailable."
                                 else if (operation == "releases") "Release evidence unavailable. Try again."
                                 else "Run update unavailable. Refresh to check its state."
@@ -407,7 +447,10 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                     dismissButton = { Button({ confirming = false }) { Text("Back") } }
                 )
             }
-            if (runNotice.isNotEmpty()) Text(runNotice)
+            if (state in setOf("ready_for_planning", "clarification_required")) {
+                Button({ modelCommand("deliverables") }, enabled = !pending) { Text("Review recent results across plans") }
+            }
+            if (runNotice.isNotEmpty()) SelectionContainer { Text(runNotice) }
             if (runId.isNotEmpty()) {
                 SelectionContainer { Text("Local run $runId · " + label(runState)) }
                 Button({ modelCommand("history") }, enabled = !pending) { Text("Check model handoff") }

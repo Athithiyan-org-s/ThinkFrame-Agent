@@ -1412,6 +1412,7 @@ class NativeApi(context: Context) {
                 "modelTransition"->"/v1/autonomous/model-transition"
                 "modelPrepare"->"/v1/autonomous/model-prepare"
                 "modelDispatch"->"/v1/autonomous/model-dispatch"
+                "deliverables"->"/v1/aai/deliverables"
                 "modelHistory"->"/v1/autonomous/model-history"
                 "modelReleases"->"/v1/autonomous/model-releases"
                 "localRoutes"->"/v1/local/routes"
