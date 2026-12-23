@@ -490,14 +490,18 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
         proposal_id: crypto.randomUUID(), version: open.version,
       })} key={workspace + ':' + id + ':' + open.version} workspace={workspace} objective={id} version={open.version} />
       <SandboxPermission key={workspace} workspace={workspace} />
-      <ObjectiveResults key={workspace + ':' + id} workspace={workspace} objective={id} />
+      {open.intake && ['ready_for_planning', 'clarification_required'].includes(open.state) &&
+        <ObjectiveResults key={workspace + ':' + id + ':' + open.version}
+          workspace={workspace} objective={id} version={open.version} />}
     </>}
   </details>;
 }
 
-type ObjectiveArtifact = { id: string; title: string; status: string; content: unknown; created_at: string; receipt?: string };
+type ObjectiveArtifact = {
+  plan_id: string; version: number; content_digest: string; steps_total?: number; steps_succeeded?: number;
+  id: string; title: string; status: string; content: unknown; created_at: string; receipt?: string };
 
-function ObjectiveResults({ workspace, objective }: { workspace: string; objective: string }) {
+function ObjectiveResults({ workspace, objective, version }: { workspace: string; objective: string; version: number }) {
   const [items, setItems] = useState<ObjectiveArtifact[]>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
@@ -516,7 +520,9 @@ function ObjectiveResults({ workspace, objective }: { workspace: string; objecti
       const response = await fetch('/api/ai/objective-results', {
         method: 'POST', cache: 'no-store', signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workspace_id: workspace, objective_id: objective, operation: item ? 'publish' : 'read', artifact_id: item?.id, limit: 25 }),
+        body: JSON.stringify({ workspace_id: workspace, objective_id: objective, version,
+          operation: item ? 'publish' : 'read', artifact_id: item?.id,
+          artifact_version: item?.version, content_digest: item?.content_digest }),
       });
       if (!response.ok) throw Error();
       const rows = await response.json();
@@ -542,8 +548,11 @@ function ObjectiveResults({ workspace, objective }: { workspace: string; objecti
     </button>
     {error && <p role="alert">Could not confirm the result. Refresh before retrying.</p>}
     {items?.length === 0 && <p role="status">No saved results for this objective yet.</p>}
+    {!!items?.length && <p>Recent results across plans for this objective. Publication records a receipt for one result.</p>}
     {items?.map(item => <details key={item.id}>
       <summary>{item.title} · {item.status} · {new Date(item.created_at).toLocaleString()}</summary>
+      <p>Plan <code>{item.plan_id}</code> · result version {item.version}</p>
+      {item.steps_total !== undefined && <p>{item.steps_succeeded} of {item.steps_total} linked steps succeeded.</p>}
       <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
         {JSON.stringify(item.content, null, 2)}
       </pre>

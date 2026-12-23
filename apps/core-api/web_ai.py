@@ -120,6 +120,37 @@ def record(value: object) -> dict:
     return value
 
 
+def deliverable_review(value, workspace, actor, objective, version):
+    page = record(value)
+    scope = (workspace, actor, objective)
+    def check_scope(item):
+        if (item.get("workspace_id"), item.get("actor_id"), item.get("objective_id")) != scope:
+            bad_core()
+    check_scope(page)
+    if type(page.get("version")) is not int or page["version"] != version or type(page.get("at_limit")) is not bool:
+        bad_core()
+    items = []
+    for item in rows(page.get("items"), 50):
+        check_scope(item)
+        plan = uid(item.get("plan_id"), upstream=True)
+        if item.get("status") not in ("draft", "published") or not isinstance(item.get("title"), str):
+            bad_core()
+        label = item["title"] + " · " + item["status"] + " · plan " + plan
+        if "steps_total" in item:
+            total, passed = item["steps_total"], item.get("steps_succeeded")
+            if type(total) is not int or type(passed) is not int or not 0 <= passed <= total <= 50:
+                bad_core()
+            label += f" · {passed} of {total} linked steps succeeded"
+        if item["status"] == "published":
+            receipt = item.get("publication_receipt_digest")
+            if not isinstance(receipt, str) or not re.fullmatch("[a-f0-9]{64}", receipt):
+                bad_core()
+            label += " · receipt " + receipt
+        items.append("<li>" + e(label) + "</li>")
+    limit = "<p>Only the latest 50 records were checked.</p>" if page["at_limit"] else ""
+    return limit + ("<ul>" + "".join(items) + "</ul>" if items else "<p>No recent results to display.</p>")
+
+
 def model_handoff(value, run_id):
     history = record(value)
     if history.get("run_id") != run_id or type(history.get("context_bound")) is not bool:
@@ -2050,6 +2081,9 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         elif operation in ('model_status', 'model_cancel'):
             exact(values, 'op', 'id', 'run_id')
             body['operation'] = 'read'
+        elif operation == 'deliverables':
+            exact(values, 'op', 'id', 'version')
+            body['operation'] = 'read'
         elif operation in ('read', 'model_route'):
             exact(values, 'op', 'id')
             body['operation'] = 'read'
@@ -2092,6 +2126,17 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         content = objective_intake_controls(request, workspace)
         content += '<h2>Saved objective</h2><p><code>' + e(identity) + '</code> · ' + e(
             result['state'].replace('_', ' ')) + ' · revision ' + str(version) + '</p>'
+        if result['state'] in ('ready_for_planning', 'clarification_required'):
+            content += action(request, path, fields_for('deliverables') + with_version, 'Review recent results across plans')
+        if operation == 'deliverables':
+            if integer(values['version'], 1, 16) != version:
+                raise HTTPException(409, 'Review the current revision')
+            try:
+                page = await invoke(session, 'POST', '/v1/aai/deliverables', {
+                    'workspace_id': workspace, 'objective_id': identity, 'version': version})
+                content += deliverable_review(page, workspace, str(session.user_id), identity, version)
+            except HTTPException:
+                content += '<p role="alert">Results unavailable. Refresh the objective before retrying.</p>'
         content += action(request, path, fields_for('model_route'), 'Check local model fit')
         if operation == 'model_route':
             preview = record(await invoke(session, 'POST', '/v1/autonomous/model-route',

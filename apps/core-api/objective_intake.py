@@ -902,11 +902,15 @@ async def read_objective(upstream, headers, actor, workspace_id, objective_id) -
             objective_text = instructions
     state = row.get("state")
     version = row.get("version")
+    if type(version) is not int or version < 1 or "cancelled_at" not in row:
+        raise HTTPException(502, "Invalid objective revision")
+    if row["cancelled_at"] is not None:
+        return None
     return ObjectiveRecord(
         id=str(row["id"]),
         workspace_id=str(row.get("workspace_id") or workspace_id),
         actor_id=str(row.get("actor_id") or actor),
-        version=int(version) if isinstance(version, int) and version >= 1 else 1,
+        version=version,
         objective_text=objective_text,
         state=state if isinstance(state, str) else None,
         intake=intake_raw if isinstance(intake_raw, dict) else None,

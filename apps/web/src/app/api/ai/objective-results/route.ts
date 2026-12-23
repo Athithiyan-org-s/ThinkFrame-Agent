@@ -15,6 +15,9 @@ export async function POST(request: Request) {
     const body = await boundedText(request, 32768);
     const command = JSON.parse(body);
     const publish = command.operation === 'publish';
+    if (!Number.isSafeInteger(command.version) || command.version < 1 ||
+        (publish && (!Number.isSafeInteger(command.artifact_version) || command.artifact_version < 1 ||
+          typeof command.content_digest !== 'string' || !/^[a-f0-9]{64}$/.test(command.content_digest)))) return unavailable(400);
     if ((publish ? typeof command.artifact_id !== 'string' : command.operation !== 'read') || typeof command.workspace_id !== 'string' ||
         typeof command.objective_id !== 'string') return unavailable(400);
     const supabase = await createSupabaseServerClient();
@@ -31,34 +34,35 @@ export async function POST(request: Request) {
         headers: { Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' },
       },
     );
-    const response = await call({ operation: 'read', workspace_id: command.workspace_id,
-      objective_id: command.objective_id, limit: publish ? 50 : command.limit });
+    const scope = { workspace_id: command.workspace_id, objective_id: command.objective_id, version: command.version };
+    // Core re-reads the ledger and checks the exact reviewed artifact before writing.
+    const response = await call(publish
+      ? { ...scope, operation: 'publish', artifact_id: command.artifact_id,
+          artifact_version: command.artifact_version, content_digest: command.content_digest }
+      : { ...scope, operation: 'read', limit: 50 });
     if (!response.ok) {
       await response.body?.cancel();
       return unavailable([400, 401, 403, 404, 409, 413, 429].includes(response.status) ? response.status : 503);
     }
-    const value = JSON.parse(await boundedText(response, 1024 * 1024));
-    if (!Array.isArray(value) || value.some(row => !row || row.actor_id !== user.id ||
-        row.workspace_id !== command.workspace_id || row.objective_id !== command.objective_id ||
-        typeof row.id !== 'string' || typeof row.title !== 'string')) return unavailable(502);
     if (publish) {
-      const item = value.find(row => row.id === command.artifact_id);
-      if (!item || !['draft', 'published'].includes(item.status)) return unavailable(409);
-      const upstream = await call({ operation: 'publish', workspace_id: command.workspace_id,
-        artifact_id: item.id });
-      if (!upstream.ok) {
-        await upstream.body?.cancel();
-        return unavailable(503);
-      }
-      const receipt = JSON.parse(await boundedText(upstream, 4096));
+      const receipt = JSON.parse(await boundedText(response, 4096));
       if (!['PUBLISHED', 'ALREADY_PUBLISHED'].includes(receipt.outcome) ||
-          (receipt.outcome === 'PUBLISHED' && receipt.artifact_id !== item.id) ||
-          typeof receipt.receipt_digest !== 'string' ||
+          receipt.artifact_id !== command.artifact_id || typeof receipt.receipt_digest !== 'string' ||
           !/^[a-f0-9]{64}$/.test(receipt.receipt_digest)) return unavailable(409);
-      return Response.json({ id: item.id, receipt: receipt.receipt_digest }, { headers });
+      return Response.json({ id: receipt.artifact_id, receipt: receipt.receipt_digest }, { headers });
     }
-    return Response.json(value.filter(row => ['draft', 'published'].includes(row.status))
-      .map(({ id, title, status, content, created_at, publication_receipt_digest }) => ({ id, title, status, content, created_at, receipt: publication_receipt_digest })), { headers });
+    const value = JSON.parse(await boundedText(response, 1024 * 1024));
+    if (!Array.isArray(value) || value.length > 50 || value.some(row => !row || row.actor_id !== user.id ||
+        row.workspace_id !== command.workspace_id || row.objective_id !== command.objective_id ||
+        typeof row.id !== 'string' || typeof row.title !== 'string' || typeof row.plan_id !== 'string' ||
+        !Number.isSafeInteger(row.version) || typeof row.content_digest !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(row.content_digest) || !['draft', 'published'].includes(row.status) ||
+        (row.status === 'published' && !/^[a-f0-9]{64}$/.test(row.publication_receipt_digest)))) return unavailable(502);
+    return Response.json(value.map(({ id, title, status, content, created_at, plan_id, version,
+      content_digest, steps_total, steps_succeeded, publication_receipt_digest }) => ({
+      id, title, status, content, created_at, plan_id, version, content_digest, steps_total, steps_succeeded,
+      receipt: publication_receipt_digest,
+    })), { headers });
   } catch {
     return unavailable(503);
   }

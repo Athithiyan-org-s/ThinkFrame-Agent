@@ -19,7 +19,9 @@ from typing import Any, Literal, Optional
 from uuid import UUID, uuid4
 
 import httpx
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
+from aai_deliverables import DeliverableQuery, project, publish, read_artifacts
+from local_run_contracts import local_database
 from pydantic import BaseModel, ConfigDict, Field
 
 try:  # redis is an optional dispatch-coordination dependency
@@ -1250,56 +1252,41 @@ def install_aai_execution_routes(
         except (TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError):
             raise HTTPException(503, "AAI execution requests unavailable") from None
 
-    class AAIOutputCommand(BaseModel):
-        model_config = ConfigDict(extra="forbid")
-        workspace_id: str
+    class AAIOutputCommand(DeliverableQuery):
         operation: Literal["read", "publish"]
-        objective_id: UUID | None = None
         artifact_id: UUID | None = None
-        limit: int | None = Field(default=None, ge=1, le=50)
+        artifact_version: int | None = Field(default=None, strict=True, ge=1, le=100)
+        content_digest: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
+        limit: int = Field(default=50, ge=1, le=50)
 
-    @app.post("/v1/aai/artifacts")
-    async def aai_artifacts(command: AAIOutputCommand, authorization: Bearer):
-        """Read the caller's deliverable artifacts for an objective, or publish
-        an owned draft artifact.
-
-        Publication is owner-authorized and produces an immutable receipt bound
-        to the published content. Artifacts outside the caller's scope are never
-        returned, and a published artifact is never re-published or resurrected
-        from a revoked state.
-        """
+    async def results(command, authorization, response, *, details):
+        response.headers["Cache-Control"] = "no-store"
         origin, headers = credentials(authorization)
-        try:
-            workspace = UUID(command.workspace_id)
-        except ValueError:
-            raise HTTPException(400, "Invalid workspace identifier") from None
-
-        if command.operation == "read":
-            if command.objective_id is None:
-                raise HTTPException(400, "Objective identity is required")
-            name = "read_deliverable_artifacts"
-            payload = {
-                "p_workspace": str(workspace),
-                "p_objective_id": str(command.objective_id),
-                "p_limit": command.limit,
-            }
-        else:
-            if command.artifact_id is None:
-                raise HTTPException(400, "Artifact identity is required")
-            name = "publish_deliverable_artifact"
-            payload = {
-                "p_workspace": str(workspace),
-                "p_artifact_id": str(command.artifact_id),
-            }
-
+        if not local_database(origin):
+            raise HTTPException(404, "Private objective results unavailable")
         try:
             async with asyncio.timeout(15), client(origin) as upstream:
                 actor = await authenticated_user(upstream, headers)
-                response = await upstream.post(
-                    "/rest/v1/rpc/" + name, headers=headers, json=payload
+                publishing = details and command.operation == "publish"
+                rows = await read_artifacts(
+                    upstream, headers, actor, command.workspace_id, command.objective_id,
+                    command.version, command.limit if details and not publishing else 50,
                 )
-                return await _aai_rpc_json(response)
-        except HTTPException:
-            raise
+                if publishing:
+                    return await publish(upstream, headers, command.workspace_id, rows, command)
+                if details:
+                    return project(rows, details=True)
+                return {**command.model_dump(mode="json"), "actor_id": str(actor),
+                        "at_limit": len(rows) == 50, "items": project(rows)}
         except (TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError):
             raise HTTPException(503, "AAI artifacts unavailable") from None
+
+    @app.post("/v1/aai/deliverables")
+    async def deliverables(command: DeliverableQuery, response: Response, authorization: Bearer):
+        """Recent caller-owned evidence across plans, excluding raw content and provenance."""
+        return await results(command, authorization, response, details=False)
+
+    @app.post("/v1/aai/artifacts")
+    async def aai_artifacts(command: AAIOutputCommand, response: Response, authorization: Bearer):
+        """Read results or publish the exact reviewed artifact on a retained objective."""
+        return await results(command, authorization, response, details=True)

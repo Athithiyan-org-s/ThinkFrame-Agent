@@ -1,0 +1,135 @@
+"""Caller-scoped reads and receipt checks for the durable AAI artifact ledger."""
+from hashlib import sha256
+from typing import Literal
+from uuid import UUID
+
+from fastapi import HTTPException
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictInt
+
+from knowledge_context import authorize_workspace
+from offline_api import rpc
+
+
+class DeliverableQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workspace_id: UUID
+    objective_id: UUID
+    version: StrictInt = Field(ge=1)
+
+
+class Artifact(BaseModel):
+    id: UUID
+    workspace_id: UUID
+    actor_id: UUID
+    objective_id: UUID
+    plan_id: UUID
+    artifact_kind: Literal["intermediate", "final"]
+    title: str = Field(min_length=1, max_length=200)
+    status: Literal["draft", "published", "revoked", "superseded"]
+    version: StrictInt = Field(ge=1, le=100)
+    content_digest: str = Field(pattern="^[a-f0-9]{64}$")
+    created_at: AwareDatetime
+    published_at: AwareDatetime | None = None
+    publication_receipt_digest: str | None = None
+    step_id: str | None = None
+    deliverable_id: str | None = None
+    content: dict | None = None
+
+    def expected_receipt(self):
+        # Same identity binding as publish_deliverable_artifact_impl. Postgres
+        # owns content canonicalization and hashing, including JSONB numbers.
+        return sha256(f"{self.id}:{self.content_digest}:{self.version}".encode()).hexdigest()
+
+
+def linked_steps(final: Artifact, visible: dict[UUID, Artifact]) -> int | None:
+    """Only count successes backed by distinct visible step receipts in this plan.
+
+    Older syntheses and truncated pages can lack references. Never treat a
+    saved synthesis or publication alone as proof of a successful execution.
+    """
+    content = final.content or {}
+    outcomes = content.get("deliverable_outcomes")
+    total = content.get("steps_total")
+    if (final.artifact_kind != "final" or content.get("plan_id") != str(final.plan_id)
+            or content.get("objective_id") != str(final.objective_id)
+            or content.get("step_artifacts_saved") is not True
+            or type(total) is not int or total < 1 or not isinstance(outcomes, list)
+            or len(outcomes) != total or type(content.get("steps_succeeded")) is not int):
+        return None
+    seen = set()
+    successes = 0
+    for outcome in outcomes:
+        if not isinstance(outcome, dict) or type(outcome.get("success")) is not bool:
+            return None
+        try:
+            step = visible[UUID(str(outcome.get("artifact_id")))]
+        except (ValueError, KeyError):
+            return None
+        if (step.artifact_kind != "intermediate" or step.plan_id != final.plan_id
+                or step.content_digest != outcome.get("digest") or not step.step_id
+                or step.step_id in seen or step.step_id != outcome.get("deliverable_id")
+                or step.step_id != step.deliverable_id or not step.content
+                or step.content.get("step_id") != step.step_id
+                or step.content.get("success") is not outcome["success"]):
+            return None
+        seen.add(step.step_id)
+        successes += int(outcome["success"])
+    if content["steps_succeeded"] != successes or content.get("execution_complete") is not (successes == total):
+        return None
+    return successes
+
+
+def project(rows: list[Artifact], *, details=False):
+    visible = {row.id: row for row in rows if row.status in {"draft", "published"}}
+    result = []
+    for row in visible.values():
+        item = row.model_dump(mode="json", exclude={"content", "step_id", "deliverable_id"})
+        linked = linked_steps(row, visible)
+        if linked is not None:
+            item.update(steps_succeeded=linked, steps_total=row.content["steps_total"])
+        if details:
+            item["content"] = row.content
+        result.append(item)
+    return result
+
+
+async def read_artifacts(upstream, headers, actor, workspace, objective_id, version, limit=50):
+    from objective_intake import read_objective
+
+    await authorize_workspace(upstream, headers, workspace, actor)
+    objective = await read_objective(upstream, headers, actor, workspace, objective_id)
+    if (objective is None or objective.intake is None
+            or objective.state not in {"ready_for_planning", "clarification_required"}
+            or objective.version != version):
+        raise HTTPException(409, "Refresh the retained objective")
+    rows = await rpc(upstream, headers, "read_deliverable_artifacts", {
+        "p_workspace": str(workspace), "p_objective_id": str(objective_id), "p_limit": limit,
+    }, list[Artifact])
+    if len(rows) > limit or len({row.id for row in rows}) != len(rows):
+        raise HTTPException(502, "Invalid artifact page")
+    for row in rows:
+        if (row.workspace_id, str(row.actor_id), row.objective_id) != (workspace, str(actor), objective_id):
+            raise HTTPException(502, "Invalid artifact scope")
+        if row.status == "published":
+            if row.published_at is None or row.publication_receipt_digest != row.expected_receipt():
+                raise HTTPException(502, "Unconfirmed artifact receipt")
+        if row.status == "draft" and (row.published_at is not None or row.publication_receipt_digest is not None):
+            raise HTTPException(502, "Unexpected draft receipt")
+    return rows
+
+
+async def publish(upstream, headers, workspace, rows, command):
+    item = next((row for row in rows if row.id == command.artifact_id), None)
+    if (item is None or item.status not in {"draft", "published"}
+            or item.content_digest != command.content_digest or item.version != command.artifact_version):
+        raise HTTPException(409, "Refresh the saved result")
+    receipt = await rpc(upstream, headers, "publish_deliverable_artifact", {
+        "p_workspace": str(workspace), "p_artifact_id": str(item.id),
+    }, dict)
+    outcome = receipt.get("outcome")
+    if (outcome not in ("PUBLISHED", "ALREADY_PUBLISHED")
+            or (outcome == "PUBLISHED" and "artifact_id" not in receipt)
+            or receipt.get("artifact_id", str(item.id)) != str(item.id)
+            or receipt.get("receipt_digest") != item.expected_receipt()):
+        raise HTTPException(409, "Unconfirmed publication")
+    return {"outcome": outcome, "artifact_id": str(item.id), "receipt_digest": item.expected_receipt()}

@@ -3821,10 +3821,52 @@
         ]
       }
     },
+    "/v1/aai/deliverables": {
+      "post": {
+        "summary": "Deliverables",
+        "description": "Recent caller-owned evidence across plans, excluding raw content and provenance.",
+        "operationId": "deliverables_v1_aai_deliverables_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliverableQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "SupabaseAccessToken": []
+          }
+        ]
+      }
+    },
     "/v1/aai/artifacts": {
       "post": {
         "summary": "Aai Artifacts",
-        "description": "Read the caller's deliverable artifacts for an objective, or publish\nan owned draft artifact.\n\nPublication is owner-authorized and produces an immutable receipt bound\nto the published content. Artifacts outside the caller's scope are never\nreturned, and a published artifact is never re-published or resurrected\nfrom a revoked state.",
+        "description": "Read results or publish the exact reviewed artifact on a retained objective.",
         "operationId": "aai_artifacts_v1_aai_artifacts_post",
         "requestBody": {
           "content": {
@@ -3943,7 +3985,18 @@
         "properties": {
           "workspace_id": {
             "type": "string",
+            "format": "uuid",
             "title": "Workspace Id"
+          },
+          "objective_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Objective Id"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Version"
           },
           "operation": {
             "type": "string",
@@ -3952,18 +4005,6 @@
               "publish"
             ],
             "title": "Operation"
-          },
-          "objective_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Objective Id"
           },
           "artifact_id": {
             "anyOf": [
@@ -3977,24 +4018,45 @@
             ],
             "title": "Artifact Id"
           },
-          "limit": {
+          "artifact_version": {
             "anyOf": [
               {
                 "type": "integer",
-                "maximum": 50.0,
+                "maximum": 100.0,
                 "minimum": 1.0
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Limit"
+            "title": "Artifact Version"
+          },
+          "content_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Digest"
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 50
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "workspace_id",
+          "objective_id",
+          "version",
           "operation"
         ],
         "title": "AAIOutputCommand"
@@ -8821,6 +8883,33 @@
           "limits"
         ],
         "title": "Definition"
+      },
+      "DeliverableQuery": {
+        "properties": {
+          "workspace_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Workspace Id"
+          },
+          "objective_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Objective Id"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "workspace_id",
+          "objective_id",
+          "version"
+        ],
+        "title": "DeliverableQuery"
       },
       "Delivery": {
         "properties": {
