@@ -138,7 +138,8 @@ func localModelOperation(path string) bool {
 	switch path {
 	case "/v1/autonomous/model-route", "/v1/autonomous/model-prepare",
 		"/v1/autonomous/model-transition", "/v1/autonomous/model-dispatch",
-		"/v1/autonomous/model-releases", "/v1/autonomous/model-history":
+		"/v1/autonomous/model-releases", "/v1/autonomous/model-history",
+		"/v1/aai/deliverables", "/v1/intelligence/objectives":
 		return true
 	}
 	return false
@@ -283,6 +284,22 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, `{"error":"INVALID_REQUEST"}`)
 			return
+		}
+		if path == "/v1/intelligence/objectives" {
+			// Forward only the two lookups needed to open a saved objective.
+			// Re-encode the checked values so duplicate keys cannot change the operation.
+			var lookup map[string]string
+			if json.Unmarshal(raw, &lookup) != nil || len(lookup) != 3 ||
+				lookup["workspace_id"] == "" || lookup["id"] == "" ||
+				(lookup["operation"] != "read" && lookup["operation"] != "plans") {
+				writeJSON(w, http.StatusForbidden, `{"error":"OBJECTIVE_READ_ONLY"}`)
+				return
+			}
+			raw, err = json.Marshal(lookup)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, `{"error":"INVALID_REQUEST"}`)
+				return
+			}
 		}
 		// No GetBody or forwarded idempotency headers: do not replay uncertain writes.
 		body = io.NopCloser(bytes.NewReader(raw))

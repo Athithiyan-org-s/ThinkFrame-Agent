@@ -48,11 +48,16 @@ def route_allowed(method: str, path: str, command: dict | None = None) -> bool:
         if path == "/v1/github-profile":
             return (os.getenv("THINKFRAME_GRPC_GITHUB_PROFILE_ENABLED") == "true"
                     or isinstance(command, dict) and command.get("operation") in {"status", "disconnect", "disable_sync"})
+        if path == "/v1/intelligence/objectives":
+            return (os.getenv("THINKFRAME_GRPC_LOCAL_AI_ENABLED") == "true"
+                    and isinstance(command, dict) and set(command) == {"workspace_id", "id", "operation"}
+                    and command.get("operation") in ("read", "plans")
+                    and all(isinstance(value, str) and value for value in command.values()))
         if path == "/v1/intelligence/routes":
             return all(os.getenv(key) == "true" for key in ("THINKFRAME_GRPC_LOCAL_AI_ENABLED","THINKFRAME_GRPC_GEMINI_CHAT_ENABLED"))
         if path in {"/v1/gemini/chats","/v1/gemini/routes"}:
             return os.getenv("THINKFRAME_GRPC_GEMINI_CHAT_ENABLED") == "true"
-        if path in {"/v1/autonomous/model-route", "/v1/autonomous/model-prepare",
+        if path in {"/v1/aai/deliverables", "/v1/autonomous/model-route", "/v1/autonomous/model-prepare",
                     "/v1/autonomous/model-transition", "/v1/autonomous/model-dispatch",
                     "/v1/autonomous/model-releases", "/v1/autonomous/model-history", "/v1/local/chat","/v1/local/chat-stream","/v1/local/context-chat","/v1/local/runs","/v1/local/routes"}:
             return os.getenv("THINKFRAME_GRPC_LOCAL_AI_ENABLED") == "true"
