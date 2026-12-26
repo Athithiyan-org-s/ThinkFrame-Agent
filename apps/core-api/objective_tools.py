@@ -59,8 +59,8 @@ class PermitTool(ReviewTools):
 
 
 class Pool(BaseModel, extra="forbid"):
-    ready_workers: StrictInt = Field(ge=0)
-    busy_workers: StrictInt = Field(ge=0)
+    ready_workers: StrictInt = Field(ge=0, le=2147483647)
+    busy_workers: StrictInt = Field(ge=0, le=2147483647)
     observed_at: AwareDatetime
 
 
@@ -297,7 +297,8 @@ async def tool_controls(upstream, headers, actor, command):
         admission_blocker = queue_blocker(snapshot)
         controls = {
             "summary": summary or "No saved tool run.",
-            "capacity": f"{pool.ready_workers} ready · {pool.busy_workers} busy · {pool.observed_at.isoformat()}",
+            "capacity": (f"Worker hosts at {pool.observed_at.isoformat(timespec='seconds')} · "
+                         f"{pool.ready_workers} ready · {pool.busy_workers} busy. No capacity reserved."),
             "steps": [canonical(step) for step in steps],
             "permissions": [{"name": name, "active": name in snapshot.permissions,
                              "label": name + (" · allowed until " + snapshot.permissions[name].isoformat()

@@ -1897,12 +1897,12 @@ and strict-free hosted authorization paths remain separate.
 
 | Tasks | Implementation evidence |
 | --- | --- |
-| S2-03, S5-01, S5-04 | `faf3d9e9`, `8fac342a`, `ea1c2272` update objective intake, hybrid route composition, evidence grouping and usage. They bind reviewed optional notes to one local prompt, retain approved ranges and trace released dependency inputs to synthesis. |
-| S2-03, S5-01, S5-02 | `71d15ec9`, `76d619df` add objective tool review, live owner permissions, one-time admission, existing request lookup and cancellation. Required grants are checked before consuming a new request. |
-| S3-02, S3-04 | `ca2e927b` extends the read-only Go objective lookup to versioned tool reviews. Duplicate fields, trailing documents and mutation operations are rejected. |
-| S4-01, S4-02, S8-01 | `17105439`, `2fd6a9ed` enable the Rust resource API, preserve stricter process limits, refuse socket startup on failure and package missing Core and worker modules. The CPU limit applies to the process lifetime. |
-| S4-05, S5-02, S5-05 | `a400df16`, `72aaa800`, `b52b2c01` bind each Rust dispatch to a current job attempt. Confirmed sibling steps receive independent receipts. The recovery projection links a terminal result to its precise audit record and returns only scoped step metadata. |
-| S7-01–04 | `3d88c433`, `19b249cd`, `b52b2c01` connect Next.js, Python compatibility, Tauri, SwiftUI and Compose to note selection, tool review, request controls and recorded outcomes. |
+| S2-03, S5-01, S5-04 | `348a22b1`, `360059a6`, `a72b3d50` update objective intake, hybrid route composition, evidence grouping and usage. They bind reviewed optional notes to one local prompt, retain approved ranges and trace released dependency inputs to synthesis. |
+| S2-03, S5-01, S5-02 | `95bef9da`, `210f3c90` add objective tool review, live owner permissions, one-time admission, existing request lookup and cancellation. Required grants are checked before consuming a new request. |
+| S3-02, S3-04 | `46fdabba` extends the read-only Go objective lookup to versioned tool reviews. Duplicate fields, trailing documents and mutation operations are rejected. |
+| S4-01, S4-02, S8-01 | `e6c01906`, `3a8d36b5` enable the Rust resource API, preserve stricter process limits, refuse socket startup on failure and package missing Core and worker modules. The CPU limit applies to the process lifetime. |
+| S4-05, S5-02, S5-05 | `1795c85d`, `139ebb29`, `e4214fac` bind each Rust dispatch to a current job attempt. Confirmed sibling steps receive independent receipts. The recovery projection links a terminal result to its precise audit record and returns only scoped step metadata. |
+| S7-01–04 | `24ae0919`, `f150bc6d`, `e4214fac` connect Next.js, Python compatibility, Tauri, SwiftUI and Compose to note selection, tool review, request controls and recorded outcomes. |
 
 **Forward migrations** follow the existing history through `20261216017000`
 in this order. None were applied in this pass.
@@ -1927,7 +1927,7 @@ workloads and recovery across multiple hosts.
 ## PR #90 · Reviewed tool execution and recovery drafts
 
 2026-12-26 · In Progress · AAI-01, AAI-03–09. Local source includes
-upstream capacity change `75f3e957` on `feat/thinkframe-autonomous-integration`.
+upstream capacity and worker availability changes `75f3e957` and `3edc234b` on `feat/thinkframe-autonomous-integration`.
 The preceding table uses the local commit IDs after replaying the unpublished
 work on that revision. The target remains `Develop`.
 
@@ -1938,12 +1938,12 @@ A recovery draft and a publication each require their own confirmation.
 
 | Tasks | Implementation evidence |
 | --- | --- |
-| S2-03, S5-01, S5-02 | `db814674` binds the saved scope, dependency edges, root budget, plan validation, revision and agent assignments to the active attempt in `aai_worker.py` and PostgreSQL. |
-| S4-05, S5-02, S5-05 | `1dcec724` and `4a089628` update `aai_execution.py` and `aai_worker.py`. A ready task can start while an unrelated sibling finishes. Each agent has one active slot. CPU and memory readings can lower the original dispatch ceiling. A tool write holds its slot until the receipt is recorded. |
-| S5-01, S5-05, S7-01–04 | `e477d385`, `ec847470` and `504222e0` expose job events, assigned agents, prerequisites and measured step usage through `objective_activity.py` and `objective_tools.py`. Next.js, Tauri, SwiftUI and Compose follow active requests. The Python compatibility page refreshes explicitly. |
-| S5-01, S5-02, S7-01–04 | `110b7d4f` adds a local text form on five clients. `objective_intake.py` converts it to ordinary typed deliverables. `aai_pipeline.py` uses explicit operations and omits implicit personal memory retrieval. |
-| S2-03, S5-05, S7-01–04 | `7b257902` permits one separate recovery draft from a current, confirmed proposal. The database removes completed steps, preserves remaining dependencies and refuses unresolved dispatches or a second generation. |
-| S2-03, S5-02, S5-05, S8-04 | `44faa3c1`, `450f58b8` and `807f6598` link each step to its exact draft and verify the final references. `aai_deliverables.py` renders typed answers. The existing publication route and the new reviewed command both require evidence on bound plans. |
+| S2-03, S5-01, S5-02 | `af48d045` binds the saved scope, dependency edges, root budget, plan validation, revision and agent assignments to the active attempt in `aai_worker.py` and PostgreSQL. |
+| S4-05, S5-02, S5-05 | `de41c3dd` and `e400268e` update `aai_execution.py` and `aai_worker.py`. A ready task can start while an unrelated sibling finishes. Each agent has one active slot. CPU and memory readings can lower the original dispatch ceiling. A tool write holds its slot until the receipt is recorded. |
+| S5-01, S5-05, S7-01–04 | `d6127879`, `828e5892` and `4b667827` expose job events, assigned agents, prerequisites and measured step usage through `objective_activity.py` and `objective_tools.py`. Next.js, Tauri, SwiftUI and Compose follow active requests. The Python compatibility page refreshes explicitly. |
+| S5-01, S5-02, S7-01–04 | `6e5f116d` adds a local text form on five clients. `objective_intake.py` converts it to ordinary typed deliverables. `aai_pipeline.py` uses explicit operations and omits implicit personal memory retrieval. |
+| S2-03, S5-05, S7-01–04 | `c10df1bf` permits one separate recovery draft from a current, confirmed proposal. The database removes completed steps, preserves remaining dependencies and refuses unresolved dispatches or a second generation. |
+| S2-03, S5-02, S5-05, S8-04 | `25c541ee`, `84a0222a` and `8cb331fa` link each step to its exact draft and verify the final references. `aai_deliverables.py` renders typed answers. The existing publication route and the new reviewed command both require evidence on bound plans. |
 | S8-01 | The Core image includes the activity projection and reviewed result modules. The worker still requires the isolated Linux socket, an enabled local profile and server-only credentials. |
 
 **Forward order** after `20261216017800_link_sandbox_outcomes.sql`
