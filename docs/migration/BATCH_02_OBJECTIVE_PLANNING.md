@@ -1157,3 +1157,33 @@ recovery proposal with the failed steps and the dependencies they block.
 This proposal grants no authority to repeat work.
 
 See the [implementation record](TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--objective-review-and-sandbox-recovery).
+
+### 2026-12-26 · Local text operations and recovery
+
+Items 07, 09–16 and 19–22. In **Plan an objective**, open **Local text
+tools** and choose counts, SHA-256, both, or a line comparison. The saved
+text uses LF for CRLF pairs. A comparison reserves 17 characters for its
+separator, leaving 495 characters for the two inputs. The SHA-256 operation
+covers the saved UTF-8 text. Review inputs before authorizing one execution.
+
+**Review sandbox run** shows the active request, step order, agent assignments,
+queue history, timing and saved drafts. Reopen the saved ID to recover the
+request. Browser and native clients support pausing updates. The compatibility
+page uses a manual refresh. Summed step time can exceed elapsed time when
+steps overlap. Peak reported step VRAM covers one step at a time.
+
+When a confirmed attempt finishes with unsent work, **Save recovery draft**
+can create a separate objective. Its ID is recoverable on the original review.
+At least one required step must remain. The original must use local tools
+without custom resource ceilings. Only unsent steps can move. Completed
+outputs remain on the original objective. A dispatched failure, missing
+outcome, expired deadline or earlier recovery draft blocks further copying.
+The new objective needs independent operation review and authorization.
+
+A saved intermediate output can be inspected during the attempt. After a
+successful job finish, the owner can publish a confirmed successful step.
+A final answer requires every required output and labels any missing optional
+work. The receipt binds the artifact ID, content digest and artifact version.
+Publication changes the workspace ledger only.
+
+[Worker contracts and migration order](TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--reviewed-tool-execution-and-recovery-drafts)

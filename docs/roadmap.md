@@ -37,6 +37,15 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-26 · In Progress · Reviewed tool execution and recovery drafts.**
+The worker schedules each ready step against the current host limits and
+records its draft output with its outcome. The dashboard and native clients
+can follow assignments and see confirmed drafts as they arrive. All five
+clients support separate review of text inputs, remaining work and publication.
+The [implementation record](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--reviewed-tool-execution-and-recovery-drafts)
+covers the seven additional migrations after 17800. Runtime acceptance and
+deployment remain open.
+
 **2026-12-26 · In Progress · Objective review and sandbox recovery.**
 The integration branch adds owner-controlled local notes, reuse of approved
 excerpts, source links through released results, and reviewed sandbox operations

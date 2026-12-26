@@ -771,3 +771,16 @@ review-only and cannot replace consent, reissue a job, publish an artifact
 or change an existing plan. General replanning across providers and
 multi-host recovery remain open. See the
 [implementation record](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--objective-review-and-sandbox-recovery).
+
+### 2026-12-26 · Dependency scheduling and confirmed recovery drafts
+
+AAI-01 and AAI-03–09. A standalone local tool objective now has a bounded
+ready queue. Dependencies unlock after the step and its draft are committed
+together. A retry requires affirmative evidence that no dispatch occurred.
+The limit is one retry per step and three across all attempts of a job.
+A separate confirmed draft can carry unsent steps from an eligible recovery
+proposal. Publication requires a current revision and linked outcomes.
+
+The [implementation record](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--reviewed-tool-execution-and-recovery-drafts)
+covers client behavior, migrations and operational limits. Broader provider
+selection, distributed recovery and runtime acceptance remain open.
