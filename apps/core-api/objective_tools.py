@@ -57,6 +57,8 @@ class Snapshot(BaseModel, extra="forbid"):
     workers: Pool
     permissions: dict[Capability, AwareDatetime]
     request: dict | None
+    dispatch_markers: StrictInt = Field(default=0, ge=0, le=12)
+    recorded_steps: StrictInt = Field(default=0, ge=0, le=12)
 
 
 class Permission(BaseModel, extra="forbid"):
@@ -171,6 +173,13 @@ async def tool_controls(upstream, headers, actor, command):
                             for name in sorted(names)],
             "owner": snapshot.owner, "receipt": receipt, "blocker": blocker,
         }
+        if snapshot.recorded_steps > snapshot.dispatch_markers:
+            raise ValueError("Inconsistent sandbox receipts")
+        if snapshot.dispatch_markers:
+            controls["summary"] += (f" · {snapshot.dispatch_markers} dispatch markers"
+                                    f" · {snapshot.recorded_steps} recorded step outcomes")
+            if snapshot.recorded_steps < snapshot.dispatch_markers:
+                controls["summary"] += " · missing outcomes cannot be assumed successful"
         if not snapshot.request and not blocker and view["state"] == "ready_for_planning":
             controls["digest"] = digest
         if cancellable:

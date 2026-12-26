@@ -34,6 +34,7 @@ import os
 import re
 import signal
 from dataclasses import asdict
+from hashlib import sha256
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
@@ -58,7 +59,7 @@ class AAIRPC(WorkerRPC):
     """
 
     _names = WorkerRPC._names | {"dispatch_aai_execution_requests", "aai_capacity_tick", "read_claimed_aai_objective",
-                                   "manage_aai_capability_fence"}
+                                   "manage_aai_capability_fence", "begin_aai_sandbox_dispatch"}
 
     def __init__(self, client, worker_id):
         super().__init__(client)
@@ -313,11 +314,34 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 async def authorize(workspace):
                     await authorize_step(step, workspace)
 
+                invocation = uuid5(job.id, step["id"])
+                digest = sha256(operation.input.encode()).hexdigest()
+
+                async def before_dispatch():
+                    # PostgreSQL serializes the first effect marker and all sibling
+                    # receipts. An uncertain reply cannot authorize a socket write.
+                    nonlocal dispatched
+                    check_deadline()
+                    dispatched = True
+                    expected = {"job": str(job.id), "worker": str(worker_id), "fence": job.fence,
+                                "plan": bundle["plan"].plan_id, "step": step["id"],
+                                "invocation": str(invocation), "capability": operation.tool}
+                    try:
+                        receipt = json.loads(await rpc("begin_aai_sandbox_dispatch", {
+                            **WorkerStore.binding(job, worker_id), "p_plan": expected["plan"],
+                            "p_step": step["id"], "p_invocation": str(invocation),
+                            "p_capability": operation.tool, "p_input_digest": digest,
+                        }))
+                    except (WorkerUnavailable, TypeError, ValueError, RecursionError):
+                        raise JobFailure("AAI_DISPATCH_UNCONFIRMED") from None
+                    if receipt != expected or type(receipt["fence"]) is not int:
+                        raise JobFailure("AAI_DISPATCH_UNCONFIRMED")
+
                 reply = await registry.execute(
-                    ToolRequest(invocation_id=uuid5(job.id, step["id"]),
+                    ToolRequest(invocation_id=invocation, payload_digest=digest,
                                 workspace_id=job.workspace_id, name=operation.tool,
                                 input=operation.input),
-                    authorize=authorize, on_dispatch=on_dispatch,
+                    authorize=authorize, on_dispatch=on_dispatch, before_dispatch=before_dispatch,
                 )
                 return SimpleNamespace(success=reply.error is None and reply.data is not None,
                                        result=reply.data, error=reply.error)

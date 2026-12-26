@@ -75,7 +75,7 @@ class ToolRegistry:
     def __init__(self):
         self.capacity = asyncio.Semaphore(4)
 
-    async def execute(self, request: ToolRequest, *, authorize, on_dispatch=None, on_response=None):
+    async def execute(self, request: ToolRequest, *, authorize, on_dispatch=None, on_response=None, before_dispatch=None):
         if request.name == "graph_advance":
             raise ToolUnavailable("INTERNAL_GRAPH_CONTROLLER_ONLY")
         if not enabled():
@@ -99,6 +99,8 @@ class ToolRegistry:
             reader = writer = None
             try:
                 reader, writer = await asyncio.open_unix_connection(SOCKET)
+                if before_dispatch is not None:
+                    await before_dispatch()
                 if on_dispatch is not None:
                     on_dispatch()
                 writer.write(len(body).to_bytes(4, "big") + body)
