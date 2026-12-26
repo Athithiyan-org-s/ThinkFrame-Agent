@@ -48,6 +48,8 @@ def service(monkeypatch):
             turn = next(t for t in turns if t["reference"]["id"] == params["p_id"])
             return httpx.Response(200, json=turn["run"])
         assert params["p_id"] == ROOT
+        if name == "objective_release_clarifications":
+            return httpx.Response(200, json=row["_release"])
         if name == "objective_candidate_review":
             if "_review" not in row:
                 return httpx.Response(404)
@@ -293,3 +295,60 @@ def test_missing_shortlist_migration_keeps_individual_attachment_available(conve
     result = api.post(PATH, json=dict(COMMAND, operation="read")).json()
     assert result["shortlist_notice"] and not result.get("shortlist_revision")
     assert len(result["reference_choices"]) == 3
+
+
+RELEASE = dict(HISTORY, operation="clarify_released", anchor="work_1", released_digest="d" * 64,
+               answers=dict(optional_extra="Use a line chart"))
+
+
+@pytest.fixture
+def released(service):
+    api, row, calls, _ = service
+    row.update(state="admitted", execution=dict(proposal_id=FIRST, graph_open=True, state="succeeded"))
+    row["intake"]["deliverables"] = [
+        dict(id="base", outcome="Report", completion="Summarize", required=True),
+        dict(id="extra", outcome="Add chart", completion="Draw chart", required=False)]
+    row["_release"] = dict(COMMAND, actor_id=ACTOR, intake_version=4, proposal_id=FIRST,
+                           released_digest=RELEASE["released_digest"], released_preserved=True, execution_authorized=False)
+    return api, row["_release"], calls
+
+
+def test_optional_release_review_and_saved_answer(released):
+    api, proof, calls = released
+    proof.update(questions=[dict(anchor="work_1", key="optional_extra", outcome="Add chart")], saved=[])
+    result = api.post(PATH, json=dict(COMMAND, operation="read")).json()
+    assert result["release_notes"][0]["answer"] == ""
+    assert calls[-1][1]["p_request"] is None
+    proof.update(questions=[], saved=[dict(anchor="work_1", answers=RELEASE["answers"])])
+    result = api.post(PATH, json=dict(COMMAND, operation="read")).json()
+    assert result["release_notes"][0]["answer"] == "Use a line chart"
+    proof.update(proposal_id=SECOND)
+    result = api.post(PATH, json=dict(COMMAND, operation="read")).json()
+    assert "release_notes" not in result and result["release_notice"]
+
+
+def test_note_submission_cannot_launch_or_revise(released):
+    api, proof, calls = released
+    proof.update(request_id=REQUEST, replay_id=SECOND, anchor="work_1")
+    result = api.post(PATH, json=RELEASE).json()
+    assert result["id"] == ROOT and result["replay_id"] == SECOND
+    assert result["released_preserved"] and not result["execution_authorized"]
+    assert calls == [("objective_release_clarifications", dict(p_workspace=WORKSPACE, p_id=ROOT, p_version=4,
+        p_request=REQUEST, p_anchor="work_1", p_digest="d" * 64, p_answers=RELEASE["answers"]))]
+
+
+@pytest.mark.parametrize("change", [dict(released_preserved=False), dict(actor_id=SECOND), dict(anchor="work_2"),
+                                    dict(request_id=ROOT), dict(released_digest="a"*64), dict(execution_authorized=True)])
+def test_untrusted_release_receipt(released, change):
+    api, proof, calls = released
+    proof.update(request_id=REQUEST, replay_id=SECOND, anchor="work_1")
+    proof.update(change)
+    assert api.post(PATH, json=RELEASE).status_code == 502 and len(calls) == 1
+
+
+@pytest.mark.parametrize("change", [dict(answers={"optional_extra": "é"*201}), dict(answers={"optional_extra": " "}),
+                                    dict(anchor="finish"), dict(answers={"optional_extra": "A", "optional_b": "B"})])
+def test_invalid_release_note_never_reaches_sql(released, change):
+    api, _, calls = released
+    assert api.post(PATH, json={**RELEASE, **change}).status_code == 400
+    assert not calls

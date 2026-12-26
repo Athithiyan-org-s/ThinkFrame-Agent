@@ -115,7 +115,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 val result = request(operation, values)
                 val proposed = if (result.has("proposals")) result else request("plans")
                 val launching = operation in setOf("launch", "launch_preview")
-                val reviewed = operation in setOf("clarify_candidate", "invalidate_candidate")
+                val reviewed = operation in setOf("clarify_candidate", "invalidate_candidate", "clarify_released")
                 val retained = if (result.has("proposals") || launching || reviewed) request("read") else result
                 require(api.approvalIdentity() == actor)
                 currentCoroutineContext().ensureActive()
@@ -484,6 +484,25 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 if (terminal || runState == "reconciliation_required")
                     Button({ modelCommand("releases") }, enabled = !pending) { Text("Check resource release") }
                 if (answer.isNotBlank()) SelectionContainer { Text(answer) }
+            }
+            if (retained.has("release_notice")) Text(retained.getString("release_notice"))
+            val notes = retained.optJSONArray("release_notes").objects()
+            if (notes.isNotEmpty()) Text("Notes are for review only. They do not change running work or authorize another step.")
+            for (note in notes) {
+                val key = note.getString("key")
+                val outcome = note.getString("outcome")
+                val saved = note.getString("answer")
+                if (saved.isNotEmpty()) Text("$outcome · $saved")
+                else {
+                    val draft = answers[key].orEmpty()
+                    OutlinedTextField(draft, { if (it.toByteArray().size <= 400) answers[key] = it },
+                        label = { Text("$outcome · 400 UTF-8 bytes maximum") }, enabled = !pending)
+                    Button({
+                        send("clarify_released", JSONObject().put("version", version).put("request_id", UUID.randomUUID().toString())
+                            .put("anchor", note.getString("anchor")).put("released_digest", note.getString("digest"))
+                            .put("answers", JSONObject().put(key, draft)))
+                    }, enabled = !pending && draft.isNotBlank()) { Text("Save review note") }
+                }
             }
             val execution = retained.optJSONObject("execution")
             if (execution != null) Text("Objective job " + execution.getString("id") + " · " + label(execution.getString("state")) +

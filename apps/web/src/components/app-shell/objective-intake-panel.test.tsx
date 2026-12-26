@@ -179,3 +179,30 @@ it('shortlists first and only attaches the reviewed references on a separate rev
   await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(5));
   expect(command(4)).toMatchObject({ id, operation: 'revise', version: 4, intake: draft });
 });
+
+it('binds an optional review note to its release, enforces UTF-8 bytes and refreshes without dispatch', async () => {
+  const id = '22222222-2222-4222-8222-222222222222';
+  const current = { workspace_id: workspace, id, execution_authorized: false };
+  const note = { anchor: 'work_1', outcome: 'Add chart', key: 'optional_extra', answer: '', digest: 'a'.repeat(64) };
+  const view = { ...current, version: 3, state: 'admitted', intake: { instructions: 'Summarize', missing_inputs: [] } };
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json({ ...view, release_notes: [note] }))
+    .mockResolvedValueOnce(Response.json({ ...current, proposals: [] }))
+    .mockResolvedValueOnce(Response.json({ ...current, state: 'clarified' }))
+    .mockResolvedValueOnce(Response.json({ ...view, release_notes: [{ ...note, answer: 'Line chart' }] }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<ObjectiveIntakePanel workspace={workspace} />);
+  change(screen.getByLabelText('Saved objective ID'), id);
+  fireEvent.click(screen.getByText('Read objective and history'));
+  const field = await screen.findByLabelText('Add chart');
+  change(field, 'é'.repeat(201));
+  expect(screen.getByText('Save review note')).toBeDisabled();
+  change(field, 'Line chart');
+  fireEvent.click(screen.getByText('Save review note'));
+  await screen.findByText('Add chart · Line chart');
+  expect(JSON.parse(fetcher.mock.calls[2][1].body)).toMatchObject({
+    operation: 'clarify_released', id, version: 3, anchor: 'work_1', released_digest: note.digest,
+    answers: { optional_extra: 'Line chart' },
+  });
+  expect(fetcher).toHaveBeenCalledTimes(4);
+});

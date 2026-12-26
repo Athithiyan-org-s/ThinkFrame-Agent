@@ -216,6 +216,22 @@ function objectiveIntake(){
     const dispatch=document.createElement("div");
     view.append(fit,dispatch);
     const sameObjective=()=>current()&&fit.isConnected&&id.value.trim().toLowerCase()===result.id;
+    if(result.release_notice)text(view,result.release_notice);
+    if(result.release_notes?.length)text(view,"Notes are for review only. They do not change running work or authorize another step.");
+    for(const note of result.release_notes??[]){
+      if(note.answer){text(view,note.outcome+" · "+note.answer);continue;}
+      const input=document.createElement("textarea");input.maxLength=400;
+      text(view,note.outcome+" · 400 UTF-8 bytes maximum","label").append(input);
+      button(view,"Save review note",async()=>{
+        if(!sameObjective())return;
+        if(!input.value.trim()||new TextEncoder().encode(input.value).length>400){
+          status.textContent="Enter a note of up to 400 UTF-8 bytes.";return;
+        }
+        await request("clarify_released",{version:result.version,request_id:uuid(),anchor:note.anchor,
+          released_digest:note.digest,answers:{[note.key]:input.value}});
+        await refresh();
+      });
+    }
     if(["ready_for_planning","clarification_required"].includes(result.state)){
       const evidence=document.createElement("div");
       evidence.setAttribute("role","status");

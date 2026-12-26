@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, model
 
 from knowledge_context import authorize_workspace
 from local_run_contracts import local_database
-from objective_assessment import EXTRACTION_KINDS, extraction_domains, followup_reference, interpretation_constraint, validate_interpretation, assess_objective, explicit_requirement_conflict, missing_objective_details, post_release_clarification_questions
+from objective_assessment import EXTRACTION_KINDS, extraction_domains, followup_reference, interpretation_constraint, validate_interpretation, assess_objective, explicit_requirement_conflict, missing_objective_details
 from objective_candidates import candidate_scope, read_candidates, review_candidates, turn_choices
 from objective_planning import evidence_targets, finalize_direct_route, propose_intake
 from offline_api import Bearer, rpc
@@ -299,18 +299,14 @@ class Clarify(Command):
 
 
 class ClarifyReleased(Command):
-    """Post-release clarification bound to released graph evidence.
-
-    The owner can submit bounded answers after nodes have been released.
-    The clarification revises only unresolved or optional work; released
-    evidence is preserved and never rewritten.
-    """
+    """Record one optional clarification for review without changing an admitted graph."""
     operation: Literal["clarify_released"]
     request_id: UUID
     version: StrictInt = Field(ge=1, le=16)
     released_digest: Digest
-    answers: dict[Key, Note] = Field(min_length=1, max_length=8, repr=False)
-    anchor: Key = Field(min_length=1, max_length=64, repr=False)
+    answers: dict[Annotated[str, Field(pattern=r"^optional_[a-z][a-z0-9_-]{0,31}$")], Note] = Field(
+        min_length=1, max_length=1, repr=False)
+    anchor: str = Field(pattern=r"^work_([1-9]|10|11)$")
 
 
 class ClarifyCandidate(Command):
@@ -1198,65 +1194,60 @@ async def attach_reference_choices(view, upstream, headers, body, actor):
         view["reference_notice"] = "Source discovery unavailable. Read the saved objective again."
 
 
-async def clarify_after_release(upstream, headers, actor, workspace, body):
-    """Record post-release clarification bound to released graph evidence.
-
-    Released nodes are preserved. The clarification only revises unresolved
-    or optional work and never rewrites released evidence.
-    """
-    from objective_planning import require_current_proposal
-    scope = {"p_workspace": str(workspace), "p_id": str(body.request_id)}
-    params = {**scope, "p_operation": "read", "p_data": None,
-              "p_request": None, "p_version": None}
-    row = await rpc(upstream, headers, "objective_intake", params, dict)
-    view = project(row, actor=actor, workspace=workspace, objective_id=body.request_id)
-    if view.get("version") != body.version:
-        raise HTTPException(409, "Objective version changed. Read it again before clarifying.")
-    intake = Intake.model_validate(view.get("intake") or {})
-    if not intake.deliverables:
-        raise HTTPException(409, "No deliverable contract to clarify against")
-    # Confirm the released digest matches the current graph state.
-    plan_history = await rpc(upstream, headers, "objective_plan_review", params, dict)
-    released = next((p for p in plan_history.get("proposals", [])
-                     if p.get("id") == str(body.request_id) and p.get("digest") == body.released_digest), None)
-    if released is None:
-        raise HTTPException(409, "Released graph digest not found. Review the current plan.")
-    # Bound the answers against post-release clarification questions.
-    questions = post_release_clarification_questions(intake, released.get("plan") or {})
-    if not questions:
-        raise HTTPException(409, "No post-release clarification is available for this objective.")
-    unexpected = set(body.answers) - set(questions)
-    if unexpected:
-        raise HTTPException(409, "Unexpected clarification targets: " + ", ".join(sorted(unexpected)))
-    for key, answer in body.answers.items():
-        if key not in questions or not answer.strip() or len(answer.encode()) > 400:
-            raise HTTPException(409, "Invalid clarification answer for " + key)
-    # Record the replay bound to the original objective.
+async def release_clarifications(upstream, headers, actor, body, view=None):
+    """SQL rechecks the released root and current ungranted graph node in one transaction."""
+    saving = isinstance(body, ClarifyReleased)
+    version = body.version if saving else view["version"]
+    if saving and any(not text.strip() or len(text.encode()) > 400 for text in body.answers.values()):
+        raise HTTPException(400, "Enter an answer of at most 400 UTF-8 bytes")
+    result = await rpc(upstream, headers, "objective_release_clarifications", {
+        "p_workspace": str(body.workspace_id), "p_id": str(body.id), "p_version": version,
+        "p_request": str(body.request_id) if saving else None, "p_anchor": body.anchor if saving else None,
+        "p_digest": body.released_digest if saving else None, "p_answers": body.answers if saving else None,
+    }, dict)
     try:
-        result = await rpc(upstream, headers, "record_clarification_replay", {
-            "p_workspace": str(workspace), "p_actor": str(actor),
-            "p_objective": str(body.request_id), "p_version": body.version,
-            "p_anchor": body.anchor, "p_answers": {k: v for k, v in body.answers.items()},
-            "p_released_digest": body.released_digest,
-        }, dict)
-    except HTTPException:
-        raise
-    except (ValueError, KeyError, TypeError) as error:
-        raise HTTPException(409, "Clarification replay could not be recorded") from None
-    if (result.get("objective_id"), result.get("intake_version")) != (
-            str(body.request_id), body.version):
-        raise HTTPException(502, "Clarification replay scope changed")
-    # Re-check the proposal against the clarified state.
-    try:
-        await require_current_proposal(upstream, headers, workspace, actor, released.get("plan") or {})
-    except HTTPException:
-        # Clarification may introduce new blockers; report them without blocking the record.
-        pass
-    return {
-        "id": str(body.request_id), "workspace_id": str(workspace), "actor_id": str(actor),
-        "replay_id": result.get("replay_id"), "state": "clarified",
-        "execution_authorized": False, "released_preserved": True,
-    }
+        if ((result["actor_id"], result["workspace_id"], result["id"], result["intake_version"]) !=
+                (str(actor), str(body.workspace_id), str(body.id), version)
+                or type(result["intake_version"]) is not int or result["execution_authorized"] is not False
+                or result["released_preserved"] is not True or not re.fullmatch("[a-f0-9]{64}", result["released_digest"])
+                or str(UUID(result["proposal_id"])) != result["proposal_id"]):
+            raise ValueError
+        if saving:
+            if ((result["request_id"], result["anchor"], result["released_digest"]) !=
+                    (str(body.request_id), body.anchor, body.released_digest)
+                    or str(UUID(result["replay_id"])) != result["replay_id"]):
+                raise ValueError
+            return {"id": str(body.id), "workspace_id": str(body.workspace_id), "actor_id": str(actor),
+                    "state": "clarified", "replay_id": result["replay_id"], "anchor": body.anchor,
+                    "released_preserved": True, "execution_authorized": False}
+        if result["proposal_id"] != view["execution"]["proposal_id"]:
+            raise ValueError
+        items = Intake.model_validate(view["intake"]).deliverables
+        notes = {}
+        for saved, rows in ((False, result["questions"]), (True, result["saved"])):
+            if not isinstance(rows, list) or len(rows) > 11:
+                raise ValueError
+            for row in rows:
+                label = row["anchor"]
+                if label in notes or not re.fullmatch("work_([1-9]|10|11)", label):
+                    raise ValueError
+                item = items[int(label[5:])]
+                key = "optional_" + item.id
+                if item.required:
+                    raise ValueError
+                answer = ""
+                if saved:
+                    answer = row["answers"][key]
+                    if (set(row["answers"]) != {key} or not isinstance(answer, str)
+                            or not answer.strip() or len(answer.encode()) > 400):
+                        raise ValueError
+                elif row["key"] != key or row["outcome"] != item.outcome:
+                    raise ValueError
+                notes[label] = {"anchor": label, "key": key, "outcome": item.outcome,
+                                "answer": answer, "digest": result["released_digest"]}
+        return list(notes.values())
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+        raise HTTPException(502, "Review the current released objective again") from None
 
 
 async def detect_candidate_ambiguity(upstream, headers, actor, workspace, body):
@@ -1306,7 +1297,7 @@ async def get_clarification_history(upstream, headers, actor, workspace, body):
     }, dict)
     view = project(row, actor=actor, workspace=workspace, objective_id=body.id)
     if (type(view.get("version")) is not int or view["version"] != body.version
-            or not view.get("intake") or view["state"] not in ("ready_for_planning", "clarification_required")):
+            or not view.get("intake") or view.get("state") not in ("ready_for_planning", "clarification_required", "admitted")):
         raise HTTPException(409, "Read the current objective before reviewing answers")
     try:
         history = clarification_events(row)
@@ -1438,7 +1429,7 @@ def install_objective_intake(app, credentials, authenticated_user, client):
                 if isinstance(body, Launch):
                     return await finalize_direct_route(upstream, headers, actor, body, Intake)
                 if isinstance(body, ClarifyReleased):
-                    return await clarify_after_release(upstream, headers, actor, body.workspace_id, body)
+                    return await release_clarifications(upstream, headers, actor, body)
                 if isinstance(body, (DiscoverCandidates, RankCandidates, PreviewCandidate, CompareCandidates)):
                     return await read_candidates(upstream, headers, actor, body)
                 if isinstance(body, (ClarifyCandidate, RetrieveCandidates, CorrectCandidate, InvalidateCandidate, ReplanCandidate)):
@@ -1471,6 +1462,15 @@ def install_objective_intake(app, credentials, authenticated_user, client):
                     "p_request": request_id, "p_version": version,
                 }, dict)
                 view = project(row, actor=actor, workspace=body.workspace_id, objective_id=body.id)
+                if (body.operation == "read" and view.get("state") == "admitted"
+                        and isinstance(view.get("execution"), dict)
+                        and view["execution"].get("graph_open") is True and view["execution"].get("state") == "succeeded"
+                        and any(not d.get("required", True) for d in (view.get("intake") or {}).get("deliverables", []))):
+                    try:
+                        async with asyncio.timeout(3):
+                            view["release_notes"] = await release_clarifications(upstream, headers, actor, body, view)
+                    except (HTTPException, TimeoutError, httpx.HTTPError):
+                        view["release_notice"] = "No current optional release review could be confirmed."
                 await attach_assessment(view, upstream, headers, body)
                 if view.get("intake") and view["state"] in ("ready_for_planning", "clarification_required"):
                     await attach_reference_choices(view, upstream, headers, body, actor)

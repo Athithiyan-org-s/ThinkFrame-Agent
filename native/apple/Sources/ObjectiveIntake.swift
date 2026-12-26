@@ -212,6 +212,12 @@ private struct IntakeSnapshot: Decodable {
     let previous_answers: [String: PriorAnswer]?
     let evidence_review: EvidenceReview?
     let reference_choices: [[String: String]]?
+    struct ReleaseNote: Decodable, Identifiable {
+        let key, digest, outcome, anchor, answer: String
+        var id: String { key }
+    }
+    let release_notes: [ReleaseNote]?
+    let release_notice: String?
     let shortlist_options: [[String: String]]?
     let shortlist_notice, shortlist_revision: String?
     let reference_notice: String?
@@ -301,6 +307,23 @@ struct ObjectiveIntake: View {
                 dispatchControls(view, version: version)
                     .accessibilityHint("Checks the saved objective without running it or reserving capacity.")
                 Text(label(view.state ?? "unavailable") + " · revision " + String(version))
+                if let notice = view.release_notice { Text(notice) }
+                if let notes = view.release_notes, !notes.isEmpty {
+                    Text("Notes are for review only. They do not change running work or authorize another step.")
+                    ForEach(notes) { note in
+                        if note.answer.isEmpty {
+                            TextField(note.outcome, text: Binding(get: { answers[note.key] ?? "" },
+                                set: { answers[note.key] = $0 }))
+                            Text("\(answers[note.key]?.utf8.count ?? 0)/400 UTF-8 bytes")
+                            Button("Save review note") {
+                                send("clarify_released", ["request_id": UUID().uuidString.lowercased(), "version": version,
+                                    "anchor": note.anchor, "released_digest": note.digest,
+                                    "answers": [note.key: answers[note.key] ?? ""]])
+                            }.disabled((answers[note.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                       (answers[note.key]?.utf8.count ?? 0) > 400)
+                        } else { Text(verbatim: note.outcome + " · " + note.answer) }
+                    }
+                }
                 if let job = view.execution {
                     Text("Objective job " + job.id.uuidString + " · " + label(job.state) +
                          (job.cancellation_requested == true ? " · cancellation requested" : "")).textSelection(.enabled)
@@ -881,7 +904,7 @@ struct ObjectiveIntake: View {
                 let history: IntakeSnapshot
                 let intake: IntakeSnapshot
                 let isLaunch = ["launch", "launch_preview"].contains(operation)
-                if isLaunch || ["clarify_candidate", "invalidate_candidate"].contains(operation) {
+                if isLaunch || ["clarify_candidate", "invalidate_candidate", "clarify_released"].contains(operation) {
                     intake = try await request("read")
                     history = try await request("plans")
                 } else if result.proposals != nil {

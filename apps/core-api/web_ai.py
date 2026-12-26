@@ -2080,6 +2080,12 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             if targets:
                 body["source_assignments"] = [values[key] for key in targets]
             body.update(request_id=uid(values['request_id']), version=integer(values['version'], 1, 16), intake=contract)
+        elif operation == 'clarify_released':
+            exact(values, 'op', 'id', 'request_id', 'version', 'anchor', 'digest', 'question_id', 'answer')
+            if not values['answer'].strip() or len(values['answer'].encode()) > 400:
+                invalid()
+            body.update(request_id=uid(values['request_id']), version=integer(values['version'], 1, 16),
+                        anchor=values['anchor'], released_digest=values['digest'], answers={values['question_id']: values['answer']})
         elif operation in ('clarify_candidate', 'invalidate_candidate'):
             selecting = operation == 'clarify_candidate'
             exact(values, 'op', 'id', 'request_id', 'version', 'turn', 'anchor', 'digest' if selecting else 'selection')
@@ -2162,7 +2168,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             launch = result
             result = await call({'workspace_id': workspace, 'id': identity, 'operation': 'read'})
             plans = await call({'workspace_id': workspace, 'id': identity, 'operation': 'plans'})
-        elif operation in ('clarify_candidate', 'invalidate_candidate'):
+        elif operation in ('clarify_candidate', 'invalidate_candidate', 'clarify_released'):
             result = await call({'workspace_id': workspace, 'id': identity, 'operation': 'read'})
             plans = await call({'workspace_id': workspace, 'id': identity, 'operation': 'plans'})
         elif operation in ('propose', 'accept', 'reject'):
@@ -2317,6 +2323,18 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         for prior in rows(result.get('intake_history', []), 6):
             content += '<p>Earlier revision ' + e(prior['previous_version']) + ' · ' + e(
                 (prior.get('intake') or {}).get('instructions', 'Unavailable')) + '</p>'
+        if result.get("release_notice"):
+            content += "<p>" + e(result["release_notice"]) + "</p>"
+        if result.get("release_notes"):
+            content += "<p>Notes are for review only. They do not change running work or authorize another step.</p>"
+            for note in rows(result["release_notes"], 11):
+                if note["answer"]:
+                    content += "<p>" + e(note["outcome"]) + " · " + e(note["answer"]) + "</p>"
+                else:
+                    content += action(request, path, fields_for("clarify_released") + with_version
+                                      + hidden("request_id", str(uuid4())) + hidden("anchor", note["anchor"])
+                                      + hidden("digest", note["digest"]) + hidden("question_id", note["key"])
+                                      + area(note["outcome"] + " · 400 UTF-8 bytes maximum", "answer", 400), "Save review note")
         if result.get('intake'):
             intake = record(result['intake'])
             if result['state'] in ('ready_for_planning', 'clarification_required'):

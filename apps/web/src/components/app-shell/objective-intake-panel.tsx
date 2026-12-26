@@ -12,6 +12,8 @@ type Intake = {
   evidence_review?: EvidenceReview;
   previous_answers?: Record<string, { version: number; answer: string }>;
   id: string; state: string; version: number;
+  release_notes?: { key: string; digest: string; outcome: string; anchor: string; answer: string }[];
+  release_notice?: string;
   shortlist_options?: { label: string; turn: string; anchor: string; digest: string; selection?: string }[];
   shortlist_revision?: string; shortlist_notice?: string;
   reference_choices?: {label: string; reference: string}[]; reference_notice?: string;
@@ -116,7 +118,7 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
     try {
       let result = await call(operation, extra);
       if (controller.signal.aborted) return;
-      if (operation === 'clarify_candidate' || operation === 'invalidate_candidate') {
+      if (['clarify_candidate', 'invalidate_candidate', 'clarify_released'].includes(operation)) {
         result = await call('read');
       }
       if (controller.signal.aborted) return;
@@ -347,6 +349,25 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
         disabled={busy || contract !== undefined || revisionText !== undefined || !!source.id}
         save={source_assignments => void send('revise', { version: open.version, intake: open.intake,
           source_assignments, request_id: crypto.randomUUID() })} />}
+      {open.release_notice && <p role="status">{open.release_notice}</p>}
+      {!!open.release_notes?.length && <fieldset disabled={busy}>
+        <legend>Optional work after release</legend>
+        <p>Notes are for review only. They do not change running work or authorize another step.</p>
+        {open.release_notes.map(note => {
+          const text = answers[note.key] ?? '';
+          const bytes = new TextEncoder().encode(text).length;
+          return note.answer ? <p key={note.key}>{note.outcome} · {note.answer}</p> :
+            <div key={note.key}>
+              <label>{note.outcome}<textarea value={text} maxLength={400}
+                onChange={event => setAnswers({ ...answers, [note.key]: event.target.value })} /></label>
+              <span>{bytes}/400 UTF-8 bytes</span>
+              <button type="button" disabled={!text.trim() || bytes > 400} onClick={() => void send('clarify_released', {
+                version: open.version, request_id: crypto.randomUUID(), anchor: note.anchor,
+                released_digest: note.digest, answers: { [note.key]: text },
+              })}>Save review note</button>
+            </div>;
+        })}
+      </fieldset>}
       {open.shortlist_notice && <p role="status">{open.shortlist_notice}</p>}
       {!!open.shortlist_options?.length && <fieldset disabled={busy || contract !== undefined ||
         revisionText !== undefined || !!source.id || Object.values(answers).some(Boolean)}>
