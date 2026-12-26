@@ -139,6 +139,12 @@ private fun ToolReviewControls(review: JSONObject?, version: Int, enabled: Boole
             }, enabled = enabled) { Text(action) }
         }
     }
+    review.optJSONObject("original")?.let { original ->
+        val target = original.getString("id")
+        SelectionContainer { Text("Original objective $target") }
+        SelectionContainer { Text(original.getString("overview")) }
+        Button({ openDraft(target) }, enabled = enabled) { Text("Open original objective") }
+    }
     review.optJSONObject("remaining")?.let { offer ->
         if (offer.has("draft")) {
             val draft = offer.getString("draft")

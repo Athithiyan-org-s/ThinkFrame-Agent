@@ -70,6 +70,9 @@ def web(monkeypatch):
                           activity=dict(summary='Attempt 1', plan=RUN, timing='Done', usage='Local',
                                         impact=['<b>revised</b> failed. Required · line_diff.'], steps=[], events=[]),
                           remaining=dict(draft=NEW_RUN, overview='Recovery run · <b>example</b>'))
+            if state.get('child'):
+                del review['remaining']
+                review['original'] = dict(id=NEW_RUN, overview='<b>Combined</b>')
             return httpx.Response(200, json=dict(scope, state='ready_for_planning', version=1,
                                                intake=dict(instructions='Compare'), tool_review=review))
         if path == '/v1/aai/availability':
@@ -356,6 +359,18 @@ def test_linked_recovery_overview_is_escaped_and_read_only(web):
     assert 'Dependency impact' in response.text and '&lt;b&gt;revised&lt;/b&gt; failed.' in response.text
     assert '<b>revised</b>' not in response.text
     assert 'Open recovery draft' in response.text and NEW_RUN in response.text
+    assert [body['operation'] for method, _, _, body in calls if method == 'POST'] == ['review_tools', 'plans']
+
+
+def test_recovery_draft_offers_only_read_navigation_to_original(web):
+    client, calls, state = web
+    state['child'] = True
+    login(client)
+    response = post(client, BASE + '/intelligence/objectives', op='review_tools', id=RUN, version='1')
+    assert response.status_code == 200
+    assert '&lt;b&gt;Combined&lt;/b&gt;' in response.text and 'Open recovery draft' not in response.text
+    form = response.text.split('Open original objective')[0].rsplit('<form', 1)[1]
+    assert 'Open original objective' in response.text and NEW_RUN in form and 'value="read"' in form
     assert [body['operation'] for method, _, _, body in calls if method == 'POST'] == ['review_tools', 'plans']
 
 

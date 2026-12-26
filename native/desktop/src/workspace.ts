@@ -344,6 +344,15 @@ function objectiveIntake(){
           if(review.owner)change((permission.active?"Revoke ":"Allow for one hour · ")+permission.name+
             " across this workspace","tool_permission",{capability:permission.name,enabled:!permission.active});
         }
+        if(review.original){
+          const original=review.original;
+          text(tools,"Original objective "+original.id);
+          text(tools,original.overview,"pre");
+          button(tools,"Open original objective",async()=>{
+            if(!sameObjective())return;
+            id.value=original.id;view.replaceChildren();await refresh();
+          });
+        }
         const offer=review.remaining;
         if(offer?.draft){
           text(tools,"Recovery draft "+offer.draft);

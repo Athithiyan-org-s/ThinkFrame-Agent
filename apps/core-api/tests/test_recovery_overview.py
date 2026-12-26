@@ -73,7 +73,7 @@ def records():
             CHILD: run_records(CHILD, next_intake, ["completed", "completed"])}
 
 
-def review(records):
+def controls_for(records, identity):
     def respond(req):
         assert req.headers["authorization"] == "Bearer fixture"
         name = req.url.path.split("/")[-1]
@@ -93,12 +93,17 @@ def review(records):
 
     async def call():
         async with httpx.AsyncClient(base_url="https://example.test", transport=httpx.MockTransport(respond)) as client:
-            command = ReviewTools(id=ROOT, workspace_id=SPACE, version=3, operation="review_tools")
+            command = ReviewTools(id=identity, workspace_id=SPACE, version=records[identity][0]["version"],
+                                  operation="review_tools")
             return await tool_controls(client, {"authorization": "Bearer fixture"}, ACTOR, command)
 
     value = asyncio.run(call())
     assert value["execution_authorized"] is False
-    controls = value["tool_review"]
+    return value["tool_review"]
+
+
+def review(records):
+    controls = controls_for(records, ROOT)
     assert len(controls["results"]) == 4 and not controls["results"][0]["publishable"]
     assert all(item["plan"] == records[ROOT][1]["activity"]["plan_id"] for item in controls["results"])
     priority = "Required" if records[ROOT][0]["intake"]["deliverables"][-1]["required"] else "Optional"
@@ -192,3 +197,75 @@ def test_partial_recovery_does_not_infer_missing_results(records, required):
     assert "2 of 3 steps complete" in answer and "Net change" not in answer
     assert "line_diff · recovery run · failed" in answer
     assert ("Required work remains incomplete." if required else "Required work complete.") in answer
+
+
+def test_direct_recovery_review_shares_combined_view_only(records):
+    # Requests from outside the dashboard can have an independent replay key.
+    for _, snapshot, _ in records.values():
+        snapshot["request"]["id"] = str(uuid4())
+    records[ROOT][1]["activity"]["steps"][1].update(tokens=5, vram_mb=18)
+    records[CHILD][1]["activity"]["steps"][1].update(tokens=8, vram_mb=14)
+    controls = controls_for(records, CHILD)
+    summary = review(records)
+    assert controls["original"] == {"id": ROOT, "overview": summary}
+    assert "3 tool dispatches" in summary and "4 ms summed step time" in summary
+    assert "13 reported tokens" in summary and "18 MiB highest" in summary
+    assert len(controls["results"]) == 3
+    assert all(item["plan"] == records[CHILD][1]["activity"]["plan_id"] for item in controls["results"])
+    assert not set(controls).intersection({"remaining", "digest", "request_id"})
+
+
+@pytest.mark.parametrize("change", [
+    "different_link", "no_link", "expired", "foreign", "new_revision", "wrong_request", "wrong_plan",
+    "self", "noncanonical", "changed_input", "missing_receipt", "different_attempt", "cancel_requested",
+])
+def test_hint_cannot_establish_original_or_hide_child_results(records, change):
+    row, snapshot, artifacts = records[ROOT]
+    intake = records[CHILD][0]["intake"]
+    if change == "different_link":
+        snapshot["remaining"]["draft"] = str(uuid4())
+    elif change == "no_link":
+        del snapshot["remaining"]
+    elif change == "expired":
+        row["cancelled_at"] = NOW
+    elif change == "foreign":
+        snapshot["actor_id"] = str(uuid4())
+    elif change == "new_revision":
+        row["version"] += 1
+    elif change == "wrong_request":
+        snapshot["request"]["objective_id"] = str(uuid4())
+    elif change == "wrong_plan":
+        snapshot["remaining"]["plan"] = str(uuid4())
+    elif change == "self":
+        intake["instructions"] = intake["instructions"].replace(ROOT, CHILD)
+    elif change == "noncanonical":
+        intake["instructions"] += " Run now."
+    elif change == "changed_input":
+        row["intake"]["deliverables"][1]["operation"]["input"] = "different"
+    elif change == "missing_receipt":
+        artifacts.pop()
+    elif change == "different_attempt":
+        snapshot["activity"]["attempt"] += 1
+    elif change == "cancel_requested":
+        snapshot["request"]["cancel_requested"] = True
+    controls = controls_for(records, CHILD)
+    assert "original" not in controls and len(controls["results"]) == 3
+
+
+def test_live_progress_separates_dispatch_from_completed_work(records):
+    _, snapshot, artifacts = records[CHILD]
+    snapshot["request"].update(job_state="running", execution_status=None, execution_success=None)
+    snapshot["activity"]["finished_at"] = None
+    snapshot["activity"]["steps"][1].update(status=None, duration_ms=None, tokens=None, vram_mb=None)
+    snapshot["timeline"][1].update(outcome="unconfirmed", duration_ms=None)
+    snapshot["recorded_steps"] = 1
+    # Artifact reads may have raced ahead of the activity read.
+    overview = review(records)
+    assert "Retained · original" in overview and "1 of 2 outcomes recorded" in overview
+    assert "dispatch recorded, outcome unconfirmed" in overview and "No combined result confirmed" in overview
+    assert "Net change" not in overview and "b c d" not in overview
+    assert controls_for(records, CHILD)["original"]["overview"] == overview
+    snapshot["request"]["cancel_requested"] = True
+    assert "cancellation requested" in review(records)
+    snapshot["activity"]["steps"][1]["after"] = []
+    assert review(records).startswith("Combined results unavailable")

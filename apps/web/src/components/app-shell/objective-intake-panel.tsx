@@ -21,6 +21,7 @@ type Intake = {
   tool_run_blocker?: string | null;
   tool_review?: {
     run_id?: string; live?: boolean;
+    original?: { id: string; overview: string };
     remaining?: { plan: string; digest: string; draft?: string; overview?: string; steps?: string[] };
     activity?: { plan: string; summary: string; usage: string; timing: string; impact?: string[]; steps: string[]; events: string[] };
     results?: { id: string; plan: string; title: string; status: string; answer: string; digest: string;
@@ -820,6 +821,11 @@ function ToolRunReview({ review, version, send, openDraft }: {
         <h4>Queue history</h4>
         <ol>{review.activity.events.map((event, i) => <li key={i}>{event}</li>)}</ol>
       </details>
+    </section>}
+    {review.original && <section aria-label="Original objective">
+      <p>Original objective <code>{review.original.id}</code></p>
+      <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{review.original.overview}</p>
+      <button type="button" onClick={() => review.original && openDraft(review.original.id)}>Open original objective</button>
     </section>}
     {offer && (offer.draft ? <section aria-label="Recovery overview">
       <p>Recovery draft <code>{offer.draft}</code></p>

@@ -1,5 +1,6 @@
 """Scoped review of saved sandbox inputs, worker capacity and durable requests."""
 import asyncio
+import re
 from hashlib import sha256
 from typing import Literal
 from uuid import UUID
@@ -8,7 +9,7 @@ import httpx
 from fastapi import HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
-from aai_deliverables import publish_reviewed_result, result_text, reviewed_results, revision_delta, run_summary
+from aai_deliverables import counted_unit, publish_reviewed_result, result_text, reviewed_results, revision_delta, run_summary
 from graph_routing import canonical
 from offline_api import rpc
 
@@ -119,6 +120,9 @@ class Dispatch(BaseModel, extra="forbid"):
         return f"{self.step} · {self.capability} · {status} · marked {self.marked_at.isoformat()}"
 
 
+RECOVERY_PREFIX = "Complete the remaining local tool outputs from objective "
+
+
 class Remaining(BaseModel, extra="forbid"):
     plan: UUID
     digest: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -133,7 +137,7 @@ class Remaining(BaseModel, extra="forbid"):
                 or any(step.marked != (step.id in retained) or not step.status for step in snapshot.activity.steps)):
             raise ValueError("Unexpected recovery steps")
         return original.model_copy(update={
-            "instructions": f"Complete the remaining local tool outputs from objective {command.id}.",
+            "instructions": f"{RECOVERY_PREFIX}{command.id}.",
             "deliverables": residual,
         })
 
@@ -254,27 +258,76 @@ async def recovery_overview(upstream, headers, actor, command, intake, steps, sn
         raise ValueError("Changed recovery contract")
     _, pending, _ = review_contract(actor, child, expected)
     current = await read_snapshot(upstream, headers, actor, child, pending)
-    if current.remaining:
-        raise ValueError("Unexpected successor")
+    progress = recovery_progress(snapshot, results, child, expected, pending, current)
+    if progress is not None:
+        return progress
+    recovered = await reviewed_results(upstream, headers, actor, child, current, pending)
+    return combined_outcomes(steps, pending, snapshot, results, current, recovered)
+
+
+def recovery_progress(snapshot, results, child, expected, pending, current):
+    """Return status until the two final artifacts can be checked together."""
+    if current.remaining or not results.linked or snapshot.request.get("cancel_requested") is not False:
+        raise ValueError("Unconfirmed recovery")
+    retained = snapshot.recovery.retained
+    counts = (f"{counted_unit(len(retained), 'original results')} retained · "
+              f"{counted_unit(len(pending), 'steps')} in recovery."
+              + ("\nRetained · " + ", ".join(retained) if retained else ""))
     request = current.request
     if request is None:
         if current.activity or current.recovery:
             raise ValueError("Missing recovery request")
-        return "Recovery draft saved. No run requested."
-    summary = run_summary(request, child.workspace_id, actor, child.id, UUID(request["id"]))
-    if request.get("objective_version") != 1:
-        raise ValueError("Wrong recovery revision")
-    if request.get("job_state") != "succeeded" or request.get("execution_status") != "executed":
-        return "Recovery status · " + summary
-    if (not current.activity or current.activity.plan_id == snapshot.activity.plan_id
-            or current.activity.job_id == snapshot.activity.job_id or request.get("cancel_requested") is not False
-            or not results.linked or snapshot.request.get("cancel_requested") is not False):
-        raise ValueError("Unconfirmed recovery")
-    current.activity.describe(request, child.version, pending)
+        return "Recovery draft saved. No run requested.\n" + counts
+    summary = run_summary(request, child.workspace_id, current.actor_id, child.id, UUID(request["id"]))
+    if request.get("objective_version") != 1 or request.get("job_id") == str(snapshot.activity.job_id):
+        raise ValueError("Wrong recovery request")
+    notes = ["Recovery status · " + summary, counts]
+    if current.activity:
+        if current.activity.plan_id == snapshot.activity.plan_id:
+            raise ValueError("Repeated recovery plan")
+        report = current.activity.describe(request, child.version, pending)
+        notes.extend([report["summary"], *report["steps"], *report["impact"], report["usage"]])
     if current.recovery:
         current.recovery.describe(request, child.version, expected)
-    recovered = await reviewed_results(upstream, headers, actor, child, current, pending)
-    return combined_outcomes(steps, pending, snapshot, results, current, recovered)
+    if request.get("job_state") != "succeeded" or request.get("execution_status") != "executed":
+        notes.append("No combined result confirmed.")
+        return "\n".join(notes)
+    if not current.activity or request.get("cancel_requested") is not False:
+        raise ValueError("Unconfirmed recovery")
+    return None
+
+
+async def original_review(upstream, headers, actor, child, intake, pending, current, recovered):
+    """The instruction is a lookup hint only. Require the original plan's stored forward link."""
+    from objective_intake import Intake, read_objective
+
+    match = re.fullmatch(re.escape(RECOVERY_PREFIX) + r"([0-9a-f-]{36})\.", intake.instructions)
+    if not match or child.version != 1 or current.remaining or intake.privacy != "local_only":
+        return None
+    identity = UUID(match[1])
+    if identity == child.id or str(identity) != match[1]:
+        return None
+    saved = await read_objective(upstream, headers, actor, child.workspace_id, identity)
+    if not saved or saved.state != "ready_for_planning":
+        return None
+    parent = ReviewTools(workspace_id=child.workspace_id, id=identity, version=saved.version, operation="review_tools")
+    original = Intake.model_validate(saved.intake)
+    _, steps, _ = review_contract(actor, parent, original)
+    snapshot = await read_snapshot(upstream, headers, actor, parent, steps)
+    offer = snapshot.remaining
+    if not offer or offer.draft != child.id:
+        return None
+    offer.review(parent, snapshot, original)
+    run_summary(snapshot.request, parent.workspace_id, actor, identity, UUID(snapshot.request["id"]))
+    snapshot.activity.describe(snapshot.request, parent.version, steps)
+    snapshot.recovery.describe(snapshot.request, parent.version, original)
+    if offer.expected_intake(parent, snapshot, original) != intake:
+        return None
+    results = await reviewed_results(upstream, headers, actor, parent, snapshot, steps)
+    overview = recovery_progress(snapshot, results, child, intake, pending, current)
+    if overview is None:
+        overview = combined_outcomes(steps, pending, snapshot, results, current, recovered)
+    return {"id": str(identity), "overview": overview}
 
 
 def combined_outcomes(steps, pending, snapshot, results, current, recovered):
@@ -300,6 +353,17 @@ def combined_outcomes(steps, pending, snapshot, results, current, recovered):
     lines = [heading + " This view is read-only.",
              f"{len(completed)} of {len(steps)} steps complete · {len(required & completed)} of {len(required)} required",
              f"Original plan · {snapshot.activity.plan_id}", f"Recovery plan · {current.activity.plan_id}"]
+    # Include failed preflight work in measured usage. Only dispatch markers
+    # count towards tool sends, and concurrent VRAM readings are not additive.
+    attempts = [*snapshot.activity.steps, *current.activity.steps]
+    sends = snapshot.dispatch_markers + current.dispatch_markers
+    dispatches = "1 tool dispatch" if sends == 1 else f"{sends} tool dispatches"
+    lines.extend([
+        f"{counted_unit(len(retained), 'results')} retained · {dispatches} across both runs",
+        f"{sum(s.duration_ms for s in attempts)} ms summed step time · "
+        f"{sum(s.tokens for s in attempts)} reported tokens · "
+        f"{max(s.vram_mb for s in attempts)} MiB highest reported step VRAM",
+    ])
     if complete:
         delta = revision_delta(steps, parts)
         if delta:
@@ -441,6 +505,7 @@ async def tool_controls(upstream, headers, actor, command):
                                     f" · {snapshot.recorded_steps} recorded step outcomes")
             if snapshot.recorded_steps < snapshot.dispatch_markers:
                 controls["summary"] += " · missing outcomes cannot be assumed successful"
+        results = None
         if snapshot.activity:
             controls["activity"] = activity
             try:
@@ -460,6 +525,16 @@ async def tool_controls(upstream, headers, actor, command):
                 for item in controls.get("results", [])
             ):
                 raise HTTPException(409, "Refresh to confirm publication")
+        if (command.operation == "review_tools" and not remaining
+                and (not snapshot.activity or results is not None) and intake.instructions.startswith(RECOVERY_PREFIX)):
+            try:
+                async with asyncio.timeout(4):
+                    original = await original_review(upstream, headers, actor, command, intake, steps, snapshot, results)
+                if original:
+                    controls["original"] = original
+            except (TimeoutError, httpx.HTTPError, HTTPException, KeyError, ValueError, TypeError, AttributeError):
+                # A missing or inaccessible original must not hide the draft's own history.
+                pass
         if recovery:
             controls["summary"] += " · " + recovery
         elif snapshot.request and snapshot.request.get("execution_success") is False:

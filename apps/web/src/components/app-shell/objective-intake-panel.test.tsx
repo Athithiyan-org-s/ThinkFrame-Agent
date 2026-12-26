@@ -334,3 +334,37 @@ it('shows a linked recovery overview without publishing, requeuing or opening th
   expect(fetcher.mock.calls.map(([, request]) => JSON.parse(request.body).operation))
     .toEqual(['read', 'plans', 'review_tools']);
 });
+
+it('returns from a recovery review to the original with scoped reads only', async () => {
+  const id = '33333333-3333-4333-8333-333333333333';
+  const original = '22222222-2222-4222-8222-222222222222';
+  const scope = { workspace_id: workspace, id, execution_authorized: false };
+  const view = { ...scope, state: 'ready_for_planning', version: 1, answers: {},
+    intake: { instructions: 'Remaining work', missing_inputs: [] } };
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json(view))
+    .mockResolvedValueOnce(Response.json({ ...scope, proposals: [] }))
+    .mockResolvedValueOnce(Response.json({ ...view, tool_review: {
+      summary: 'Recovery', capacity: 'Idle', owner: false, permissions: [], steps: [],
+      original: { id: original, overview: '3 tool dispatches across both runs' },
+    } }))
+    .mockResolvedValueOnce(Response.json({ ...view, id: original, version: 3 }))
+    .mockResolvedValueOnce(Response.json({ ...scope, id: original, proposals: [] }));
+  vi.stubGlobal('fetch', (url: string, request: RequestInit) => url === '/api/ai/worker-availability'
+    ? Promise.resolve(Response.json({}, { status: 503 })) : fetcher(url, request));
+  render(<ObjectiveIntakePanel workspace={workspace} />);
+  fireEvent.click(screen.getByText('Plan an objective'));
+  change(screen.getByLabelText('Saved objective ID'), id);
+  fireEvent.click(screen.getByText('Read objective and history'));
+  fireEvent.click(await screen.findByText('Review inputs, permissions and run status'));
+  expect(await screen.findByText('3 tool dispatches across both runs')).toBeVisible();
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  fireEvent.click(screen.getByText('Open original objective'));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(5));
+  expect(screen.getByLabelText('Saved objective ID')).toHaveValue(original);
+  expect(screen.queryByText('Open original objective')).not.toBeInTheDocument();
+  expect(fetcher.mock.calls.slice(3).map(([, request]) => JSON.parse(request.body))).toEqual([
+    { workspace_id: workspace, id: original, operation: 'read' },
+    { workspace_id: workspace, id: original, operation: 'plans' },
+  ]);
+});

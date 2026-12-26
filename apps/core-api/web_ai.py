@@ -2274,6 +2274,11 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 content += '<p>Plan ' + e(activity['plan']) + '</p><p>' + e(activity['timing']) + '</p><p>' + e(activity['usage']) + '</p>'
                 content += listing([e(step) for step in activity['steps']]) + '<h4>Queue history</h4>'
                 content += listing([e(event) for event in activity['events']]) + '</details>'
+            if review.get('original'):
+                original = record(review['original'])
+                content += '<p>Original objective <code>' + e(original['id']) + '</code></p>'
+                content += '<pre>' + e(original['overview']) + '</pre>'
+                content += action(request, path, hidden('op', 'read') + hidden('id', original['id']), 'Open original objective')
             if review.get('remaining'):
                 offer = record(review['remaining'])
                 if offer.get('draft'):

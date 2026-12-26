@@ -2183,3 +2183,27 @@ separately reviewed recovery draft. Recovery requested only the two digests
 and the comparison, and the combined view confirmed five results across
 five writes. No hosted changes, external model calls or live Rust execution.
 Native builds, device checks, GPU, multi-host recovery and release gates remain open.
+
+## PR #90 · Recovery review from either objective
+
+2026-12-27 · In Progress · AAI-04–09 · S2-01, S5-01, S5-02, S5-05, S7-01–04
+
+A user reopening a recovery draft should be able to review retained work
+without finding the original ID elsewhere. Core API checks the original's
+stored link, actor, workspace, plan, revision and exact residual inputs.
+A matching instruction alone gives no access. Missing evidence leaves the
+draft's own history available. The additional reads have a four-second
+timeout and follow one link only. They cannot queue, cancel or publish.
+
+Next.js, compatibility web, Tauri, SwiftUI and Compose display the shared
+review. The original shows the recovery attempt as of the last refresh.
+Combined results require both linked finals. Reported step time includes
+failed work, while dispatch counts use markers and VRAM uses the highest
+individual reading. Each objective keeps its own publication controls.
+
+Local checks passed for 1,321 Core API tests plus 34 subtests (10 warnings,
+Chromium enabled), 45 web objective tests and both panel and desktop
+TypeScript checks. A desktop UI exercise with simulated IPC confirmed
+round-trip navigation used only read, plans and review_tools. SwiftUI and
+Compose received source review only. No migrations, hosted operations,
+live sandbox or device verification.

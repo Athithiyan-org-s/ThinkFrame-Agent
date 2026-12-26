@@ -252,6 +252,11 @@ private struct IntakeSnapshot: Decodable {
             let plan, digest: String
             let steps: [String]?
         }
+        struct Original: Decodable {
+            let id: UUID
+            let overview: String
+        }
+        let original: Original?
         let remaining: Remaining?
         let run_id: UUID?
         let live: Bool?
@@ -344,6 +349,11 @@ private struct ToolReviewControls: View {
                                 values: ["capability": permission.name, "enabled": !permission.active])
                         }
                     }
+                }
+                if let original = review.original {
+                    Text(verbatim: "Original objective " + original.id.uuidString).textSelection(.enabled)
+                    Text(verbatim: original.overview).textSelection(.enabled)
+                    Button("Open original objective") { openDraft(original.id) }
                 }
                 if let offer = review.remaining {
                     if let target = offer.draft {

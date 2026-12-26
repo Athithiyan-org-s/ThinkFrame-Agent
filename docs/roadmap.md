@@ -44,6 +44,13 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Recovery review from either objective.**
+All five clients can return from an unchanged recovery draft to its
+verified original. Review distinguishes retained results, pending steps
+and unconfirmed dispatches. Once both plans have matching final records,
+the combined view includes measured step usage and dispatch counts.
+See [checks and limits](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--recovery-review-from-either-objective).
+
 **2026-12-27 · In Progress · Revision reports with SHA-256.** All five
 clients can request a separate digest for each version. The comparison
 waits for both counts and both digests. Saving a draft leaves execution
