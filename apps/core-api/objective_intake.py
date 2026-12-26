@@ -547,8 +547,15 @@ async def retrieve_candidates(upstream, headers, actor, body):
         if (proof["workspace_id"], proof["actor_id"], proof["id"], proof["version"]) != (
                 str(body.workspace_id), str(actor), str(body.id), discovery.version):
             raise ValueError("Citation scope changed")
-        for source, identity in zip(sources, proof["receipts"], strict=True):
-            source["retrieval"] = {**source["retrieval"], "receipt_id": str(UUID(identity))}
+        receipts = proof["receipts"]
+        if (type(proof["version"]) is not int or not isinstance(receipts, list)
+                or not all(isinstance(item, str) for item in receipts)):
+            raise ValueError("Invalid citation receipts")
+        identities = [UUID(item) for item in receipts]
+        if len(set(identities)) != len(sources) or any(not identity.int for identity in identities):
+            raise ValueError("Unconfirmed citation receipts")
+        for source, identity in zip(sources, identities, strict=True):
+            source["retrieval"] = {**source["retrieval"], "receipt_id": str(identity)}
     return {"id": str(body.id), "workspace_id": str(body.workspace_id), "actor_id": str(actor),
             "sources": sources, "execution_authorized": False}
 
@@ -1003,7 +1010,8 @@ async def attach_reference_choices(view, upstream, headers, body, actor):
     """Optional discovery. Failure must not hide an already committed revision."""
     import json
     selected = view["intake"].get("sources", [])
-    if len(selected) >= 12:
+    if len(selected) >= 12 or any(s.get("assigned_to") for s in selected):
+        # A coordinator attachment cannot be mixed with node-scoped inputs.
         return
     try:
         async with asyncio.timeout(3):
@@ -1018,8 +1026,14 @@ async def attach_reference_choices(view, upstream, headers, body, actor):
             if (history["actor_id"], history["workspace_id"], history["id"], history["version"]) != (
                     str(actor), str(body.workspace_id), str(body.id), view["version"]):
                 raise ValueError("Conversation scope changed")
+            if type(history["version"]) is not int or not isinstance(history["choices"], list) or len(history["choices"]) > 16:
+                raise ValueError("Invalid conversation history")
             for item in history["choices"]:
                 ref = SourceReference.model_validate(item["reference"]).model_dump(mode="json", exclude_none=True)
+                anchor, _, thread = ref["version"].partition("/")
+                if (ref["kind"] != "conversation_turn" or anchor != view["intake"]["conversation_anchor"]
+                        or str(UUID(thread)) != thread or not isinstance(item["created_at"], str)):
+                    raise ValueError("Conversation reference changed")
                 if not any(s["id"] == ref["id"] for s in selected):
                     choices.append({"label": f"Attach released answer · {item['created_at']} · {ref['id']}",
                                     "reference": json.dumps(ref, separators=(",", ":"))})

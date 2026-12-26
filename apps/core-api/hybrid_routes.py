@@ -867,7 +867,10 @@ def install_hybrid(app, credentials, authenticated_user, client):
                             "p_graph_digest": body.graph_digest, "p_node": body.graph_node}, dict)
                         if group:
                             from graph_routing import canonical
-                            if set(group) != {"assigned_evidence", "group_digest"} or not isinstance(group["assigned_evidence"], str):
+                            if (set(group) != {"assigned_evidence", "group_digest"}
+                                    or not isinstance(group["assigned_evidence"], str) or not group["assigned_evidence"].strip()
+                                    or not isinstance(group["group_digest"], str)
+                                    or not re.fullmatch("[a-f0-9]{64}", group["group_digest"])):
                                 raise HTTPException(409, "Recheck the assigned evidence")
                             task = canonical({**json.loads(task), **group})
                             if len(task.encode()) > 2000:

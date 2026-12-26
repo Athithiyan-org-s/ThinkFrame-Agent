@@ -403,7 +403,23 @@ async def specialist_capacity(upstream, headers, workspace, actor):
                              {"p_workspace": str(workspace)}, dict)
         if (snapshot["workspace_id"], snapshot["actor_id"]) != (str(workspace), str(actor)):
             return {}
-        return {(entry["alias"], entry["revision"]): entry for entry in snapshot["items"]}
+        items = snapshot["items"]
+        if not isinstance(items, list) or len(items) > 64:
+            return {}
+        workloads = {}
+        for entry in items:
+            key = (entry["alias"], entry["revision"])
+            state, free = entry["state"], entry["free_slots"]
+            if (not all(isinstance(part, str) and part for part in key) or key in workloads
+                    or state not in ("available", "stale", "unauthorized", "held", "busy", "constrained")
+                    or (free is not None and (type(free) is not int or free < 0))
+                    or (state == "available" and (entry.get("fresh") is not True
+                        or entry.get("hold") is not False or not free))):
+                return {}
+            workloads[key] = {field: entry[field] for field in (
+                "alias", "revision", "observed_at", "fresh", "active_leases", "own_running",
+                "own_pending", "hold", "free_slots", "state")}
+        return workloads
     except (HTTPException, KeyError, TypeError, ValueError):
         return {}
 
