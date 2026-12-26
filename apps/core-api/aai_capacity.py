@@ -2,6 +2,7 @@
 import asyncio
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 from uuid import UUID, uuid4
@@ -16,38 +17,118 @@ def _read(path: Path) -> str:
         return ""
 
 
+def _number(raw: str) -> int:
+    if not raw.isascii() or not raw.isdigit() or len(raw) > 20:
+        raise ValueError("Invalid resource counter")
+    return int(raw)
+
+
+def _mount_path(field: str) -> Path:
+    path = Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), field))
+    if not path.is_absolute() or ".." in path.parts:
+        raise ValueError("Invalid cgroup mount")
+    return path
+
+
+def _hierarchies(membership: str):
+    """Resolve each controller against its visible mount, including hybrid hosts."""
+    mounts = []
+    for line in _read(Path("/proc/self/mountinfo")).splitlines():
+        left, _, right = line.partition(" - ")
+        fields, fs = left.split(), right.split()
+        if len(fields) >= 5 and len(fs) >= 3 and fs[0] in ("cgroup", "cgroup2"):
+            mounts.append((fs[0], _mount_path(fields[3]), _mount_path(fields[4]), fs[2].split(",")))
+
+    groups = {}
+    for line in membership.splitlines():
+        hierarchy, controllers, name = line.split(":", 2)
+        path = Path(name)
+        if not path.is_absolute() or ".." in path.parts:
+            raise ValueError("Invalid cgroup membership")
+        if hierarchy == "0" and not controllers:
+            groups["unified"] = path
+        for key in {"cpu", "memory"}.intersection(controllers.split(",")):
+            groups[key] = path
+
+    if not groups:
+        raise ValueError("No visible resource hierarchy")
+    for key, path in groups.items():
+        unified = key == "unified"
+        candidates = [(root, mount) for kind, root, mount, options in mounts
+                      if path.is_relative_to(root) and
+                      (kind == "cgroup2" if unified else kind == "cgroup" and key in options)]
+        if not candidates:
+            raise ValueError("Resource mount unavailable")
+        root, mount = min(candidates, key=lambda item: len(item[0].parts))
+        directory = mount / path.relative_to(root)
+        while True:
+            yield key, directory
+            if directory == mount:
+                break
+            directory = directory.parent
+
+
+def _optional_limit(path: Path) -> str | None:
+    # Absent controllers are normal at the global root. Permission and
+    # other read failures must propagate instead of implying no limit.
+    try:
+        return path.read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        return None
+
+
 def _limits() -> tuple[int, int | None]:
     try:
         cores = len(os.sched_getaffinity(0))
     except (AttributeError, OSError):
         cores = os.cpu_count() or 0
-    available = None
-    for line in _read(Path("/proc/meminfo")).splitlines():
-        if line.startswith("MemAvailable:"):
-            fields = line.split()
-            if len(fields) == 3 and fields[1].isdigit() and fields[2] == "kB":
-                available = int(fields[1]) * 1024
+    try:
+        available = None
+        for line in _read(Path("/proc/meminfo")).splitlines():
+            if line.startswith("MemAvailable:"):
+                _, amount, unit = line.split()
+                if unit == "kB":
+                    available = _number(amount) * 1024
 
-    # Account for ancestor quotas as well as namespaced container roots.
-    root = Path("/sys/fs/cgroup")
-    directories = {root}
-    for line in _read(Path("/proc/self/cgroup")).splitlines():
-        if line.startswith("0::/"):
-            relative = Path(line[3:].lstrip("/"))
-            if ".." not in relative.parts:
-                directories.update(root / parent for parent in (relative, *relative.parents))
-    for directory in directories:
-        quota = _read(directory / "cpu.max").split()
-        if len(quota) == 2 and all(part.isdigit() for part in quota) and int(quota[1]):
-            cores = min(cores, int(quota[0]) // int(quota[1]))
-        ceiling = _read(directory / "memory.max")
-        if ceiling.isdigit() and available is not None:
-            current = _read(directory / "memory.current")
-            if not current.isdigit():
-                available = None
+        membership = _read(Path("/proc/self/cgroup"))
+        for controller, directory in _hierarchies(membership):
+            if controller == "unified":
+                # The global v2 root has no quota files. A container's
+                # namespaced root can have both and must still be measured.
+                cpu = _optional_limit(directory / "cpu.max")
+                memory = _optional_limit(directory / "memory.max")
+                if cpu is None and memory is None:
+                    if _optional_limit(directory / "cgroup.controllers") is None:
+                        raise ValueError("Unreadable hierarchy")
+                    continue
+                if cpu is not None:
+                    quota, period = cpu.split()
+                    interval = _number(period)
+                    if not interval:
+                        raise ValueError("Invalid CPU period")
+                    if quota != "max":
+                        cores = min(cores, _number(quota) // interval)
+                if memory is None or memory == "max":
+                    continue
+                ceiling = _number(memory)
+                used = _number(_read(directory / "memory.current"))
+            elif controller == "cpu":
+                quota = _read(directory / "cpu.cfs_quota_us")
+                if quota != "-1":
+                    period = _number(_read(directory / "cpu.cfs_period_us"))
+                    cores = min(cores, _number(quota) // period)
+                continue
             else:
-                available = min(available, max(0, int(ceiling) - int(current)))
-    return cores, None if available is None else available // (1024 * 1024)
+                ceiling = _number(_read(directory / "memory.limit_in_bytes"))
+                used = _number(_read(directory / "memory.usage_in_bytes"))
+            if available is not None:
+                available = min(available, max(0, ceiling - used))
+        if _read(Path("/proc/self/cgroup")) != membership:
+            raise ValueError("Worker moved during sampling")
+        return cores, None if available is None else available // (1024 * 1024)
+    except (ValueError, ZeroDivisionError, OSError):
+        # Never substitute host totals for an unknown container budget.
+        return 0, None
 
 
 def _gpu_free() -> int | None:

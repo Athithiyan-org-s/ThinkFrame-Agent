@@ -66,6 +66,7 @@ class AAIRPC(WorkerRPC):
         # Without an operator-assigned physical host UUID, serialize the fleet.
         self.host = UUID(os.getenv("THINKFRAME_AAI_HOST_ID") or str(UUID(int=0)))
         self.lock = asyncio.Lock()
+        self.parallel_limit = 0
 
     async def capability_fence(self, job, plan, resource, token, acquire):
         from durable_worker import WorkerUnavailable
@@ -95,20 +96,27 @@ class AAIRPC(WorkerRPC):
             try:
                 async with asyncio.timeout(5):
                     sample = await sample_capacity()
+                    slots = min(4, sample["cpu_count"], (sample["ram_free_mb"] or 0) // 128)
+                    eligible = slots > 0 and sample["sandbox_ready"] is True
+                    # Publish even a negative sample to retire stale availability.
+                    # Never request a lease if the local gate is closed.
                     response = await super().__call__("aai_capacity_tick", {
                         "p_worker": str(self.worker_id), "p_host": str(self.host),
-                        "p_sample": sample, "p_claim": claim,
+                        "p_sample": sample, "p_claim": claim and eligible,
                     })
-                    if not claim:
-                        self.parallel_limit = min(4, sample["cpu_count"],
-                                                  (sample["ram_free_mb"] or 0) // 128)
-                    return response
-            except (TimeoutError, OSError, ValueError) as exc:
+                    if claim:
+                        self.parallel_limit = slots if eligible else 0
+                        return response if eligible else b"null"
+                    value = json.loads(response)
+                    ready = eligible and isinstance(value, dict) and value.get("ready") is True
+                    self.parallel_limit = slots if ready else 0
+                    return self.parallel_limit > 0
+            except (TimeoutError, OSError, ValueError, WorkerUnavailable, RecursionError) as exc:
+                self.parallel_limit = 0
                 raise WorkerUnavailable("Capacity evidence unavailable") from exc
 
     async def ready(self):
-        value = json.loads(await self.capacity())
-        return isinstance(value, dict) and value.get("ready") is True
+        return await self.capacity()
 
     async def __call__(self, name, parameters):
         if name == "claim_durable_job":
