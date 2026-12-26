@@ -50,6 +50,8 @@ def service(monkeypatch):
                 row.update(intake=params["p_data"], version=3)
         elif name == "objective_source_options":
             row = dict(actor_id=ACTOR, workspace_id=WORKSPACE, sources=[])
+        elif name == "objective_candidate_review":
+            return httpx.Response(404)
         elif name == "objective_turn_choices":
             assert params["p_id"] == ROOT and params["p_version"] == 2
             row = dict(SCOPE, choices=[choice])

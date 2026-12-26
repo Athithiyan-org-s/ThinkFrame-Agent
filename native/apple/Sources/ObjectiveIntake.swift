@@ -212,6 +212,8 @@ private struct IntakeSnapshot: Decodable {
     let previous_answers: [String: PriorAnswer]?
     let evidence_review: EvidenceReview?
     let reference_choices: [[String: String]]?
+    let shortlist_options: [[String: String]]?
+    let shortlist_notice, shortlist_revision: String?
     let reference_notice: String?
     let can_interpret, can_continue_interpretation: Bool?
     let state: String?
@@ -320,6 +322,36 @@ struct ObjectiveIntake: View {
                                 send("revise", ["intake": draft, "version": version, "source_assignments": targets,
                                                 "request_id": UUID().uuidString.lowercased()])
                             }.id(view.id.uuidString + String(version))
+                        }
+                        if let notice = view.shortlist_notice { Text(notice) }
+                        if let options = view.shortlist_options, !options.isEmpty {
+                            DisclosureGroup("Review earlier answers") {
+                                Text("Shortlists apply to this version. Attaching creates a revision and requires fresh clarification answers.")
+                                ForEach(options, id: \.self) { item in
+                                    Button(item["label"] ?? "Review answer") {
+                                        guard let turn = item["turn"], let anchor = item["anchor"],
+                                              let digest = item["digest"] else { return }
+                                        var fields: [String: Any] = ["request_id": UUID().uuidString.lowercased(),
+                                            "version": version, "anchor_turn_id": anchor, "candidate_turn_id": turn]
+                                        if let selection = item["selection"] {
+                                            fields["candidate_id"] = selection
+                                            fields["reason"] = "Removed from shortlist"
+                                            send("invalidate_candidate", fields)
+                                        } else {
+                                            fields["candidate_text_digest"] = digest
+                                            fields["selection_reason"] = "Shortlisted for review"
+                                            send("clarify_candidate", fields)
+                                        }
+                                    }
+                                }
+                            }.disabled(revisionText != retainedContract || answers.values.contains { !$0.isEmpty })
+                        }
+                        if let raw = view.shortlist_revision {
+                            Button("Attach shortlisted answers as a new revision") {
+                                guard let draft = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]
+                                else { notice = "Reload this objective before revising."; return }
+                                send("revise", ["version": version, "intake": draft, "request_id": UUID().uuidString.lowercased()])
+                            }.disabled(revisionText != retainedContract || answers.values.contains { !$0.isEmpty })
                         }
                         if let notice = view.reference_notice { Text(notice) }
                         ForEach(view.reference_choices ?? [], id: \.self) { choice in
@@ -849,7 +881,7 @@ struct ObjectiveIntake: View {
                 let history: IntakeSnapshot
                 let intake: IntakeSnapshot
                 let isLaunch = ["launch", "launch_preview"].contains(operation)
-                if isLaunch {
+                if isLaunch || ["clarify_candidate", "invalidate_candidate"].contains(operation) {
                     intake = try await request("read")
                     history = try await request("plans")
                 } else if result.proposals != nil {

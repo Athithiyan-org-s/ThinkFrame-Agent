@@ -49,6 +49,8 @@ def service(monkeypatch):
             return httpx.Response(200, json=turn["run"])
         assert params["p_id"] == ROOT
         if name == "objective_candidate_review":
+            if "_review" not in row:
+                return httpx.Response(404)
             return httpx.Response(200, json=row["_review"])
         if name == "objective_turn_choices":
             return httpx.Response(200, json=dict(COMMAND, actor_id=ACTOR, version=4, choices=[{k:v for k,v in t.items() if k != "run"} for t in turns]))
@@ -266,3 +268,28 @@ def test_candidate_history_rejects_double_correction(conversation):
     correction = event(turns[2], "candidate_correction", first["candidate_id"])
     row["_review"] = receipt(events=[first, correction, event(turns[1], "candidate_invalidation", first["candidate_id"])])
     assert api.post(PATH, json=dict(HISTORY, operation="retrieve_candidates")).status_code == 502
+
+
+def test_shortlist_read_exposes_only_current_turn_metadata_and_revision_for_review(conversation):
+    api, row, calls, turns = conversation
+    selected = event(turns[1])
+    row["_review"] = receipt(events=[selected])
+    response = api.post(PATH, json=dict(COMMAND, operation="read"))
+    assert response.status_code == 200 and "other notes" not in response.text
+    result = response.json()
+    assert not result["execution_authorized"] and not result["intake"].get("sources")
+    assert json.loads(result["shortlist_revision"])["sources"] == [turns[1]["reference"]]
+    assert result["shortlist_options"][0]["selection"] == selected["candidate_id"]
+    assert "selection" not in result["shortlist_options"][1]
+    assert calls[-1][1]["p_action"] == "read"
+    selected["available"] = False
+    result = api.post(PATH, json=dict(COMMAND, operation="read")).json()
+    assert "shortlist_revision" not in result
+    assert result["shortlist_options"][0]["label"].startswith("Remove unavailable answer")
+
+
+def test_missing_shortlist_migration_keeps_individual_attachment_available(conversation):
+    api, _, _, _ = conversation
+    result = api.post(PATH, json=dict(COMMAND, operation="read")).json()
+    assert result["shortlist_notice"] and not result.get("shortlist_revision")
+    assert len(result["reference_choices"]) == 3

@@ -1109,6 +1109,50 @@ def stored_intake(intake: Intake):
     return data
 
 
+async def attach_shortlist(view, upstream, headers, body, actor, turns):
+    """Keep legacy attachment choices usable before the review migration is installed."""
+    import json
+    if (view.get("execution") or view["version"] >= 15 or len(view.get("intake_history") or []) >= 6):
+        return
+    try:
+        command = RetrieveCandidates(operation="retrieve_candidates", workspace_id=body.workspace_id, id=body.id,
+                                     version=view["version"], request_id=uuid4())
+        async with asyncio.timeout(3):
+            result = await review_candidates(upstream, headers, actor, command)
+        anchor = view["intake"]["conversation_anchor"]
+        if result["anchor_turn_id"] != anchor:
+            raise ValueError("Conversation changed")
+        selected = {item["candidate_turn_id"]: item for item in result["selected_candidates"]}
+        attached = {s["id"] for s in view["intake"].get("sources", []) if s["kind"] == "conversation_turn"}
+        options = []
+        for key, item in selected.items():
+            current = item["available"] and turns.get(key, {}).get("reference") == item["reference"]
+            label = "Remove from shortlist" if current else "Remove unavailable answer"
+            options.append({"label": f"{label} · {key}", "anchor": anchor, "turn": key,
+                            "selection": item["candidate_id"], "digest": item["reference"]["digest"]})
+        if len(result["clarification_history"]) < 32:
+            for key, item in turns.items():
+                if key not in selected and key not in attached:
+                    options.append({"label": f"Shortlist answer · {item['created_at']} · {key}",
+                                    "anchor": anchor, "turn": key, "digest": item["reference"]["digest"]})
+        else:
+            view["shortlist_notice"] = "Review history is full. Attach individual references through a new revision."
+            options = []
+        view["shortlist_options"] = options
+        if selected and all(s["available"] and turns.get(k, {}).get("reference") == s["reference"]
+                            for k, s in selected.items()):
+            additions = [s["reference"] for k, s in selected.items() if k not in attached]
+            if additions:
+                draft = {**view["intake"], "sources": [*view["intake"].get("sources", []), *additions]}
+                try:
+                    reviewed = stored_intake(Intake.model_validate(draft))
+                    view["shortlist_revision"] = json.dumps(reviewed, ensure_ascii=False, separators=(",", ":"))
+                except (ValueError, HTTPException):
+                    view["shortlist_notice"] = "Review the source limit and objective contract before attaching the shortlist."
+    except (TimeoutError, httpx.HTTPError, HTTPException, KeyError, TypeError, ValueError):
+        view["shortlist_notice"] = "Shortlist unavailable. Read the objective again before changing selections."
+
+
 async def attach_reference_choices(view, upstream, headers, body, actor):
     """Optional discovery. Failure must not hide an already committed revision."""
     import json
@@ -1126,6 +1170,7 @@ async def attach_reference_choices(view, upstream, headers, body, actor):
         if view["intake"].get("conversation_anchor"):
             turns = await turn_choices(upstream, headers, actor, body.workspace_id, body.id,
                                        view["version"], view["intake"]["conversation_anchor"])
+            await attach_shortlist(view, upstream, headers, body, actor, turns)
             for item in turns.values():
                 ref = item["reference"]
                 if not any(s["id"] == ref["id"] for s in selected):

@@ -115,7 +115,8 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 val result = request(operation, values)
                 val proposed = if (result.has("proposals")) result else request("plans")
                 val launching = operation in setOf("launch", "launch_preview")
-                val retained = if (result.has("proposals") || launching) request("read") else result
+                val reviewed = operation in setOf("clarify_candidate", "invalidate_candidate")
+                val retained = if (result.has("proposals") || launching || reviewed) request("read") else result
                 require(api.approvalIdentity() == actor)
                 currentCoroutineContext().ensureActive()
                 if (currentOwner !== owner) return@launch
@@ -517,6 +518,27 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                             .put("intake", contract).put("source_assignments", JSONArray(selected)))
                     }, enabled = !pending && selected != original && selected.none { it.isBlank() }) {
                         Text("Save evidence assignments")
+                    }
+                }
+                if (retained.has("shortlist_notice")) Text(retained.getString("shortlist_notice"))
+                val shortlist = retained.optJSONArray("shortlist_options").objects()
+                if (shortlist.isNotEmpty()) Text("Shortlists apply to this version. Attaching creates a revision and requires fresh clarification answers.")
+                for (item in shortlist) {
+                    OutlinedButton({
+                        val fields = JSONObject().put("version", version).put("request_id", UUID.randomUUID().toString())
+                            .put("candidate_turn_id", item.getString("turn")).put("anchor_turn_id", item.getString("anchor"))
+                        if (item.has("selection")) send("invalidate_candidate", fields
+                            .put("candidate_id", item.getString("selection")).put("reason", "Removed from shortlist"))
+                        else send("clarify_candidate", fields.put("candidate_text_digest", item.getString("digest"))
+                            .put("selection_reason", "Shortlisted for review"))
+                    }, enabled = !pending && answers.values.none { it.isNotEmpty() }) { Text(item.getString("label")) }
+                }
+                if (retained.has("shortlist_revision")) {
+                    Button({
+                        send("revise", JSONObject().put("version", version).put("request_id", UUID.randomUUID().toString())
+                            .put("intake", JSONObject(retained.getString("shortlist_revision"))))
+                    }, enabled = !pending && answers.values.none { it.isNotEmpty() }) {
+                        Text("Attach shortlisted answers as a new revision")
                     }
                 }
                 if (retained.has("reference_notice")) Text(retained.getString("reference_notice"))

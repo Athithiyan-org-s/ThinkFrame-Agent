@@ -2080,6 +2080,15 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             if targets:
                 body["source_assignments"] = [values[key] for key in targets]
             body.update(request_id=uid(values['request_id']), version=integer(values['version'], 1, 16), intake=contract)
+        elif operation in ('clarify_candidate', 'invalidate_candidate'):
+            selecting = operation == 'clarify_candidate'
+            exact(values, 'op', 'id', 'request_id', 'version', 'turn', 'anchor', 'digest' if selecting else 'selection')
+            body.update(request_id=uid(values['request_id']), version=integer(values['version'], 1, 16),
+                        candidate_turn_id=uid(values['turn']), anchor_turn_id=uid(values['anchor']))
+            if selecting:
+                body.update(selection_reason="Shortlisted for review", candidate_text_digest=values['digest'])
+            else:
+                body.update(reason="Removed from shortlist", candidate_id=uid(values['selection']))
         elif operation == 'clarify':
             exact(values, 'op', 'id', 'version', 'question_id', 'answer', 'request_id')
             body.update(request_id=uid(values['request_id']), version=integer(values['version'], 1, 16),
@@ -2151,6 +2160,9 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         launch = None
         if operation in ('launch_preview', 'launch'):
             launch = result
+            result = await call({'workspace_id': workspace, 'id': identity, 'operation': 'read'})
+            plans = await call({'workspace_id': workspace, 'id': identity, 'operation': 'plans'})
+        elif operation in ('clarify_candidate', 'invalidate_candidate'):
             result = await call({'workspace_id': workspace, 'id': identity, 'operation': 'read'})
             plans = await call({'workspace_id': workspace, 'id': identity, 'operation': 'plans'})
         elif operation in ('propose', 'accept', 'reject'):
@@ -2312,6 +2324,20 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                     content += action(request, path, fields_for("revise") + with_version + hidden("request_id", str(uuid4()))
                                       + hidden("contract", json.dumps(intake, ensure_ascii=False, separators=(",", ":")))
                                       + evidence_fields(result["evidence_review"]), "Save evidence assignments")
+                if result.get("shortlist_notice"):
+                    content += "<p>" + e(result["shortlist_notice"]) + "</p>"
+                if result.get("shortlist_options"):
+                    content += "<details><summary>Review earlier answers</summary><p>Shortlists apply to this version. Attaching creates a revision and requires fresh clarification answers.</p>"
+                    for item in rows(result["shortlist_options"], 48):
+                        op = 'invalidate_candidate' if item.get("selection") else 'clarify_candidate'
+                        key = "selection" if item.get("selection") else "digest"
+                        content += action(request, path, fields_for(op) + with_version + hidden("request_id", str(uuid4()))
+                                          + hidden("turn", item["turn"]) + hidden("anchor", item["anchor"])
+                                          + hidden(key, item[key]), item["label"])
+                    content += "</details>"
+                if result.get("shortlist_revision"):
+                    content += action(request, path, fields_for("revise") + with_version + hidden("request_id", str(uuid4()))
+                                      + hidden("contract", result["shortlist_revision"]), "Attach shortlisted answers as a new revision")
                 if result.get("reference_notice"):
                     content += "<p>" + e(result["reference_notice"]) + "</p>"
                 for choice in rows(result.get("reference_choices", []), 52):

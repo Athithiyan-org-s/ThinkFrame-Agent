@@ -12,6 +12,8 @@ type Intake = {
   evidence_review?: EvidenceReview;
   previous_answers?: Record<string, { version: number; answer: string }>;
   id: string; state: string; version: number;
+  shortlist_options?: { label: string; turn: string; anchor: string; digest: string; selection?: string }[];
+  shortlist_revision?: string; shortlist_notice?: string;
   reference_choices?: {label: string; reference: string}[]; reference_notice?: string;
   tool_run_blocker?: string | null;
   can_interpret?: boolean; can_continue_interpretation?: boolean;
@@ -112,7 +114,11 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
       return value;
     };
     try {
-      const result = await call(operation, extra);
+      let result = await call(operation, extra);
+      if (controller.signal.aborted) return;
+      if (operation === 'clarify_candidate' || operation === 'invalidate_candidate') {
+        result = await call('read');
+      }
       if (controller.signal.aborted) return;
       if (operation === 'source_options') setOptions(result.sources);
       else if (operation === 'launch' || operation === 'launch_preview') setLaunch(result);
@@ -341,6 +347,22 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
         disabled={busy || contract !== undefined || revisionText !== undefined || !!source.id}
         save={source_assignments => void send('revise', { version: open.version, intake: open.intake,
           source_assignments, request_id: crypto.randomUUID() })} />}
+      {open.shortlist_notice && <p role="status">{open.shortlist_notice}</p>}
+      {!!open.shortlist_options?.length && <fieldset disabled={busy || contract !== undefined ||
+        revisionText !== undefined || !!source.id || Object.values(answers).some(Boolean)}>
+        <legend>Review earlier answers</legend>
+        <p>Shortlists apply to this version. Attaching creates a revision and requires fresh clarification answers.</p>
+        {open.shortlist_options.map(item => <button key={item.turn} type="button" onClick={() => {
+          const scope = { version: open.version, request_id: crypto.randomUUID(),
+            anchor_turn_id: item.anchor, candidate_turn_id: item.turn };
+          if (item.selection) void send('invalidate_candidate', { ...scope, candidate_id: item.selection, reason: 'Removed from shortlist' });
+          else void send('clarify_candidate', { ...scope, candidate_text_digest: item.digest, selection_reason: 'Shortlisted for review' });
+        }}>{item.label}</button>)}
+      </fieldset>}
+      {open.shortlist_revision && <button type="button" disabled={busy || contract !== undefined ||
+        revisionText !== undefined || !!source.id || Object.values(answers).some(Boolean)}
+        onClick={() => void send('revise', { request_id: crypto.randomUUID(), version: open.version,
+          intake: JSON.parse(open.shortlist_revision!) })}>Attach shortlisted answers as a new revision</button>}
       {open.reference_notice && <p role="status">{open.reference_notice}</p>}
       {open.reference_choices?.map(choice => <button key={choice.reference} type="button" disabled={busy}
         onClick={() => void send('revise', {request_id: crypto.randomUUID(), version: open.version,

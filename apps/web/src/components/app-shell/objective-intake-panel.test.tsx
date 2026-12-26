@@ -149,3 +149,33 @@ it('keeps a prior clarification editable until the user saves it against the cur
     id, version: 3, operation: 'clarify', answers: { style: 'Short table' },
   });
 });
+
+it('shortlists first and only attaches the reviewed references on a separate revision', async () => {
+  const id = '22222222-2222-4222-8222-222222222222';
+  const current = { workspace_id: workspace, id, execution_authorized: false };
+  const option = { label: 'Shortlist answer', turn: 'turn', anchor: 'anchor', digest: 'a'.repeat(64) };
+  const intake = { instructions: 'Summarize earlier findings', missing_inputs: [], sources: [] };
+  const draft = { ...intake, sources: [{ id: 'turn', kind: 'conversation_turn', digest: option.digest }] };
+  const view = { ...current, version: 4, state: 'ready_for_planning', intake, answers: {} };
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json({ ...view, shortlist_options: [option] }))
+    .mockResolvedValueOnce(Response.json({ ...current, proposals: [] }))
+    .mockResolvedValueOnce(Response.json({ ...current, state: 'candidate_selected' }))
+    .mockResolvedValueOnce(Response.json({ ...view, shortlist_options: [{ ...option, selection: 'selection', label: 'Remove from shortlist' }],
+      shortlist_revision: JSON.stringify(draft) }))
+    .mockResolvedValueOnce(new Response(null, { status: 409 }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<ObjectiveIntakePanel workspace={workspace} />);
+  change(screen.getByLabelText('Saved objective ID'), id);
+  fireEvent.click(screen.getByText('Read objective and history'));
+  fireEvent.click(await screen.findByText('Shortlist answer'));
+  const attach = await screen.findByText('Attach shortlisted answers as a new revision');
+  const command = (n: number) => JSON.parse(fetcher.mock.calls[n][1].body);
+  expect(command(2)).toMatchObject({ id, operation: 'clarify_candidate', version: 4,
+    anchor_turn_id: 'anchor', candidate_turn_id: 'turn', candidate_text_digest: option.digest });
+  expect(command(2)).not.toHaveProperty('intake');
+  expect(command(3).operation).toBe('read');
+  fireEvent.click(attach);
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(5));
+  expect(command(4)).toMatchObject({ id, operation: 'revise', version: 4, intake: draft });
+});

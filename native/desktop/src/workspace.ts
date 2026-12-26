@@ -437,6 +437,22 @@ function objectiveIntake(){
           await refresh();
         });
       }
+      if(result.shortlist_notice)text(view,result.shortlist_notice);
+      if(result.shortlist_options?.length)text(view,"Shortlists apply to this version. Attaching creates a revision and requires fresh clarification answers.");
+      for(const item of result.shortlist_options??[]){
+        button(view,item.label,async()=>{
+          if(!sameObjective())return;
+          const scope={version:result.version,request_id:uuid(),anchor_turn_id:item.anchor,candidate_turn_id:item.turn};
+          if(item.selection)await request("invalidate_candidate",{...scope,candidate_id:item.selection,reason:"Removed from shortlist"});
+          else await request("clarify_candidate",{...scope,candidate_text_digest:item.digest,selection_reason:"Shortlisted for review"});
+          await refresh();
+        });
+      }
+      if(result.shortlist_revision)button(view,"Attach shortlisted answers as a new revision",async()=>{
+        if(!sameObjective())return;
+        await request("revise",{version:result.version,request_id:uuid(),intake:JSON.parse(result.shortlist_revision)});
+        await refresh();
+      });
       if(result.reference_notice)text(view,result.reference_notice);
       for(const choice of result.reference_choices??[]){
         button(view,choice.label,async()=>{
