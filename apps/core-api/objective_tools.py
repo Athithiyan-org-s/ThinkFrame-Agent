@@ -143,6 +143,14 @@ async def tool_controls(upstream, headers, actor, command):
     blocker = tool_run_blocker(intake)
     digest, steps, names = review_contract(actor, command, intake)
 
+    def queue_blocker(snapshot):
+        if blocker or snapshot.request:
+            return blocker
+        missing = {step["operation"]["tool"] for step in steps if step["required"]} - snapshot.permissions.keys()
+        if missing:
+            return "Workspace owner permission needed before queuing · " + ", ".join(sorted(missing))
+        return None
+
     async def observe():
         snapshot = await rpc(upstream, headers, "objective_tool_review", scope, Snapshot)
         if ((snapshot.workspace_id, str(snapshot.actor_id), snapshot.id, snapshot.version)
@@ -168,7 +176,7 @@ async def tool_controls(upstream, headers, actor, command):
             raise HTTPException(400, "Confirm the reviewed operation")
         receipt = None
         if isinstance(command, QueueTools):
-            if (blocker or command.digest != digest or view["state"] != "ready_for_planning"
+            if (queue_blocker(snapshot) or command.digest != digest or view["state"] != "ready_for_planning"
                     or snapshot.request and snapshot.request["id"] != str(command.id)):
                 raise HTTPException(409, "Review the saved operations again")
             submitted = await rpc(upstream, headers, "submit_reviewed_aai_execution", {
@@ -205,6 +213,7 @@ async def tool_controls(upstream, headers, actor, command):
             if isinstance(command, QueueTools) and (not snapshot.request or snapshot.request["id"] != str(command.id)):
                 raise HTTPException(409, "Refresh the saved run")
         pool = snapshot.workers
+        admission_blocker = queue_blocker(snapshot)
         controls = {
             "summary": summary or "No saved tool run.",
             "capacity": f"{pool.ready_workers} ready · {pool.busy_workers} busy · {pool.observed_at.isoformat()}",
@@ -213,7 +222,7 @@ async def tool_controls(upstream, headers, actor, command):
                              "label": name + (" · allowed until " + snapshot.permissions[name].isoformat()
                                                if name in snapshot.permissions else " · permission required")}
                             for name in sorted(names)],
-            "owner": snapshot.owner, "receipt": receipt, "blocker": blocker,
+            "owner": snapshot.owner, "receipt": receipt, "blocker": admission_blocker,
         }
         if snapshot.recorded_steps > snapshot.dispatch_markers:
             raise ValueError("Inconsistent sandbox receipts")
@@ -226,7 +235,7 @@ async def tool_controls(upstream, headers, actor, command):
             controls["summary"] += " · " + snapshot.recovery.describe(snapshot.request, command.version, intake)
         elif snapshot.request and snapshot.request.get("execution_success") is False:
             controls["summary"] += " · no confirmed recovery proposal"
-        if not snapshot.request and not blocker and view["state"] == "ready_for_planning":
+        if not snapshot.request and not admission_blocker and view["state"] == "ready_for_planning":
             controls["digest"] = digest
         if cancellable:
             controls.update(request_id=snapshot.request["id"], request_version=snapshot.request["objective_version"])

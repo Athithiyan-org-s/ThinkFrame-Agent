@@ -595,13 +595,10 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
         disabled={busy || revisionText !== undefined || contract !== undefined || !!source.id || Object.values(answers).some(Boolean)}>
         <legend>Sandbox run</legend>
         <button type="button" onClick={() => void send('review_tools', { version: open.version })}>
-          {open.tool_review ? 'Refresh sandbox run' : 'Review saved tool inputs and permissions'}
+          {open.tool_review ? 'Refresh sandbox run' : 'Review inputs, permissions and run status'}
         </button>
         {open.tool_review && <ToolRunReview review={open.tool_review} version={open.version} send={send} />}
       </fieldset>}
-      {open.state === 'ready_for_planning' && !open.tool_review &&
-        <ObjectiveRun blocker={open.tool_run_blocker} key={'run:' + workspace + ':' + id + ':' + open.version}
-          workspace={workspace} objective={id} version={open.version} />}
       <LocalRoute planning={busy} propose={() => void send('propose', {
         proposal_id: crypto.randomUUID(), version: open.version,
       })} key={'route:' + workspace + ':' + id + ':' + open.version} workspace={workspace} objective={id} version={open.version} />
@@ -740,67 +737,6 @@ function ToolRunReview({ review, version, send }: {
       { request_id: review.request_id, request_version: review.request_version },
     )}>Cancel tool run</button>}
   </>;
-}
-
-type RunState = {
-  status: string;
-  job_state?: string;
-  cancel_requested?: boolean;
-  summary?: string;
-};
-
-function ObjectiveRun({ workspace, objective, version, blocker }: {
-  workspace: string; objective: string; version: number; blocker?: string | null;
-}) {
-  const [run, setRun] = useState<RunState>();
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const active = useRef<AbortController | null>(null);
-  // Reuse the objective UUID in the separate request namespace. A repeated
-  // click, reload or ambiguous network response cannot start another job.
-  async function send(operation: 'read' | 'submit' | 'cancel') {
-    if (active.current) return;
-    if (operation === 'submit' && !window.confirm(
-      'Authorize one autonomous run for revision ' + version + ' using available agent tools? Unavailable optional work and its dependents will be skipped.'
-    )) return;
-    const controller = new AbortController();
-    active.current = controller;
-    setBusy(true);
-    setFailed(false);
-    try {
-      const response = await fetch('/api/ai/objective-run', {
-        method: 'POST', signal: controller.signal, cache: 'no-store',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workspace_id: workspace, operation, id: objective, objective_id: objective,
-          objective_version: version }),
-      });
-      if (!response.ok) throw Error();
-      const value: RunState = await response.json();
-      if (!controller.signal.aborted) setRun(value);
-    } catch {
-      if (!controller.signal.aborted) setFailed(true);
-    } finally {
-      if (active.current === controller) {
-        active.current = null;
-        setBusy(false);
-      }
-    }
-  }
-  useEffect(() => () => { active.current?.abort(); }, []);
-  const state = run?.job_state ?? run?.status;
-  const running = ['pending', 'queued', 'running', 'dispatched', 'CANCEL_REQUESTED'].includes(state ?? '');
-  const label = run?.summary ?? (state === 'CANCEL_REQUESTED' ? 'Cancellation requested'
-    : state === 'CANCELLED' || state === 'ALREADY_CANCELLED' ? 'Run cancelled'
-    : state ? 'Check run status to confirm the outcome.' : undefined);
-  return <section aria-label="Autonomous execution" aria-busy={busy}>
-    {!run && (blocker ? <p>{blocker}</p> :
-      <button type="button" disabled={busy} onClick={() => void send('submit')}>Run objective once</button>)}
-    <button type="button" disabled={busy} onClick={() => void send('read')}>Check run status</button>
-    {running && !failed && !run?.cancel_requested && state !== 'CANCEL_REQUESTED' &&
-      <button type="button" disabled={busy} onClick={() => void send('cancel')}>Cancel run</button>}
-    {label && !failed && <p role="status">{label}</p>}
-    {failed && <p role="alert">Run status unavailable. Check again before retrying.</p>}
-  </section>;
 }
 
 function SandboxPermission({ workspace }: { workspace: string }) {
