@@ -825,6 +825,8 @@ def scoped_plan(result, actor, body):
                         stage = retained_compaction(body.workspace_id, body.id, proposal["intake_version"], plan)
                         proposal["compaction_review"] = stage
                         if "groups" in stage:
+                            if stage["method"] == "reviewed_range_groups_v2":
+                                notes.append("The split keeps the previously selected ranges. Omitted text stays excluded.")
                             notes.append(f"Proposed split keeps all {stage['source_count']} sources in "
                                          f"{len(stage['groups'])} groups. Largest estimated input "
                                          f"{stage['peak_group_bytes']} bytes before instructions.")
@@ -843,8 +845,12 @@ def scoped_plan(result, actor, body):
                     elif (proposal.get("can_compact") is True and proposal.get("state") == "awaiting_review"
                           and all(item.get("kind") in ("document", "memory") and item.get("state") == "retained_exact_reference"
                                   for item in plan["sources"])):
-                        proposal["compaction_action"] = ("Assign all sources to the proposed outputs"
-                                                         if "groups" in stage else "Use all proposed excerpts")
+                        if stage["method"] == "reviewed_range_groups_v2":
+                            proposal["compaction_action"] = "Assign current sources and excerpts to the proposed outputs"
+                        elif "groups" in stage:
+                            proposal["compaction_action"] = "Assign all sources to the proposed outputs"
+                        else:
+                            proposal["compaction_action"] = "Use all proposed excerpts"
             except (KeyError, TypeError, AttributeError, IndexError):
                 proposal["review_notes"] = ["Review details unavailable for this revision."]
     return result
@@ -948,7 +954,7 @@ def review_notes(plan):
             notes.append(f"{provenance['method']} citation · revision {source['version']} · chunk {source['ordinal']} · verify against current document")
         if source.get("excerpt"):
             notes.append(f"Reviewed selection · {source['id']} · {source['excerpt']['start']} to {source['excerpt']['end']} exclusive · all other characters omitted")
-        elif plan.get("compaction") and source.get("suggestion"):
+        elif (plan.get("compaction") or {}).get("method") == "utf8_prefix_review_v1" and source.get("suggestion"):
             import json
             notes.append(f"Optional revision for {source['id']} chunk {source.get('ordinal')} · add excerpt " +
                          json.dumps(source["suggestion"]) + f" · full length {source['characters']}. Review omitted evidence before accepting.")
