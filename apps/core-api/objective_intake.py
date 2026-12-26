@@ -434,11 +434,7 @@ class DetectAmbiguity(Command):
 
 
 class GetClarificationHistory(Command):
-    """Get the complete clarification history for an objective.
-
-    Returns all clarification actions including post-release clarification,
-    candidate selection, correction, invalidation, and replanning.
-    """
+    """Read answers saved on this objective and its retained revisions."""
     operation: Literal["clarification_history"]
     request_id: UUID
     version: StrictInt = Field(ge=1, le=16)
@@ -895,6 +891,74 @@ def tool_run_blocker(intake: Intake) -> str | None:
     return None
 
 
+def clarification_events(row):
+    """Reconstruct the receipt chain retained by objective_intake, newest first."""
+    history = row.get("intake_history", [])
+    if not isinstance(history, list) or len(history) > 6:
+        raise ValueError("Invalid revision count")
+    result = []
+    version = 1
+    seen = set()
+    for revision, snapshot in enumerate([*history, row]):
+        contract = Intake.model_validate(snapshot["intake"])
+        questions = {q.id: q.question for q in contract.missing_inputs}
+        receipts = snapshot.get("clarifications", [])
+        if not isinstance(receipts, list) or len(receipts) > 8:
+            raise ValueError("Invalid clarification count")
+        answered = {}
+        for receipt in receipts:
+            command = Clarify.model_validate({
+                "operation": "clarify", "workspace_id": row["workspace_id"], "id": row["id"],
+                "version": receipt["previous_version"], "request_id": receipt["request_id"],
+                "answers": receipt["answers"],
+            })
+            if (command.version != version or command.request_id in seen
+                    or not command.answers.keys() <= questions.keys() or answered.keys() & command.answers.keys()
+                    or any(not text.strip() for text in command.answers.values())):
+                raise ValueError("Inconsistent clarification receipt")
+            seen.add(command.request_id)
+            answered.update(command.answers)
+            if datetime.fromisoformat(receipt["received_at"]).utcoffset() is None:
+                raise ValueError("Missing clarification timestamp")
+            result.append({"revision_index": revision, "request_id": str(command.request_id), "previous_version": version,
+                           "version": version + 1, "created_at": receipt["received_at"],
+                           "answers": command.answers, "questions": {k: questions[k] for k in command.answers},
+                           "current": snapshot is row})
+            version += 1
+        expected = snapshot["version" if snapshot is row else "previous_version"]
+        if type(expected) is not int or expected != version or (snapshot is row and answered != row.get("answers", {})):
+            raise ValueError("Incomplete clarification history")
+        version += 1
+    return result[::-1]
+
+
+def previous_answers(row, intake):
+    """Suggest only matching questions from the immediately preceding local contract."""
+    if (row.get("state") != "clarification_required" or row.get("execution")
+            or intake.privacy != "local_only" or not row.get("intake_history")):
+        return {}
+    try:
+        if type(row["version"]) is not int or not 1 < row["version"] < 15:
+            return {}
+        events = clarification_events(row)
+        prior = row["intake_history"][-1]
+        old = Intake.model_validate(prior["intake"])
+        # Assignment-only revisions preserve the source identity, but answers
+        # must still be explicitly selected and saved against the new version.
+        ignore = {"missing_inputs": True, "deadline": True, "ceilings": True,
+                  "sources": {"__all__": {"assigned_to"}}}
+        if old.model_dump(exclude=ignore) != intake.model_dump(exclude=ignore):
+            return {}
+        pending = {q.id: q.question for q in intake.missing_inputs
+                   if q.id not in {"source_evidence", "objective_conflict"} and q.id not in row["answers"]}
+        return {key: {"version": event["version"], "answer": answer}
+                for event in events if event["revision_index"] == len(row["intake_history"]) - 1
+                for key, answer in event["answers"].items() if pending.get(key) == event["questions"][key]}
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError):
+        # Never hide a successful revision if old receipts cannot be replayed.
+        return {}
+
+
 def project(row, *, actor, workspace, objective_id):
     if (row.get("actor_id"), row.get("workspace_id"), row.get("id")) != (
         str(actor), str(workspace), str(objective_id)
@@ -908,6 +972,7 @@ def project(row, *, actor, workspace, objective_id):
     except ValueError:
         raise HTTPException(502, "Stored objective contract unavailable") from None
     assessment = assess_objective(intake.instructions)
+    suggestions = previous_answers(row, intake)
     history = row.get("intake_history", [])
     editable = (row.get("state") in ("ready_for_planning", "clarification_required")
                 and not row.get("execution") and type(row.get("version")) is int and 1 <= row["version"] < 15
@@ -920,6 +985,7 @@ def project(row, *, actor, workspace, objective_id):
     } if targets else None
     return {**row, "assessment": asdict(assessment),
             **({"evidence_review": review} if review else {}),
+            **({"previous_answers": suggestions} if suggestions else {}),
             "tool_run_blocker": tool_run_blocker(intake),
             "can_continue_interpretation": not intake.exclusions,
             "can_interpret": bool(not intake.interpretation_only and not intake.constraints
@@ -1605,34 +1671,22 @@ async def detect_candidate_ambiguity(upstream, headers, actor, workspace, body):
 
 
 async def get_clarification_history(upstream, headers, actor, workspace, body):
-    """Get the complete clarification history for an objective.
-
-    Returns all clarification actions including post-release clarification,
-    candidate selection, correction, invalidation, and replanning.
-    """
-    scope = {"p_workspace": str(workspace), "p_id": str(body.request_id)}
-    params = {**scope, "p_operation": "read", "p_data": None,
-              "p_request": None, "p_version": None}
-    row = await rpc(upstream, headers, "objective_intake", params, dict)
-    view = project(row, actor=actor, workspace=workspace, objective_id=body.request_id)
-    if view.get("version") != body.version:
-        raise HTTPException(409, "Objective version changed. Read the objective before retrieving history.")
+    """Return durable intake answer receipts, without claiming candidate or release events."""
+    row = await rpc(upstream, headers, "objective_intake", {
+        "p_workspace": str(workspace), "p_id": str(body.id), "p_operation": "read",
+        "p_data": None, "p_request": None, "p_version": None,
+    }, dict)
+    view = project(row, actor=actor, workspace=workspace, objective_id=body.id)
+    if (type(view.get("version")) is not int or view["version"] != body.version
+            or not view.get("intake") or view["state"] not in ("ready_for_planning", "clarification_required")):
+        raise HTTPException(409, "Read the current objective before reviewing answers")
     try:
-        history = await rpc(upstream, headers, "read_clarification_history", {
-            "p_workspace": str(workspace), "p_actor": str(actor),
-            "p_objective": str(body.request_id), "p_intake_version": body.version,
-        }, list[dict])
-    except (HTTPException, ValueError, KeyError, TypeError):
-        history = []
-    # Sort by created_at descending.
-    history.sort(key=lambda h: h.get("created_at", ""), reverse=True)
-    return {
-        "id": str(body.request_id), "workspace_id": str(workspace), "actor_id": str(actor),
-        "intake_version": body.version,
-        "clarification_history": history,
-        "history_count": len(history),
-        "execution_authorized": False,
-    }
+        history = clarification_events(row)
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError):
+        raise HTTPException(502, "Clarification receipts unavailable") from None
+    return {"id": str(body.id), "workspace_id": str(workspace), "actor_id": str(actor),
+            "intake_version": body.version, "history_scope": "intake_answers",
+            "clarification_history": history, "history_count": len(history), "execution_authorized": False}
 
 
 async def replan_after_candidate_selection(upstream, headers, actor, workspace, body):

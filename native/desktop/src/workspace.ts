@@ -470,6 +470,17 @@ function objectiveIntake(){
       if(["source_evidence","objective_conflict"].includes(missingInput.id)){text(view,missingInput.question);continue;}
       const input=document.createElement("input");input.maxLength=400;
       text(view,missingInput.question,"label").append(input);
+      const previous=result.previous_answers?.[missingInput.id];
+      if(previous){
+        const review=document.createElement("button");
+        review.type="button";review.textContent="Review answer from version "+previous.version;
+        review.onclick=()=>{
+          if(!sameObjective()||input.value)return;
+          input.value=previous.answer;review.disabled=true;input.focus();
+        };
+        input.oninput=()=>{review.disabled=!!input.value;};
+        view.append(review);
+      }
       button(view,"Save clarification",async()=>{
         if(id.value!==result.id||!input.value.trim())throw Error();
         await request("clarify",{request_id:uuid(),version:result.version,answers:{[missingInput.id]:input.value}});

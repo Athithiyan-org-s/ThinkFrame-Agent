@@ -205,6 +205,11 @@ private struct IntakeSnapshot: Decodable {
         let sources: [Source]
         let targets: [Target]
     }
+    struct PriorAnswer: Decodable {
+        let version: Int
+        let answer: String
+    }
+    let previous_answers: [String: PriorAnswer]?
     let evidence_review: EvidenceReview?
     let reference_choices: [[String: String]]?
     let reference_notice: String?
@@ -354,6 +359,11 @@ struct ObjectiveIntake: View {
                         } else if view.state == "clarification_required" {
                             TextField(item.question, text: Binding(get: { answers[item.id] ?? "" },
                                 set: { answers[item.id] = $0 }))
+                            if let prior = view.previous_answers?[item.id] {
+                                Button("Review answer from version \(prior.version)") {
+                                    answers[item.id] = prior.answer
+                                }.disabled(!(answers[item.id] ?? "").isEmpty)
+                            }
                             Button("Save clarification") {
                                 send("clarify", ["version": version, "request_id": UUID().uuidString.lowercased(),
                                                  "answers": [item.id: answers[item.id] ?? ""]])

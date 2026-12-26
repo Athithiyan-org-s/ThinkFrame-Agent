@@ -10,6 +10,7 @@ type EvidenceReview = {
 
 type Intake = {
   evidence_review?: EvidenceReview;
+  previous_answers?: Record<string, { version: number; answer: string }>;
   id: string; state: string; version: number;
   reference_choices?: {label: string; reference: string}[]; reference_notice?: string;
   tool_run_blocker?: string | null;
@@ -372,8 +373,14 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
       {open.state === 'clarification_required' && open.intake?.missing_inputs.map((item) =>
         ["source_evidence", "objective_conflict"].includes(item.id) ? <p key={item.id}>{item.question}</p> :
           open.answers?.[item.id] ? <p key={item.id}>{item.question} — {open.answers[item.id]}</p> :
-          <label key={item.id}>{item.question}<input maxLength={400} value={answers[item.id] ?? ''}
-            disabled={busy} onChange={(event) => setAnswers({ ...answers, [item.id]: event.target.value })} /></label>)}
+          <div key={item.id}>
+            <label>{item.question}<input maxLength={400} value={answers[item.id] ?? ''}
+              disabled={busy} onChange={(event) => setAnswers({ ...answers, [item.id]: event.target.value })} /></label>
+            {open.previous_answers?.[item.id] && <button type="button" disabled={busy || !!answers[item.id]}
+              onClick={() => setAnswers({ ...answers, [item.id]: open.previous_answers![item.id].answer })}>
+              Review answer from version {open.previous_answers[item.id].version}
+            </button>}
+          </div>)}
       {open.state === 'clarification_required' && <button type="button"
         disabled={busy || !Object.values(answers).some((answer) => answer.trim())} onClick={() => void send('clarify', {
           request_id: crypto.randomUUID(), version: open.version,

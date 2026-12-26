@@ -558,6 +558,12 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 else if (state == "clarification_required") {
                     OutlinedTextField(answers[key].orEmpty(), { if (it.length <= 400) answers[key] = it },
                         label = { Text(question) }, enabled = !pending)
+                    retained.optJSONObject("previous_answers")?.optJSONObject(key)?.let { prior ->
+                        OutlinedButton({ answers[key] = prior.getString("answer") },
+                            enabled = !pending && answers[key].isNullOrEmpty()) {
+                            Text("Review answer from version " + prior.getInt("version"))
+                        }
+                    }
                     Button({
                         send("clarify", JSONObject().put("request_id", UUID.randomUUID().toString())
                             .put("version", version).put("answers", JSONObject().put(key, answers[key])))

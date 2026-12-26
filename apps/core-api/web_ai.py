@@ -2330,9 +2330,15 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 elif missing['id'] in ('source_evidence', 'objective_conflict'):
                     content += '<p>' + e(missing['question']) + '</p>'
                 elif result['state'] == 'clarification_required':
-                    content += action(request, path, fields_for('clarify') + with_version
+                    def answer_form(value=""):
+                        return action(request, path, fields_for('clarify') + with_version
                                       + hidden('question_id', missing['id']) + hidden('request_id', str(uuid4()))
-                                      + area(missing['question'], 'answer', 400), 'Save clarification')
+                                      + area(missing['question'], 'answer', 400, value), 'Save clarification')
+                    content += answer_form()
+                    prior = result.get("previous_answers", {}).get(missing["id"])
+                    if prior:
+                        content += (f'<details><summary>Review answer from version {int(prior["version"])}</summary>'
+                                    + answer_form(prior["answer"]) + '</details>')
         for item in rows((result.get('assessment') or {}).get('deliverables', []), 2400):
             content += '<p>' + e(item['clause']) + ' · ' + e(item['intent'].replace('_', ' ')) + '</p>'
         if result['state'] == 'ready_for_planning':

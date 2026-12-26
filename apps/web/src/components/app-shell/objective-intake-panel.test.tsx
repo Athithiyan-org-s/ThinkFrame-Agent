@@ -120,3 +120,32 @@ it('requires assignment of every exact source and sends only a revision for revi
     source_assignments: ['work_3', 'work_1'], request_id: expect.any(String),
   });
 });
+
+it('keeps a prior clarification editable until the user saves it against the current version', async () => {
+  const id = '22222222-2222-4222-8222-222222222222';
+  const current = { workspace_id: workspace, id, execution_authorized: false };
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json({ ...current, state: 'clarification_required', version: 3,
+      intake: { instructions: 'Summarize', missing_inputs: [{ id: 'style', question: 'Which format?' }] },
+      answers: {}, previous_answers: { style: { version: 2, answer: 'Table' } } }))
+    .mockResolvedValueOnce(Response.json({ ...current, proposals: [] }))
+    .mockResolvedValueOnce(new Response(null, { status: 409 }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<ObjectiveIntakePanel workspace={workspace} />);
+  change(screen.getByLabelText('Saved objective ID'), id);
+  fireEvent.click(screen.getByText('Read objective and history'));
+  const review = await screen.findByText('Review answer from version 2');
+  const field = screen.getByLabelText('Which format?');
+  expect(field).toHaveValue('');
+  expect(screen.getByText('Save clarification')).toBeDisabled();
+  fireEvent.click(review);
+  expect(field).toHaveValue('Table');
+  change(field, 'Short table');
+  expect(review).toBeDisabled();
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByText('Save clarification'));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
+  expect(JSON.parse(fetcher.mock.calls[2][1].body)).toMatchObject({
+    id, version: 3, operation: 'clarify', answers: { style: 'Short table' },
+  });
+});
