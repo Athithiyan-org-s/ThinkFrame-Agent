@@ -6,7 +6,7 @@ from uuid import UUID
 from fastapi import HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
-from aai_deliverables import run_summary
+from aai_deliverables import publish_reviewed_result, reviewed_results, run_summary
 from graph_routing import canonical
 from offline_api import rpc
 
@@ -25,6 +25,15 @@ class ReviewTools(BaseModel):
 class QueueTools(ReviewTools):
     operation: Literal["queue_tools"]
     digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    confirmed: StrictBool
+
+
+class PublishToolResult(ReviewTools):
+    operation: Literal["publish_tool_result"]
+    plan_id: UUID
+    artifact_id: UUID
+    artifact_version: StrictInt = Field(ge=1, le=100)
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     confirmed: StrictBool
 
 
@@ -184,6 +193,8 @@ async def tool_controls(upstream, headers, actor, command):
             cancellable = bool(revision and (request["status"] == "pending" or
                                request.get("job_state") in ("running", "queued")
                                and request.get("cancel_requested") is False))
+        if snapshot.activity:
+            snapshot.activity.describe(request, command.version, steps)
         return snapshot, summary, cancellable
 
     try:
@@ -202,6 +213,9 @@ async def tool_controls(upstream, headers, actor, command):
             if submitted.get("objective_version") != command.version:
                 raise HTTPException(502, "Unconfirmed run revision")
             receipt = "Run request recorded. Check the current worker outcome below."
+        elif isinstance(command, PublishToolResult):
+            proof = await publish_reviewed_result(upstream, headers, actor, command, snapshot)
+            receipt = "Published in this workspace · " + proof
         elif isinstance(command, StopTools):
             if (not cancellable or snapshot.request["id"] != str(command.request_id)
                     or snapshot.request["objective_version"] != command.request_version):
@@ -262,6 +276,15 @@ async def tool_controls(upstream, headers, actor, command):
                 controls["summary"] += " · missing outcomes cannot be assumed successful"
         if snapshot.activity:
             controls["activity"] = snapshot.activity.describe(snapshot.request, command.version, steps)
+            try:
+                controls["results"] = await reviewed_results(upstream, headers, actor, command, snapshot)
+            except (HTTPException, KeyError, ValueError, TypeError, AttributeError):
+                controls["summary"] += " · saved results unavailable, refresh before publishing"
+            if isinstance(command, PublishToolResult) and not any(
+                item["id"] == str(command.artifact_id) and item["receipt"] == proof
+                for item in controls.get("results", [])
+            ):
+                raise HTTPException(409, "Refresh to confirm publication")
         if snapshot.recovery:
             controls["summary"] += " · " + snapshot.recovery.describe(snapshot.request, command.version, intake)
         elif snapshot.request and snapshot.request.get("execution_success") is False:
