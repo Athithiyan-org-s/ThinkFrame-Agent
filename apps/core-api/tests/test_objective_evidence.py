@@ -596,3 +596,38 @@ def test_changed_compaction_receipt_fails_without_retry(compaction):
     proof["override"] = dict(compaction_request=str(uuid4()))
     assert api.post(PATH, json=command).status_code == 502
     assert [name for name, _ in calls].count("objective_apply_compaction") == 1
+
+
+@pytest.mark.parametrize(("kind", "limit"), [("document", 4), ("memory", 2), ("image_extraction", 6)])
+def test_group_packing_respects_reference_limits_even_when_bytes_fit(kind, limit):
+    from objective_planning import multi_stage_compaction
+    observations = [dict(id=str(uuid4()), kind=kind, encoded_bytes=1) for _ in range(limit + 1)]
+    stages = asyncio.run(multi_stage_compaction(observations, max_stage_bytes=2000))
+    assert [s["groups"][0]["positions"] for s in stages] == [list(range(1, limit + 1)), [limit + 1]]
+    assert stages[-1]["omitted"] == []
+
+
+def test_oversubscribed_memory_group_requires_redistribution_before_saving(service):
+    api, _, _, _, calls = service
+    data = contract()
+    data["sources"] = [dict(data["sources"][1], id=str(uuid4())) for _ in range(3)]
+    cmd = dict(REQUEST, operation="revise", intake=data, version=2, request_id=str(uuid4()),
+               source_assignments=["work_1"] * 3)
+    assert api.post(PATH, json=cmd).status_code == 400 and not calls
+    cmd["source_assignments"][-1] = "work_3"
+    result = api.post(PATH, json=cmd)
+    assert result.status_code == 200
+    assert [s["assigned_to"] for s in result.json()["intake"]["sources"]] == cmd["source_assignments"]
+
+
+def test_retained_media_requires_explicit_coverage_for_each_output_and_domain():
+    from objective_intake import Intake
+    from objective_planning import retained_media_coverage
+    data = contract()
+    data["sources"] = [dict(kind="video_extraction", id=TURN, version=DIGEST, digest=DIGEST, assigned_to="work_1")]
+    data["deliverables"][1]["outcome"] = "Compare the retained video and audio observations"
+    assert retained_media_coverage(Intake.model_validate(data)) is None
+    data["sources"].append(dict(kind="audio_extraction", id=DOC, version=DIGEST, digest=DIGEST, assigned_to="work_1"))
+    assert retained_media_coverage(Intake.model_validate(data)) == {"video", "audio"}
+    data["deliverables"][0]["outcome"] = "Describe the retained video"
+    assert retained_media_coverage(Intake.model_validate(data)) is None

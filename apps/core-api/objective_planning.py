@@ -215,6 +215,20 @@ def retained_media_coverage(intake):
     return covered
 
 
+def evidence_fits(kinds, groups=1):
+    """Match the reference limits of private.local_evidence and objective_before_media."""
+    return (len(kinds) <= 6 * groups and kinds.count("document") <= 4 * groups
+            and kinds.count("memory") <= 2 * groups)
+
+
+def assigned_evidence_fits(sources):
+    groups = {}
+    for source in sources:
+        if source.assigned_to:
+            groups.setdefault(source.assigned_to, []).append(source.kind)
+    return all(evidence_fits(kinds) for kinds in groups.values())
+
+
 def evidence_targets(intake: "Intake", root: UUID):
     """Offer only structurally possible destinations. No execution grant or inference."""
     items = intake.deliverables
@@ -226,7 +240,7 @@ def evidence_targets(intake: "Intake", root: UUID):
             or any(DIRECT.search(text) for text in [intake.instructions, *intake.constraints])):
         return {}
     targets = {f"work_{i}": f"{d.id} · {d.outcome}" for i, d in enumerate(items) if i and d.required}
-    if not targets:
+    if not targets or not evidence_fits([s.kind for s in intake.sources], len(targets)):
         return {}
     # Probe the same local graph envelope used during proposal construction.
     # Only metadata is needed. The caller still selects every assignment.
@@ -944,11 +958,14 @@ def _evidence_stages(observations, max_bytes, targets, strategy=None):
         if cursor == len(candidates):
             break
         positions = []
+        kinds = []
         used = 0
         while cursor < len(candidates):
-            position = candidates[cursor][0]
-            if used + sizes[position] > max_bytes:
+            position, source = candidates[cursor]
+            kind = source.get("kind")
+            if used + sizes[position] > max_bytes or not evidence_fits([*kinds, kind]):
                 break
+            kinds.append(kind)
             positions.append(position)
             placed.add(position)
             used += sizes[position]
@@ -1126,6 +1143,8 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
     grouped = any(source.assigned_to for source in intake.sources)
     if grouped and any(s.kind in EXTRACTION_KINDS for s in intake.sources) and restriction_reason(capacity, "media"):
         blockers.append("workspace_restricts_media")
+    if grouped and not assigned_evidence_fits(intake.sources):
+        blockers.append("local_evidence_group_limit_exceeded")
     if grouped and restriction_reason(capacity, "knowledge"):
         blockers.append("workspace_restricts_knowledge")
     execution_plan, policy, route_graph = None, None, None
@@ -1393,7 +1412,7 @@ async def finalize_direct_route(upstream, headers, actor, body, intake_schema):
     if grouped or any(s.get("assigned_to") for s in reviewed):
         # The coordinator digest deliberately excludes assigned sources. Bind
         # the reviewed node, revision, chunk and citation independently.
-        if (not grouped or not binding["plan"].get("route_graph")
+        if (not grouped or not assigned_evidence_fits(intake.sources) or not binding["plan"].get("route_graph")
                 or binding["plan"].get("requirements") != [item.model_dump() for item in intake.deliverables]
                 or len(reviewed) != len(intake.sources)
                 or any(row.get(key) != value

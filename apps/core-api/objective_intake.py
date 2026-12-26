@@ -15,7 +15,10 @@ from knowledge_context import authorize_workspace
 from local_run_contracts import local_database
 from objective_assessment import EXTRACTION_KINDS, extraction_domains, followup_reference, interpretation_constraint, validate_interpretation, assess_objective, explicit_requirement_conflict, missing_objective_details
 from objective_candidates import candidate_scope, read_candidates, review_candidates, turn_choices
-from objective_planning import conditional_evidence_safe, evidence_targets, finalize_direct_route, propose_intake, retained_compaction
+from objective_planning import (
+    assigned_evidence_fits, conditional_evidence_safe, evidence_targets, finalize_direct_route,
+    propose_intake, retained_compaction,
+)
 from offline_api import Bearer, rpc
 
 Key = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
@@ -859,6 +862,12 @@ def scoped_plan(result, actor, body):
 def review_notes(plan):
     notes = []
     for blocker in plan.get("blockers", []):
+        if blocker == "review_retained_media_assignments":
+            notes.append("Name the retained observation in its assigned output. Fresh media processing needs a separate operation.")
+            continue
+        if blocker == "local_evidence_group_limit_exceeded":
+            notes.append("Use at most six sources per output, including at most four document chunks and two memories.")
+            continue
         category = (plan.get("feasibility") or {}).get(blocker, "review_required")
         notes.append(f"{category.replace('_', ' ')} · {blocker.replace('_', ' ')}")
     if plan.get("continue_after_interpretation"):
@@ -1166,6 +1175,8 @@ async def read_objective(upstream, headers, actor, workspace_id, objective_id) -
 
 
 def stored_intake(intake: Intake):
+    if not assigned_evidence_fits(intake.sources):
+        raise HTTPException(400, "Use at most six sources per output, including at most four chunks and two memories")
     data = intake.model_dump(mode="json")
     if intake.conversation_anchor is None:
         data.pop("conversation_anchor", None)
