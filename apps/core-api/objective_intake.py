@@ -571,6 +571,15 @@ async def retrieve_candidates(upstream, headers, actor, body):
             "sources": sources, "execution_authorized": False}
 
 
+class ApplyCompaction(Command):
+    operation: Literal["apply_compaction"]
+    version: StrictInt = Field(ge=1, le=14)
+    request_id: UUID
+    proposal_id: UUID
+    digest: Digest
+    confirmed: bool = Field(strict=True)
+
+
 class PlanHistory(Command):
     operation: Literal["plans"]
 
@@ -580,8 +589,72 @@ OBJECTIVE_COMMAND = TypeAdapter(Annotated[
     DiscoverCandidates | RankCandidates | RetrieveCandidates | CorrectCandidate |
     InvalidateCandidate | PreviewCandidate | CompareCandidates | DetectAmbiguity |
     GetClarificationHistory | ReplanCandidate | Propose | Review | Launch |
-    SourceOptions | PlanHistory, Field(discriminator="operation"),
+    SourceOptions | PlanHistory | ApplyCompaction, Field(discriminator="operation"),
 ])
+
+
+async def apply_compaction(upstream, headers, actor, body):
+    """Recompute the reviewed, source-only edit. SQL fences the proposal and request at commit."""
+    from objective_planning import inspect_sources
+    from workspace_entitlements import require_execution_entitlement
+
+    if not body.confirmed:
+        raise HTTPException(400, "Confirm the proposed evidence revision")
+    scope = {"p_workspace": str(body.workspace_id), "p_id": str(body.id)}
+    history = await rpc(upstream, headers, "objective_plan_review", {
+        **scope, "p_operation": "read", "p_proposal": None, "p_version": None, "p_plan": None, "p_digest": None,
+    }, dict)
+    try:
+        proposals = scoped_plan(history, actor, body)["proposals"]
+        proposal, = [row for row in proposals if row["id"] == str(body.proposal_id)
+                     and row["digest"] == body.digest and row["intake_version"] == body.version]
+        stage = proposal["compaction_review"]
+        expected = None
+        if proposal.get("applied_version") != body.version + 1:
+            if not proposal.get("compaction_action"):
+                raise ValueError("Edit unavailable")
+            await require_execution_entitlement(upstream, headers, body.workspace_id, actor, "knowledge")
+            row = await rpc(upstream, headers, "objective_intake", {
+                **scope, "p_operation": "read", "p_data": None, "p_version": None, "p_request": None,
+            }, dict)
+            view = project(row, actor=actor, workspace=body.workspace_id, objective_id=body.id)
+            if (view["state"] != "ready_for_planning" or view["version"] != body.version or view.get("execution")
+                    or view.get("execution_authorized") is not False):
+                raise ValueError("Intake changed")
+            intake = Intake.model_validate(view["intake"])
+            observed = await inspect_sources(upstream, headers, body.workspace_id, actor,
+                                             intake.sources, body.id, body.version)
+            if (observed != proposal["plan"]["sources"] or any(
+                    item["state"] != "retained_exact_reference" for item in observed)):
+                raise ValueError("Source measurements changed")
+            sources = [item.model_dump(mode="json", exclude_none=True) for item in intake.sources]
+            if "groups" in stage:
+                targets = evidence_targets(intake, body.id)
+                for group in stage["groups"]:
+                    if group["assigned_to"] not in targets:
+                        raise ValueError("Output changed")
+                    for position in group["positions"]:
+                        sources[position - 1]["assigned_to"] = group["assigned_to"]
+            else:
+                for span in stage["ranges"]:
+                    index = span["position"] - 1
+                    sources[index]["excerpt"] = observed[index]["suggestion"]
+            expected = {**view["intake"], "sources": sources}
+            Intake.model_validate(expected)
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+        raise HTTPException(409, "Read the current objective and request a fresh evidence proposal") from None
+
+    result = await rpc(upstream, headers, "objective_apply_compaction", {
+        **scope, "p_version": body.version, "p_proposal": str(body.proposal_id), "p_digest": body.digest,
+        "p_request": str(body.request_id), "p_sources": expected["sources"] if expected else None,
+    }, dict)
+    if (result.get("version") != body.version + 1 or result.get("execution_authorized") is not False
+            or result.get("compaction_proposal") != str(body.proposal_id)
+            or result.get("compaction_request") != str(body.request_id) or result.get("execution")
+            or result.get("state") not in ("ready_for_planning", "clarification_required")
+            or not result.get("intake") or (expected is not None and result["intake"] != expected)):
+        raise HTTPException(502, "Read the objective to confirm the saved evidence revision")
+    return project(result, actor=actor, workspace=body.workspace_id, objective_id=body.id)
 
 
 async def planning_command(upstream, headers, actor, body):
@@ -747,6 +820,7 @@ def scoped_plan(result, actor, body):
         raise HTTPException(502, "Plan review response scope changed")
     for proposal in result.get("proposals", []):
         proposal.pop("compaction_review", None)
+        proposal.pop("compaction_action", None)
         if proposal.get("plan"):
             # Keep derived presentation outside the immutable reviewed digest.
             try:
@@ -768,6 +842,15 @@ def scoped_plan(result, actor, body):
                         plan = {**plan, "compaction": None}
                         notes.append("Source measurements unavailable. Request a fresh proposal before revising evidence.")
                 proposal["review_notes"] = notes + review_notes(plan)
+                if "compaction_review" in proposal:
+                    applied = proposal.get("applied_version")
+                    if type(applied) is int and applied == proposal["intake_version"] + 1:
+                        proposal["review_notes"].insert(0, f"Saved as intake version {applied}. This edit did not start a run.")
+                    elif (proposal.get("can_compact") is True and proposal.get("state") == "awaiting_review"
+                          and all(item.get("kind") in ("document", "memory") and item.get("state") == "retained_exact_reference"
+                                  for item in plan["sources"])):
+                        proposal["compaction_action"] = ("Assign all sources to the proposed outputs"
+                                                         if "groups" in stage else "Use all proposed excerpts")
             except (KeyError, TypeError, AttributeError, IndexError):
                 proposal["review_notes"] = ["Review details unavailable for this revision."]
     return result
@@ -1455,6 +1538,8 @@ def install_objective_intake(app, credentials, authenticated_user, client):
                     if (catalog.get("workspace_id"), catalog.get("actor_id")) != (str(body.workspace_id), str(actor)):
                         raise HTTPException(502, "Source catalog scope changed")
                     return {**catalog, "id": str(body.id), "execution_authorized": False}
+                if isinstance(body, ApplyCompaction):
+                    return await apply_compaction(upstream, headers, actor, body)
                 if isinstance(body, Launch):
                     return await finalize_direct_route(upstream, headers, actor, body, Intake)
                 if isinstance(body, ClarifyReleased):

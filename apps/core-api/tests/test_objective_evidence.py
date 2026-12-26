@@ -44,10 +44,19 @@ def service(monkeypatch):
         calls.append((name, params))
         if name == "objective_intake":
             assert params["p_id"] == ROOT
-            row = dict(SCOPE, intake=intake, state="ready_for_planning", cancelled_at=None)
+            row = dict(SCOPE, intake=intake, state="ready_for_planning", cancelled_at=None, execution_authorized=False)
             if params["p_operation"] == "revise":
                 assert params["p_version"] == 2
                 row.update(intake=params["p_data"], version=3)
+        elif name == "objective_plan_review":
+            assert params["p_operation"] == "read"
+            row = dict(SCOPE, execution_authorized=False, proposals=[proof["proposal"]])
+        elif name == "objective_apply_compaction":
+            assert params["p_id"] == ROOT and params["p_version"] == 2 and params["p_digest"] == DIGEST
+            row = dict(SCOPE, execution_authorized=False, state="ready_for_planning",
+                       compaction_request=params["p_request"], compaction_proposal=params["p_proposal"],
+                       intake=dict(intake, sources=params["p_sources"] or proof["saved"]))
+            row.update(version=3, **proof.get("override", {}))
         elif name == "objective_source_options":
             row = dict(actor_id=ACTOR, workspace_id=WORKSPACE, sources=[])
         elif name == "objective_candidate_review":
@@ -457,3 +466,104 @@ def test_conditional_assignment_requires_a_surviving_synthesis_path(service):
     assert result.json()["intake"]["deliverables"][2]["when"] == items[2]["when"]
     assert [t["id"] for t in result.json()["evidence_review"]["targets"]] == ["work_1", "work_3"]
     assert not result.json()["execution_authorized"]
+
+
+@pytest.fixture
+def compaction(service, monkeypatch):
+    from datetime import datetime
+    from types import SimpleNamespace
+    import knowledge_lifecycle
+    from objective_intake import Intake
+    from objective_planning import compaction_digest
+    api, intake, _, proof, calls = service
+    intake.clear()
+    intake.update(contract())
+    proof["text"] = "é" * 200
+
+    async def references(*args, **kwargs):
+        ref = SimpleNamespace(content=proof["text"], content_digest=sha256(proof["text"].encode()).hexdigest(),
+                              created_at=datetime.fromisoformat(intake["sources"][1]["version"]))
+        return SimpleNamespace(documents=[ref], memories=[ref])
+
+    monkeypatch.setattr(knowledge_lifecycle, "exact_references", references)
+
+    def setup(prefix=False):
+        if prefix:
+            proof["text"] = "é" * 300
+        text = proof["text"]
+        for source in intake["sources"]:
+            source.update(digest=sha256(text.encode()).hexdigest())
+        data = Intake.model_validate(intake)
+        sources = [dict(s.model_dump(mode="json"), state="retained_exact_reference",
+                        characters=len(text), encoded_bytes=len(text.encode()) + 2) for s in data.sources]
+        if prefix:
+            for s in sources:
+                s.update(suggestion=dict(start=0, end=262, digest=sha256(text[:262].encode()).hexdigest()))
+            record = dict(method="utf8_prefix_review_v1", requires_revision=True,
+                          digest=compaction_digest(WORKSPACE, ROOT, 2, sources))
+        else:
+            groups = [dict(assigned_to=target, positions=[pos], estimated_bytes=602)
+                      for pos, target in enumerate(["work_1", "work_3"], 1)]
+            record = dict(method="complete_local_groups_v1", groups=groups, omitted=[], requires_revision=True,
+                          digest=compaction_digest(WORKSPACE, ROOT, 2, sources, groups))
+        plan = dict(compaction=record, sources=sources, requirements=data.model_dump()["deliverables"])
+        proof["proposal"] = dict(id=RECEIPT, digest=DIGEST, intake_version=2, revision=1,
+                                 plan=plan, state="awaiting_review", can_compact=True)
+    setup()
+    command = dict(REQUEST, operation="apply_compaction", request_id=str(uuid4()), proposal_id=RECEIPT,
+                   version=2, digest=DIGEST, confirmed=True)
+    return api, intake, proof, calls, command, setup
+
+
+@pytest.mark.parametrize("prefix", [False, True])
+def test_apply_evidence_is_an_exact_edit_with_receipt_and_safe_replay(compaction, prefix):
+    api, intake, proof, calls, command, setup = compaction
+    setup(prefix)
+    def review():
+        return api.post(PATH, json=dict(REQUEST, operation="plans")).json()["proposals"][0]
+    assert review()["compaction_action"]
+    saved = api.post(PATH, json=command)
+    assert saved.status_code == 200 and not saved.json()["execution_authorized"]
+    assert saved.json()["version"] == 3 and saved.json()["intake"]["instructions"] == intake["instructions"]
+    proof["saved"] = saved.json()["intake"]["sources"]
+    if prefix:
+        excerpt = dict(start=0, end=262, digest=sha256(("é"*262).encode()).hexdigest())
+        assert proof["saved"] == [dict(s, excerpt=excerpt) for s in intake["sources"]]
+    else:
+        assert proof["saved"] == [dict(s, assigned_to=t) for s, t in zip(intake["sources"], ["work_1", "work_3"])]
+    assert calls[-1][0] == "objective_apply_compaction" and proof["text"] not in str(calls)
+    proof["proposal"].update(state="superseded", applied_version=3)
+    row = review()
+    assert "compaction_action" not in row and "Saved as intake version 3" in row["review_notes"][0]
+    assert api.post(PATH, json=command).json() == saved.json()
+    assert calls[-1][1]["p_sources"] is None
+
+
+@pytest.mark.parametrize("change", ["text", "position", "confirmation", "version", "digest", "state", "missing", "foreign"])
+def test_changed_compaction_never_reaches_write(compaction, change):
+    api, intake, proof, calls, command, _ = compaction
+    if change == "text":
+        proof["text"] = "ê" * 200
+    elif change == "position":
+        intake["sources"].reverse()
+    elif change == "confirmation":
+        command["confirmed"] = False
+    elif change == "version":
+        command["version"] = 1
+    elif change == "digest":
+        command["digest"] = "0" * 64
+    elif change == "state":
+        proof["proposal"]["state"] = "rejected"
+    elif change == "missing":
+        proof["proposal"].pop("can_compact")
+    else:
+        command["proposal_id"] = str(uuid4())
+    assert api.post(PATH, json=command).status_code in (400, 409)
+    assert not any(name == "objective_apply_compaction" for name, _ in calls)
+
+
+def test_changed_compaction_receipt_fails_without_retry(compaction):
+    api, _, proof, calls, command, _ = compaction
+    proof["override"] = dict(compaction_request=str(uuid4()))
+    assert api.post(PATH, json=command).status_code == 502
+    assert [name for name, _ in calls].count("objective_apply_compaction") == 1
