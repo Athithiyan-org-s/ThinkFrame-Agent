@@ -59,7 +59,8 @@ class AAIRPC(WorkerRPC):
     """
 
     _names = WorkerRPC._names | {"dispatch_aai_execution_requests", "aai_capacity_tick", "read_claimed_aai_objective",
-                                   "manage_aai_capability_fence", "begin_aai_sandbox_dispatch", "bind_aai_attempt"}
+                                   "manage_aai_capability_fence", "begin_aai_sandbox_dispatch", "bind_aai_attempt",
+                                   "reserve_aai_preflight_retry"}
 
     def __init__(self, client, worker_id):
         super().__init__(client)
@@ -263,7 +264,6 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 )
 
         integrations = OwnedIntegrations(client, headers, job.workspace_id, job.actor_id)
-        dispatched = False
 
         from copy import deepcopy
         from mcp_tools import get_mcp_tool_definition, ToolStatus, AuthType
@@ -303,7 +303,7 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
             if not await store.heartbeat(job, worker_id, 30):
                 raise PermissionError("AAI_LEASE_LOST")
 
-        async def run_sandbox(step):
+        async def invoke_sandbox(step):
             marker_started = False
             denied = SimpleNamespace(success=False, result=None, error="AAI_TOOL_DENIED")
             try:
@@ -320,9 +320,9 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 async def before_dispatch():
                     # PostgreSQL serializes the first effect marker and all sibling
                     # receipts. An uncertain reply cannot authorize a socket write.
-                    nonlocal dispatched, marker_started
+                    nonlocal marker_started
                     check_deadline()
-                    marker_started = dispatched = True
+                    marker_started = True
                     expected = {"job": str(job.id), "worker": str(worker_id), "fence": job.fence,
                                 "plan": bundle["plan"].plan_id, "step": step["id"],
                                 "invocation": str(invocation), "capability": operation.tool}
@@ -359,6 +359,27 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                     raise JobFailure("AAI_DISPATCH_UNCONFIRMED") from None
                 return SimpleNamespace(success=False, result=None, error="AAI_TOOL_UNAVAILABLE")
 
+        async def run_sandbox(step):
+            first = await invoke_sandbox(step)
+            if first.error != "AAI_TOOL_UNAVAILABLE":
+                return first
+            # invoke_sandbox raises on every uncertain marker or write. The
+            # database independently rules out any dispatch on any lease.
+            await check_ownership()
+            try:
+                answer = json.loads(await rpc("reserve_aai_preflight_retry", {
+                    **WorkerStore.binding(job, worker_id), "p_plan": plan.plan_id, "p_step": step["id"],
+                }))
+            except (WorkerUnavailable, TypeError, ValueError, RecursionError):
+                return first
+            if (answer != {"job": str(job.id), "fence": job.fence, "plan": plan.plan_id,
+                           "step": step["id"], "allowed": True}
+                    or type(answer["fence"]) is not int or answer["allowed"] is not True):
+                return first
+            await asyncio.sleep(0.25)
+            await check_ownership()
+            return await invoke_sandbox(step)
+
         integrations.run_sandbox = run_sandbox
         try:
             if not await rpc.ready():
@@ -366,6 +387,7 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
         except WorkerUnavailable:
             raise JobFailure("AAI_CAPACITY_UNKNOWN", retryable=True) from None
         integrations.parallel_limit = rpc.parallel_limit
+        integrations.current_width = lambda: rpc.parallel_limit
         orchestrator = AAIOrchestrator(integrations, require_persistence=True)
         try:
             bundle = await orchestrator.prepare_execution(
@@ -420,14 +442,8 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 code = "AAI_STEP_UNCONFIRMED"
             raise JobFailure(code) from None
         await check_ownership()
-        # A lost reply or an unavailable sibling must not replay a wave
-        # that already crossed the sandbox write boundary.
+        # Once step outcomes are committed the original plan is never replayed.
         outcomes = execution["results"]
-        if (not dispatched and any(r.error == "AAI_TOOL_UNAVAILABLE" for r in outcomes)
-                and all(r.error in ("AAI_TOOL_UNAVAILABLE", "DEPENDENCY_BLOCKED", "OPTIONAL_UNAVAILABLE")
-                        for r in outcomes)
-                and all(s.get("source") == "rust" for s in approved_steps.values())):
-            raise JobFailure("AAI_TOOL_UNAVAILABLE", retryable=True)
         if not execution["evaluation"]["complete"]:
             execution["evaluation"]["recovery"] = await engine.review_recovery(
                 bundle["plan"], objective.version, outcomes, execution["evidence"]

@@ -186,42 +186,77 @@ class TeamAllocator:
 
         return allocations
 
-    async def execute_parallel(
-        self,
-        step_allocations: dict[str, list[AgentIdentity]],
-        plan: StructuredPlan,
-        integrations: ExecutorIntegrations,
-        *, record=None,
-    ) -> list[ExecutionResult]:
-        """Drain independent steps and persist each result inside its agent slot."""
-        slots = {}
-        capacity = asyncio.Semaphore(max(1, min(4, getattr(integrations, "parallel_limit", 1))))
-        device = asyncio.Lock()
-        async def run(agent, step):
-            async with slots.setdefault(agent.agent_id, asyncio.Lock()), capacity:
-                if step.get("estimated_vram_mb", 0):
-                    async with device:
-                        result = await self._execute_step(agent, step, integrations)
-                else:
-                    result = await self._execute_step(agent, step, integrations)
-                if result.step_id != step["id"]:
+    async def execute_ready(self, pending, plan, allocations, record, join):
+        """Release descendants by receipt, with one task per identity and one GPU slot."""
+        scope = self._integrations
+        ceiling = min(4, max(1, getattr(scope, "parallel_limit", 1)))
+        width = getattr(scope, "current_width", lambda: ceiling)
+        steps = {step["id"]: step for step in plan.steps}
+        order = {key: index for index, key in enumerate(steps)}
+        depth = dict.fromkeys(steps, 1)
+        for child in reversed(list(TopologicalSorter(plan.dependencies).static_order())):
+            for parent in plan.dependencies[child]:
+                depth[parent] = max(depth[parent], depth[child] + 1)
+
+        def priority(key):
+            optional = steps[key].get("arguments", {}).get("required", True) is False
+            return optional, -depth[key], order[key]
+
+        ready, running, completed = set(), {}, {}
+
+        async def run(key):
+            parents = plan.dependencies[key]
+            if len(parents) > 1:
+                await join(key)
+            if any(not completed[k].success for k in parents):
+                result = ExecutionResult(key, False, error="DEPENDENCY_BLOCKED")
+            elif key not in allocations:
+                reason = "OPTIONAL_UNAVAILABLE" if steps[key].get("executable") is False else "NO_AGENT_ASSIGNED"
+                result = ExecutionResult(key, False, error=reason)
+            else:
+                result = await self._execute_step(allocations[key][0], steps[key], scope)
+            if result.step_id != key:
+                raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+            await record(result)
+            return result
+
+        try:
+            while pending.is_active():
+                ready.update(pending.get_ready())
+                occupied = {pair[0] for pair in running.values()}
+                gpu_busy = any(pair[1] for pair in running.values())
+                # A drop to zero still permits a single preflight. Authorization
+                # verifies live capacity again before any actual socket write.
+                limit = min(ceiling, max(1, width()))
+                for key in sorted(ready, key=priority):
+                    if len(running) >= limit:
+                        break
+                    agent = allocations[key][0].agent_id if key in allocations else None
+                    gpu = bool(steps[key].get("estimated_vram_mb", 0))
+                    if (agent is not None and agent in occupied) or (gpu and gpu_busy):
+                        continue
+                    ready.remove(key)
+                    occupied.add(agent)
+                    gpu_busy |= gpu
+                    running[asyncio.create_task(run(key))] = (agent, gpu)
+                if not running:
                     raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
-                if record is not None:
-                    await record(result)
-                return result
-
-        tasks = []
-        for step_id, agents in step_allocations.items():
-            if agents:
-                step = next(s for s in plan.steps if s["id"] == step_id)
-                tasks.append(run(agents[0], step))
-
-        # Drain this wave before propagating cancellation or loss of ownership.
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-        for result in results:
-            if isinstance(result, BaseException):
-                raise result
-        return results
+                finished, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+                for task in finished:
+                    running.pop(task)
+                    outcome = task.result()
+                    completed[outcome.step_id] = outcome
+                    pending.done(outcome.step_id)
+        except asyncio.CancelledError:
+            for task in running:
+                task.cancel()
+            raise
+        finally:
+            # On a sibling failure drain already authorized work before
+            # releasing its fences. Never admit a replacement on uncertainty.
+            if running:
+                await asyncio.gather(*running, return_exceptions=True)
+        return [completed[key] for key in steps]
 
     async def _execute_step(
         self,
@@ -929,9 +964,6 @@ class AAIExecutionEngine:
                     acquired.pop()
                     raise JobFailure("AAI_RESOURCE_BUSY", retryable=True)
 
-            # Release descendants only after all parents have finished successfully.
-            results = []
-            succeeded = set()
             seen_receipts = set()
             evidence = {}
             joins = {}
@@ -945,37 +977,12 @@ class AAIExecutionEngine:
                 )
                 evidence[key] = {"step_id": key, "receipt_id": receipt_id, "success": result.success}
 
-            while pending.is_active():
-                ready = pending.get_ready()
-                for key in ready:
-                    if len(dependencies[key]) > 1:
-                        joins[key] = await self._delegation_manager.record_join(
-                            plan.plan_id, key, [evidence[parent] for parent in dependencies[key]], seen_receipts
-                        )
-                wave = {key: allocations[key] for key in ready
-                        if key in allocations and succeeded.issuperset(dependencies[key])}
-                batch = await self._team_allocator.execute_parallel(wave, plan, self._integrations, record=persist)
-                reported = {result.step_id: result for result in batch}
-                if set(reported) != set(wave) or len(batch) != len(wave):
-                    raise ValueError("Unexpected dependency results")
-                for key in ready:
-                    result = reported.get(key)
-                    if result is None:
-                        if not succeeded.issuperset(dependencies[key]):
-                            reason = "DEPENDENCY_BLOCKED"
-                        elif steps[key].get("executable") is False:
-                            reason = "OPTIONAL_UNAVAILABLE"
-                        else:
-                            reason = "NO_AGENT_ASSIGNED"
-                        result = ExecutionResult(step_id=key, success=False, error=reason)
-                        await persist(result)
-                    # Release descendants only after the entire wave is durable.
-                    if key not in evidence:
-                        raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
-                    results.append(result)
-                    if result.success:
-                        succeeded.add(key)
-                pending.done(*ready)
+            async def join(key):
+                joins[key] = await self._delegation_manager.record_join(
+                    plan.plan_id, key, [evidence[parent] for parent in dependencies[key]], seen_receipts
+                )
+
+            results = await self._team_allocator.execute_ready(pending, plan, allocations, persist, join)
 
             # Observe results
             observations = []
