@@ -21,6 +21,32 @@ The [current continuation](INTEGRATION_IMPLEMENTATION.md#continuation-from-967fa
 
 [PR #92](INTEGRATION_IMPLEMENTATION.md#pr-92-replay-and-contract-repairs) updates the private OpenAPI snapshot (S1-07), repairs ordered Supabase replay and Gemini dispatch guards (S2-03, S2-04, AAI-07), and separates personal collection reads from confirmed deletion (S5-04). The integration log records CI evidence for `ec50803` and the subsequent database lint repairs. Phase acceptance counts remain unchanged.
 
+### Worker host capacity
+
+2026-12-26 · PR #90 · In Progress · AAI-03/05/07/08/09
+
+- S5-01/05 — `75f3e957` resolves v1 and v2 controller mounts and applies
+  visible ancestor limits to CPU affinity and available memory. A worker
+  with no whole slot, less than 128 MiB available, unreadable limits or
+  an unavailable sandbox refreshes its observation without asking for a
+  lease. The existing database claim gate remains authoritative.
+- S2-03, S3-04, S7-01–04 — `3edc234b` validates counts and observation
+  times and binds the response to the authenticated actor and workspace.
+  Next.js, Python web, Tauri, SwiftUI and Compose show host groups. A
+  status read neither starts work nor reserves a slot.
+- Local checks on this change set included simulated Linux hierarchies and
+  PostgREST responses. Core passed 1,247 tests and 34 subtests. The opt-in
+  Chromium test passed separately. Web passed 383 tests with 16 hosted
+  catalog fixture cases skipped. Go tests and vet, web and desktop
+  TypeScript and the desktop Vite build passed. Next.js built 61 pages
+  with local fixture settings and existing warnings. The Python gRPC
+  route predicate passed 60 cases without a live transport.
+- Swift and Kotlin checks covered syntax only. The Kotlin parser reported
+  three unchanged regions in NativeApi.kt outside the edited method, which
+  parsed separately. Native compilation, real controller hierarchies,
+  live gRPC, multi-host claims and device acceptance remain open. No schema
+  change, provider call, deployment or phase promotion.
+
 ## Python-first functional migration extension
 
 The current owner direction in [ADR-010](../architecture/adr/ADR-010-python-first-functional-migration.md) supersedes ADR-009's zero-TypeScript target. Retain necessary TypeScript and Next.js UI, browser integration and adapter code. Keep the other approved layers and historical evidence. The Python web candidate

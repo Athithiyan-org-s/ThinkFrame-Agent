@@ -80,6 +80,12 @@ check worker ownership, receipt links, retention and publication.
 See the [delivery record](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--reviewed-execution-evidence-and-publication).
 Live service and native device verification remain open.
 
+**2026-12-26 · In Progress · Worker capacity.** PR #90 checks CPU and
+memory limits across visible Linux cgroup ancestors before requesting
+a lease. Five clients can inspect caller-scoped worker host counts without
+starting an objective. See the [verification record](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#worker-host-capacity).
+Live multi-host and device acceptance remain open.
+
 **2026-12-26 · In Progress · Adaptive execution.** PR #90 now reuses
 specialists across dependency waves and accounts for assigned capacity.
 Unavailable optional branches can be skipped while independent work
