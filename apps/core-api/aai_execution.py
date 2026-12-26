@@ -33,7 +33,9 @@ except ImportError:  # absent redis must not break module import
 from aai_pipeline import (
     AAIOrchestrator,
     StructuredPlan,
+    PlanReceiptError,
     PlanStatus,
+    runnable_plan,
     AgentIdentity,
     DependencyGraph,
     RootBudget,
@@ -127,6 +129,14 @@ class ExecutionResult:
     vram_used_mb: int = 0
     execution_time_ms: int = 0
 
+    @property
+    def status(self) -> StepStatus:
+        if self.success:
+            return StepStatus.completed
+        if self.error in ("DEPENDENCY_BLOCKED", "NO_AGENT_ASSIGNED", "OPTIONAL_UNAVAILABLE"):
+            return StepStatus.skipped
+        return StepStatus.failed
+
 
 @dataclass(frozen=True)
 class FanInResult:
@@ -169,7 +179,8 @@ class TeamAllocator:
                     or max((s.get("estimated_vram_mb", 0) for s in assigned), default=0) > agent.budget_vram_mb):
                 raise ValueError("Invalid agent budget or assignment")
             for step in assigned:
-                if step["capability"] not in agent.capabilities or step["id"] in allocations:
+                if (step.get("executable") is False or step["capability"] not in agent.capabilities
+                        or step["id"] in allocations):
                     raise ValueError("Ambiguous or incompatible assignment")
                 allocations[step["id"]] = [agent]
 
@@ -620,6 +631,7 @@ class ObservabilityManager:
         """Observe step execution result."""
         observation = {
             "step_id": step_id,
+            "status": result.status.value,
             "success": result.success,
             "error": result.error,
             "tokens_used": result.tokens_used,
@@ -637,15 +649,20 @@ class ObservabilityManager:
         """Evaluate if plan is complete."""
         total_steps = len(plan.steps)
         completed = sum(1 for r in step_results if r.success)
-        failed = sum(1 for r in step_results if not r.success)
+        skipped = sum(r.status == StepStatus.skipped for r in step_results)
+        failed = sum(r.status == StepStatus.failed for r in step_results)
+        passed = {r.step_id for r in step_results if r.success}
+        required = {s["id"] for s in plan.steps if s.get("arguments", {}).get("required", True) is not False}
         pending = len(plan.steps) - len(step_results)
 
-        complete = failed == 0 and pending == 0 and completed > 0
+        complete = total_steps > 0 and completed == total_steps and pending == 0
 
         return {
             "complete": complete,
             "completed_steps": completed,
             "failed_steps": failed,
+            "skipped_steps": skipped,
+            "required_complete": bool(required) and required.issubset(passed),
             "pending_steps": pending,
             "total_steps": total_steps,
         }
@@ -875,7 +892,7 @@ class AAIExecutionEngine:
         if (plan.workspace_id != str(self._integrations.workspace)
                 or plan.actor_id != str(self._integrations.actor)):
             raise ValueError("Execution scope mismatch")
-        if plan.status != PlanStatus.validated or any(step.get("executable") is False for step in plan.steps):
+        if plan.status != PlanStatus.validated or not runnable_plan(plan):
             raise ValueError("Plan is not approved for execution")
         if (len({agent.agent_id for agent in agents}) != len(agents)
                 or any(type(n) is not int or n < 0 for agent in agents
@@ -914,9 +931,7 @@ class AAIExecutionEngine:
         pending = TopologicalSorter(dependencies)
         pending.prepare()
 
-        resources = list(dict.fromkeys(
-            f"capability:{step['capability']}" for step in plan.steps
-        ))
+        resources = {f"capability:{s['capability']}" for s in plan.steps if s["id"] in allocations}
         acquired = []
         released = True
         try:
@@ -951,10 +966,13 @@ class AAIExecutionEngine:
                 for key in ready:
                     result = reported.get(key)
                     if result is None:
-                        result = ExecutionResult(
-                            step_id=key, success=False,
-                            error="DEPENDENCY_BLOCKED" if key in allocations else "NO_AGENT_ASSIGNED",
-                        )
+                        if not succeeded.issuperset(dependencies[key]):
+                            reason = "DEPENDENCY_BLOCKED"
+                        elif steps[key].get("executable") is False:
+                            reason = "OPTIONAL_UNAVAILABLE"
+                        else:
+                            reason = "NO_AGENT_ASSIGNED"
+                        result = ExecutionResult(step_id=key, success=False, error=reason)
                     # Persist the whole wave before releasing any descendants.
                     receipt_id = await self._record_step(
                         plan, steps[key], allocations.get(key, []), result, seen_receipts
@@ -996,14 +1014,12 @@ class AAIExecutionEngine:
         }
 
     async def _record_step(self, plan, step, agents, result, seen):
-        status = "completed" if result.success else "failed"
-        if result.error in ("DEPENDENCY_BLOCKED", "NO_AGENT_ASSIGNED"):
-            status = "skipped"
+        status = result.status.value
         try:
             receipt = await self._integrations.record_execution_step(
                 plan_id=plan.plan_id, step_id=result.step_id,
                 agent_id=agents[0].agent_id if agents else "",
-                capability=step["capability"], arguments=step.get("arguments", {}),
+                capability=step["capability"] or "", arguments=step.get("arguments", {}) if agents else {},
                 status=status, started_at=None, completed_at=None,
                 result=result.result if isinstance(result.result, dict)
                 else ({"value": result.result} if result.result is not None else None),
@@ -1044,6 +1060,7 @@ class AAIExecutionEngine:
             content = {
                 "step_id": str(result.step_id),
                 "success": bool(result.success),
+                "step_status": result.status.value,
                 "result": result.result if isinstance(result.result, dict)
                 else ({"value": result.result} if result.result is not None else None),
                 "error": result.error,
@@ -1053,6 +1070,7 @@ class AAIExecutionEngine:
             deliverable_outcomes.append({
                 "deliverable_id": deliverable_id,
                 "success": bool(result.success),
+                "step_status": result.status.value,
             })
             try:
                 receipt = await self._integrations.record_deliverable_artifact(
@@ -1176,6 +1194,8 @@ def install_aai_execution_routes(
             raise
         except (TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError):
             raise HTTPException(503, "AAI execution unavailable") from None
+        except PlanReceiptError:
+            raise HTTPException(409, "Refresh the retained objective") from None
 
     class AvailabilityRequest(BaseModel):
         model_config = ConfigDict(extra="forbid")

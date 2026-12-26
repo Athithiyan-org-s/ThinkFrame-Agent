@@ -271,3 +271,77 @@ def test_specialists_do_not_cross_authority_boundaries():
     with pytest.raises(ValueError):
         asyncio.run(AAIExecutionEngine(ledger).execute_plan(plan, forged, graph, budget))
     assert not ledger.reservations
+
+
+class PartialLedger(Ledger):
+    def __init__(self):
+        super().__init__()
+        self.records = []
+
+    async def get_all_capabilities(self):
+        return [dict(name=tool, source="rust") for tool in ("text_stats", "sha256")]
+
+    async def evaluate_capability_eligibility(self, capability):
+        return {"eligible": capability == "text_stats"}
+
+    async def record_execution_step(self, **row):
+        self.records.append(row)
+        return await super().record_execution_step(**row)
+
+
+def requested(key, tool="text_stats", **fields):
+    return dict(id=key, outcome="Result " + key, completion="Check " + key,
+                operation=dict(action="tool", tool=tool, input="example"), **fields)
+
+
+def build(ledger, outputs):
+    planner = AAIOrchestrator(ledger)
+    objective = SimpleNamespace(intake=dict(surface="agent_studio", instructions="Count", deliverables=outputs))
+    items = planner._extract_deliverables(objective)
+    return asyncio.run(PlanBuilder(ledger, ledger).build_plan(
+        str(uuid4()), str(ledger.workspace), str(ledger.actor),
+        SimpleNamespace(estimated_tokens=100, estimated_vram_mb=128, reasoning="test"), [], items))
+
+
+@pytest.mark.parametrize("branch", [
+    requested("extra", "sha256", required=False),
+    requested("extra", "media_info", required=False) | {
+        "operation": {"action": "tool", "tool": "media_info", "input": "89504e470d0a1a0a"}},
+    requested("extra", required=False, after=["b"], when={"node": "b", "field": "kind", "op": "exists"}),
+])
+def test_optional_branch_and_its_descendants_are_never_dispatched(branch):
+    ledger = PartialLedger()
+    planner = AAIOrchestrator(ledger)
+    plan = build(ledger, [requested("a"), requested("b", after=["a"]), branch,
+                          requested("child", after=["extra"], required=False),
+                          requested("other", after=["b"], required=False)])
+    assert planner._plan_is_executable(plan)
+    plan = replace(plan, status=PlanStatus.validated)
+    graph, budget, agents = planner._build_execution_objects(plan)
+    assert len(agents) == 1 and agents[0].assigned_steps == ["a", "b", "other"]
+    assert budget.allocated_tokens == budget.total_tokens == 60
+    result = asyncio.run(AAIExecutionEngine(ledger).execute_plan(plan, agents, graph, budget))
+    assert not result["success"] and result["evaluation"]["required_complete"]
+    assert result["evaluation"]["failed_steps"] == 0 and result["evaluation"]["skipped_steps"] == 2
+    assert [key for event, key in ledger.events if event == "run"] == ["a", "b", "other"]
+    assert [r[1] for r in ledger.reservations] == ["capability:text_stats"] * 2
+    skipped = [r for r in ledger.records if r["status"] == "skipped"]
+    assert [r["error"] for r in skipped] == ["OPTIONAL_UNAVAILABLE", "DEPENDENCY_BLOCKED"]
+    assert all(not r["arguments"] and not r["agent_id"] and not r["capability"] for r in skipped)
+    final = ledger.drafts[-1]["content"]
+    assert not final["execution_complete"] and final["steps_succeeded"] == 3
+    assert sum(s["step_status"] == "skipped" for s in final["deliverable_outcomes"]) == 2
+
+
+def test_required_work_is_not_silently_dropped():
+    from aai_pipeline import PlanReceiptError
+    ledger = PartialLedger()
+    task = dict(id="need", outcome="Unresolved", completion="Check")
+    plan = build(ledger, [requested("a"), task])
+    planner = AAIOrchestrator(ledger)
+    assert not planner._plan_is_executable(plan)
+    with pytest.raises(PlanReceiptError):
+        build(ledger, [requested("a", required=False), requested("b", after=["a"])])
+    with pytest.raises(PlanReceiptError):
+        build(ledger, [requested("a"), None])
+    assert not ledger.events

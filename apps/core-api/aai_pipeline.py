@@ -20,7 +20,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from autonomous_executor_integrations import ExecutorIntegrations, get_executor_integrations
-from objective_intake import ObjectiveRecord, read_objective as read_objective_record
+from objective_intake import Intake, ObjectiveRecord, read_objective as read_objective_record
 from memory_system import search_memory_content as search_persistent_memory
 from mcp_tools import execute_mcp_tool, list_mcp_tools
 
@@ -64,6 +64,24 @@ class StructuredPlan:
     status: PlanStatus = PlanStatus.draft
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+def runnable_plan(plan: StructuredPlan) -> bool:
+    """Only explicitly optional work can remain unresolved in a runnable plan."""
+    required = {s["id"] for s in plan.steps if s.get("arguments", {}).get("required", True) is not False}
+    if not required:
+        return False
+    for step in plan.steps:
+        if step["id"] in required and not required.issuperset(step.get("depends_on", [])):
+            return False
+        if step.get("executable", True) is True:
+            if not step.get("capability") or step.get("source") not in ("rust", "mcp"):
+                return False
+        elif (step.get("executable") is not False or step["id"] in required
+              or step.get("capability") is not None or step.get("source") != "unavailable"
+              or step.get("estimated_tokens") != 0 or step.get("estimated_vram_mb") != 0):
+            return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -324,17 +342,26 @@ class PlanBuilder:
         registered = {str(c.get("name")): c for c in registry_caps if c.get("name")}
         count = max(1, len(deliverables))
         steps: list[dict] = []
+        unavailable = set()
         for deliverable in deliverables:
-            if not isinstance(deliverable, dict):
-                continue
-            deliverable_id = deliverable.get("id")
-            if not deliverable_id:
-                continue
+            deliverable_id = deliverable["id"]
             outcome = deliverable.get("outcome", "")
             completion = deliverable.get("completion", "")
             capability, source, reason = self._resolve_deliverable_capability(
                 deliverable, registered
             )
+            parents = deliverable.get("after", [])
+            if unavailable.intersection(parents):
+                capability, source, reason = None, "unavailable", "dependency unavailable"
+            elif capability and deliverable.get("required") is False:
+                # Only an explicit denial can skip an optional tool. Transport
+                # failures must still stop planning. Eligibility is checked
+                # again at validation and dispatch for every runnable step.
+                grant = await self._integrations.evaluate_capability_eligibility(capability)
+                if grant.get("eligible") is False:
+                    capability, source, reason = None, "unavailable", "permission unavailable"
+            if capability is None:
+                unavailable.add(deliverable_id)
             steps.append({
                 "id": str(deliverable_id),
                 "name": str(outcome)[:80],
@@ -349,9 +376,9 @@ class PlanBuilder:
                     "operation": deliverable.get("operation"),
                     "objective_context": intent.reasoning,
                 },
-                "depends_on": [str(a) for a in (deliverable.get("after") or []) if a],
-                "estimated_tokens": max(1, intent.estimated_tokens // count),
-                "estimated_vram_mb": 0 if source == "rust" else max(1, intent.estimated_vram_mb // count),
+                "depends_on": list(parents),
+                "estimated_tokens": max(1, intent.estimated_tokens // count) if capability else 0,
+                "estimated_vram_mb": 0 if source in {"rust", "unavailable"} else max(1, intent.estimated_vram_mb // count),
             })
         return steps
 
@@ -370,8 +397,8 @@ class PlanBuilder:
         operation = deliverable.get("operation")
         if isinstance(operation, dict) and operation.get("action") == "tool":
             tool = operation.get("tool")
-            if tool and str(tool) in registered:
-                return str(tool), registered[str(tool)].get("source", "mcp"), None
+            if tool and registered.get(str(tool), {}).get("source") == "rust":
+                return str(tool), "rust", None
             if tool:
                 return None, "unavailable", (
                     f"operation tool '{tool}' is not a registered executable capability"
@@ -673,10 +700,11 @@ class AAIOrchestrator:
         path and the trusted service-role worker path share one implementation
         rather than duplicating it.
         """
+        deliverables = self._extract_deliverables(objective)
         context, intent = await self._assess_intent(objective, workspace_id, actor_id)
 
         # Check if simple enough for fast path
-        if (not self._extract_deliverables(objective) and intent.complexity == IntentComplexity.simple
+        if (not deliverables and intent.complexity == IntentComplexity.simple
                 and intent.estimated_steps <= 2):
             return await self._execute_fast_path(objective, intent, context)
 
@@ -686,7 +714,7 @@ class AAIOrchestrator:
             actor_id=actor_id,
             intent=intent,
             context=context,
-            deliverables=self._extract_deliverables(objective),
+            deliverables=deliverables,
         )
 
         validation = await self._plan_validator.validate(plan)
@@ -732,6 +760,7 @@ class AAIOrchestrator:
             },
             "plan": {
                 "steps": len(plan.steps),
+                "unavailable": self._plan_limitation_detail(plan),
                 "total_tokens": plan.total_estimated_tokens,
                 "total_vram_mb": plan.total_estimated_vram_mb,
             },
@@ -752,11 +781,12 @@ class AAIOrchestrator:
         trusted worker - or an explicit limitation/clarification state.
 
         The worker executes only a ``planned`` bundle (a validated plan whose
-        every step resolves to a real registered capability). A ``limited``
+        required steps resolve to registered capabilities). A ``limited``
         bundle carries actionable capability-limitation detail; a ``failed``
         bundle carries authoritative validation errors. No bundle fabricates an
         executable plan.
         """
+        deliverables = self._extract_deliverables(objective)
         context, intent = await self._assess_intent(objective, workspace_id, actor_id)
 
         plan = await self._plan_builder.build_plan(
@@ -765,7 +795,7 @@ class AAIOrchestrator:
             actor_id=actor_id,
             intent=intent,
             context=context,
-            deliverables=self._extract_deliverables(objective),
+            deliverables=deliverables,
         )
 
         validation = await self._plan_validator.validate(plan)
@@ -852,17 +882,20 @@ class AAIOrchestrator:
 
     def _extract_deliverables(self, objective) -> list:
         """Return the retained objective's requested deliverables (real source)."""
-        intake = objective.intake
-        if isinstance(intake, dict):
-            deliverables = intake.get("deliverables")
-            if isinstance(deliverables, list):
-                return deliverables
-        return []
+        intake = objective.intake or {}
+        if "deliverables" not in intake:
+            return []
+        # A partial plan must never quietly discard malformed work or turn
+        # a required dependency into an optional one. Revalidate the stored
+        # contract before resolving any of its capabilities.
+        try:
+            checked = Intake.model_validate(intake)
+        except (ValueError, TypeError, RecursionError):
+            raise PlanReceiptError("AAI_INVALID_INTAKE") from None
+        return [item.model_dump(mode="json") for item in checked.deliverables]
 
     def _plan_is_executable(self, plan) -> bool:
-        """A plan is executable only when it has steps and every step resolves
-        to a real registered capability."""
-        return bool(plan.steps) and all(s.get("executable", True) for s in plan.steps)
+        return runnable_plan(plan)
 
     def _plan_limitation_detail(self, plan) -> list:
         """Actionable per-step capability-limitation detail for a non-executable
@@ -892,6 +925,8 @@ class AAIOrchestrator:
         for key in dep_graph.topological_order:
             step = dep_graph.nodes[key]
             depth[key] = 1 + max((depth[parent] for parent in plan.dependencies[key]), default=0)
+            if step.get("executable") is False:
+                continue
             scope = (step.get("source"), step["capability"])
             wave = (scope, depth[key])
             width = 1 if step.get("estimated_vram_mb", 0) else slots

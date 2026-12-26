@@ -251,6 +251,7 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
             if step["source"] == "rust":
                 if not any(
                     isinstance(item, dict) and str(item.get("id")) == step["id"]
+                    and item.get("when") is None
                     and item.get("operation") == step["arguments"]["operation"]
                     for item in (current.intake or {}).get("deliverables", [])
                 ):
@@ -330,7 +331,7 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
         # Execute only the validated, fully capability-resolved plan; the
         # PlanValidator, capability eligibility and runtime compatibility have
         # already been enforced and persisted before this point.
-        approved_steps = {s["id"]: deepcopy(s) for s in bundle["plan"].steps}
+        approved_steps = {s["id"]: deepcopy(s) for s in bundle["plan"].steps if s.get("executable") is True}
         integrations.authorize_step = authorize_step
         engine = AAIExecutionEngine(integrations)
         try:
