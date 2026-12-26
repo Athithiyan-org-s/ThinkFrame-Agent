@@ -245,8 +245,10 @@ private struct IntakeSnapshot: Decodable {
         let permissions: [Permission]
         let digest, request_id, receipt, blocker: String?
         let request_version: Int?
+        let run_id: UUID?
+        let live: Bool?
     }
-    let tool_review: ToolReview?
+    var tool_review: ToolReview?
     let release_notes: [ReleaseNote]?
     let release_notice: String?
     let shortlist_options: [[String: String]]?
@@ -409,6 +411,9 @@ private struct EvidenceAssignments: View {
 struct ObjectiveIntake: View {
     let api: NativeAPI
     let workspace: UUID
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var sandboxPaused = false
+    @State private var sandboxStale = false
     @State private var retainedContract = ""
     @State private var revisionText = ""
     @State private var instructions = ""
@@ -465,6 +470,19 @@ struct ObjectiveIntake: View {
                     .accessibilityHint("Checks the saved objective without running it or reserving capacity.")
                 Text(label(view.state ?? "unavailable") + " · revision " + String(version))
                 if view.state == "ready_for_planning" || view.state == "clarification_required" {
+                    if let run = view.tool_review?.run_id, view.tool_review?.live == true {
+                        Button(sandboxPaused ? "Resume sandbox updates" : "Pause sandbox updates") {
+                            sandboxPaused.toggle()
+                            sandboxStale = false
+                        }
+                        .task(id: sandboxPaused || pending != nil || scenePhase != .active) {
+                            if !sandboxPaused && pending == nil && scenePhase == .active {
+                                await followSandbox(view, version: version, run: run)
+                            }
+                        }
+                        .id(run)
+                        if sandboxStale { Text("Last known state shown. Resume to reconnect.") }
+                    }
                     ToolReviewControls(review: view.tool_review, version: version, submit: send)
                         .id(view.id.uuidString + String(version))
                         .disabled(revisionText != retainedContract || answers.values.contains { !$0.isEmpty })
@@ -735,7 +753,37 @@ struct ObjectiveIntake: View {
         .onDisappear { cancellationReview = nil; switchReview = nil; localPreview = nil; generation = UUID(); pending?.cancel(); pending = nil }
     }
 
+    @MainActor
+    private func followSandbox(_ saved: IntakeSnapshot, version: Int, run: UUID) async {
+        let epoch = generation
+        func current() -> Bool {
+            !Task.isCancelled && !sandboxPaused && pending == nil && generation == epoch &&
+                view?.tool_review?.run_id == run && view?.tool_review?.live == true &&
+                view?.actor_id == saved.actor_id && view?.version == version && workspace == saved.workspace_id &&
+                saved.id == UUID(uuidString: id)
+        }
+        do {
+            while current() {
+                try await Task.sleep(nanoseconds: 5_000_000_000)
+                guard current() else { return }
+                let body: [String: Any] = ["id": saved.id.uuidString.lowercased(), "version": version, "operation": "review_tools"]
+                let data = try await api.templateCommand(workspace, saved.actor_id, "objectives", body)
+                let update = try JSONDecoder().decode(IntakeSnapshot.self, from: data)
+                guard update.id == saved.id, update.workspace_id == workspace, update.actor_id == saved.actor_id,
+                      update.version == version, !update.execution_authorized, let review = update.tool_review,
+                      review.run_id == run, review.live != nil, try await api.approvalIdentity() == saved.actor_id
+                else { throw APIError.invalidResponse }
+                guard current() else { return }
+                view?.tool_review = review
+            }
+        } catch {
+            if current() { sandboxPaused = true; sandboxStale = true }
+        }
+    }
+
     private func resetDispatch() {
+        sandboxStale = false
+        sandboxPaused = false
         cancellationReview = nil
         transition = nil
         transitionMessage = ""

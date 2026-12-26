@@ -263,18 +263,48 @@ function objectiveIntake(){
     if(["ready_for_planning","clarification_required"].includes(result.state)){
       const tools=document.createElement("div");
       view.append(tools);
+      let generation=0;
       async function inspectRun(operation="review_tools",fields:Row={}){
         if(!sameObjective())return;
+        const tick=++generation;
         const response=await request(operation,{version:result.version,...fields});
-        if(!sameObjective()||response.version!==result.version||!response.tool_review)return;
-        const review=response.tool_review;
+        if(tick!==generation||!sameObjective()||response.version!==result.version||!response.tool_review)return;
+        renderRun(response.tool_review);
+      }
+      function renderRun(review:Row){
+        const tick=++generation;
+        const wasOpen=tools.querySelector("details")?.open;
         tools.replaceChildren();
+        if(review.live===true&&review.run_id){
+          button(tools,"Pause sandbox updates",async()=>{
+            generation++;
+            renderRun({...review,live:false});
+            button(tools,"Resume sandbox updates",()=>inspectRun());
+          });
+          async function poll(){
+            if(!sameObjective()||generation!==tick)return;
+            if(busy||!root.open||document.hidden){window.setTimeout(poll,5000);return;}
+            try{
+              const data=await call("objectives",{operation:"review_tools",id:result.id,version:result.version});
+              if(!sameObjective()||generation!==tick)return;
+              if(busy){window.setTimeout(poll,5000);return;}
+              if(data.workspace_id!==workspace||data.actor_id!==owner||data.id!==result.id||data.version!==result.version||
+                 data.execution_authorized!==false||data.tool_review?.run_id!==review.run_id||
+                 typeof data.tool_review.live!=="boolean")throw Error();
+              renderRun(data.tool_review);
+            }catch{
+              if(sameObjective()&&generation===tick)text(tools,"Showing last known state. Review the sandbox run to reconnect.");
+            }
+          }
+          window.setTimeout(poll,5000);
+        }
         text(tools,review.summary);
         if(review.activity){
           const activity=review.activity;
           text(tools,activity.summary);
           const log=document.createElement("details");
           tools.append(log);
+          log.open=!!wasOpen;
           text(log,"Assignments and resource use","summary");
           text(log,"Plan "+activity.plan);
           text(log,activity.timing);

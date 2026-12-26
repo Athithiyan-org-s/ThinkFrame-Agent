@@ -658,7 +658,37 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
             val contract = retained.optJSONObject("intake")
             var revision by remember(id, version) { mutableStateOf(contract?.toString(2).orEmpty()) }
             if (contract != null && state in setOf("ready_for_planning", "clarification_required")) {
-                ToolReviewControls(retained.optJSONObject("tool_review"), version,
+                val review = retained.optJSONObject("tool_review")
+                if (review != null && review.optBoolean("live") && review.has("run_id")) {
+                    val run = review.getString("run_id")
+                    var paused by remember(owner, target, version, run) { mutableStateOf(false) }
+                    var stale by remember(owner, target, version, run) { mutableStateOf(false) }
+                    Button({ paused = !paused; stale = false }, enabled = !pending) {
+                        Text(if (paused) "Resume sandbox updates" else "Pause sandbox updates")
+                    }
+                    if (stale) Text("Last known state shown. Resume to reconnect.")
+                    LaunchedEffect(owner, target, version, run, paused, pending, retained) {
+                        if (paused || pending) return@LaunchedEffect
+                        try {
+                            kotlinx.coroutines.delay(5000)
+                            val body = JSONObject().put("operation", "review_tools").put("id", target).put("version", version)
+                            val next = JSONObject(api.templateCommand(workspace, routeActor, "objectives", body))
+                            val updated = next.getJSONObject("tool_review")
+                            require(next.getString("id") == target && next.getInt("version") == version &&
+                                next.getString("workspace_id") == workspace && next.getString("actor_id") == routeActor &&
+                                api.approvalIdentity() == routeActor && !next.getBoolean("execution_authorized") &&
+                                updated.getString("run_id") == run && updated.get("live") is Boolean)
+                            currentCoroutineContext().ensureActive()
+                            if (currentOwner === owner && intake === retained && !pending && id == target)
+                                intake = JSONObject(retained.toString()).put("tool_review", updated)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            if (currentOwner === owner && intake === retained) { paused = true; stale = true }
+                        }
+                    }
+                }
+                ToolReviewControls(review, version,
                     !pending && revision == contract.toString(2) && answers.values.none { it.isNotEmpty() }, ::send)
             }
             if (contract != null && state in setOf("ready_for_planning", "clarification_required")) {

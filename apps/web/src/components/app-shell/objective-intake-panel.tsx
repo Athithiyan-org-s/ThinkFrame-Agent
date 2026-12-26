@@ -20,6 +20,7 @@ type Intake = {
   reference_choices?: {label: string; reference: string}[]; reference_notice?: string;
   tool_run_blocker?: string | null;
   tool_review?: {
+    run_id?: string; live?: boolean;
     activity?: { plan: string; summary: string; usage: string; timing: string; steps: string[]; events: string[] };
     results?: { id: string; plan: string; title: string; status: string; answer: string; digest: string;
       version: number; publishable: boolean; receipt: string | null }[];
@@ -196,6 +197,42 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
 
   const open = view?.id === id ? view : undefined;
   const [expanded, setExpanded] = useState(false);
+  const [toolPause, setToolPause] = useState<'paused' | 'error'>();
+  const runId = open?.tool_review?.live ? open.tool_review.run_id : undefined;
+  const version = open?.version;
+  useEffect(() => setToolPause(undefined), [workspace, id, version, runId]);
+  useEffect(() => {
+    if (!runId || !version || !expanded || busy || toolPause) return;
+    const controller = new AbortController();
+    let timer: number;
+    async function poll() {
+      if (controller.signal.aborted || pending.current) return;
+      if (!document.hidden) {
+        try {
+          const response = await fetch('/api/ai/objectives', {
+            method: 'POST', cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(22000)]),
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ workspace_id: workspace, id, version, operation: 'review_tools' }),
+          });
+          if (!response.ok) throw Error();
+          const data = await response.json();
+          if (controller.signal.aborted || pending.current) return;
+          if (data.id !== id || data.workspace_id !== workspace || data.version !== version ||
+              data.execution_authorized !== false || data.tool_review?.run_id !== runId ||
+              typeof data.tool_review.live !== 'boolean') throw Error();
+          setView(current => current?.id === id && current.version === version &&
+            current.tool_review?.run_id === runId ? { ...current, tool_review: data.tool_review } : current);
+          if (!data.tool_review.live) return;
+        } catch {
+          if (!controller.signal.aborted && !pending.current) setToolPause('error');
+          return;
+        }
+      }
+      timer = window.setTimeout(poll, 5000);
+    }
+    timer = window.setTimeout(poll, 3000);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [workspace, id, version, runId, expanded, busy, toolPause]);
   const [paused, setPaused] = useState(false);
   const [failed, setFailed] = useState(false);
   const job = open && (launch?.job ?? open.execution);
@@ -628,6 +665,10 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
         <button type="button" onClick={() => void send('review_tools', { version: open.version })}>
           {open.tool_review ? 'Refresh sandbox run' : 'Review inputs, permissions and run status'}
         </button>
+        {runId && <button type="button" disabled={busy} onClick={() => setToolPause(toolPause ? undefined : 'paused')}>
+          {toolPause ? 'Resume sandbox updates' : 'Pause sandbox updates'}
+        </button>}
+        {runId && toolPause === 'error' && <p role="alert">Last known sandbox state shown. Refresh to reconnect.</p>}
         {open.tool_review && <ToolRunReview review={open.tool_review} version={open.version} send={send} />}
       </fieldset>}
       <LocalRoute planning={busy} propose={() => void send('propose', {

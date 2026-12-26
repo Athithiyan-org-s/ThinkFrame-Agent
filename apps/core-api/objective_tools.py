@@ -193,12 +193,11 @@ async def tool_controls(upstream, headers, actor, command):
             cancellable = bool(revision and (request["status"] == "pending" or
                                request.get("job_state") in ("running", "queued")
                                and request.get("cancel_requested") is False))
-        if snapshot.activity:
-            snapshot.activity.describe(request, command.version, steps)
-        return snapshot, summary, cancellable
+        activity = snapshot.activity.describe(request, command.version, steps) if snapshot.activity else None
+        return snapshot, summary, cancellable, activity
 
     try:
-        snapshot, summary, cancellable = await observe()
+        snapshot, summary, cancellable, activity = await observe()
         if command.operation != "review_tools" and not command.confirmed:
             raise HTTPException(400, "Confirm the reviewed operation")
         receipt = None
@@ -239,7 +238,7 @@ async def tool_controls(upstream, headers, actor, command):
             receipt = ("Workspace permission granted until " + permission.expires_at.isoformat()
                        if command.enabled else "Workspace permission revoked for future dispatches.")
         if receipt:
-            snapshot, summary, cancellable = await observe()
+            snapshot, summary, cancellable, activity = await observe()
             if isinstance(command, QueueTools) and (not snapshot.request or snapshot.request["id"] != str(command.id)):
                 raise HTTPException(409, "Refresh the saved run")
         pool = snapshot.workers
@@ -254,6 +253,10 @@ async def tool_controls(upstream, headers, actor, command):
                             for name in sorted(names)],
             "owner": snapshot.owner, "receipt": receipt, "blocker": admission_blocker,
         }
+        if snapshot.request and snapshot.request.get("objective_version") == command.version:
+            controls["run_id"] = snapshot.request["id"]
+            controls["live"] = (snapshot.request["status"] == "pending" or
+                                snapshot.request.get("job_state") in ("queued", "running"))
         if snapshot.recorded_steps > snapshot.dispatch_markers:
             raise ValueError("Inconsistent sandbox receipts")
         if snapshot.timeline is not None:
@@ -275,7 +278,7 @@ async def tool_controls(upstream, headers, actor, command):
             if snapshot.recorded_steps < snapshot.dispatch_markers:
                 controls["summary"] += " · missing outcomes cannot be assumed successful"
         if snapshot.activity:
-            controls["activity"] = snapshot.activity.describe(snapshot.request, command.version, steps)
+            controls["activity"] = activity
             try:
                 controls["results"] = await reviewed_results(upstream, headers, actor, command, snapshot)
             except (HTTPException, KeyError, ValueError, TypeError, AttributeError):
