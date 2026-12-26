@@ -59,7 +59,7 @@ class AAIRPC(WorkerRPC):
     """
 
     _names = WorkerRPC._names | {"dispatch_aai_execution_requests", "aai_capacity_tick", "read_claimed_aai_objective",
-                                   "manage_aai_capability_fence", "begin_aai_sandbox_dispatch"}
+                                   "manage_aai_capability_fence", "begin_aai_sandbox_dispatch", "bind_aai_attempt"}
 
     def __init__(self, client, worker_id):
         super().__init__(client)
@@ -394,6 +394,19 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
         # already been enforced and persisted before this point.
         approved_steps = {s["id"]: deepcopy(s) for s in bundle["plan"].steps if s.get("executable") is True}
         integrations.authorize_step = authorize_step
+        plan = bundle["plan"]
+        await check_ownership()
+        try:
+            bound = json.loads(await rpc("bind_aai_attempt", {
+                **WorkerStore.binding(job, worker_id), "p_plan": plan.plan_id,
+                "p_width": integrations.parallel_limit,
+            }))
+            expected = {"job": str(job.id), "fence": job.fence, "plan": plan.plan_id,
+                        "steps": len(plan.steps), "width": integrations.parallel_limit}
+            if bound != expected or any(type(bound[k]) is not int for k in ("fence", "steps", "width")):
+                raise JobFailure("AAI_ATTEMPT_UNCONFIRMED")
+        except (WorkerUnavailable, ValueError, TypeError, RecursionError):
+            raise JobFailure("AAI_ATTEMPT_UNCONFIRMED") from None
         engine = AAIExecutionEngine(integrations)
         try:
             execution = await engine.execute_plan(
