@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, model
 from knowledge_context import authorize_workspace
 from local_run_contracts import local_database
 from objective_assessment import EXTRACTION_KINDS, extraction_domains, followup_reference, interpretation_constraint, validate_interpretation, assess_objective, explicit_requirement_conflict, missing_objective_details, post_release_clarification_questions
+from objective_candidates import candidate_scope, read_candidates, turn_choices
 from objective_planning import evidence_targets, finalize_direct_route, propose_intake
 from offline_api import Bearer, rpc
 
@@ -1121,23 +1122,14 @@ async def attach_reference_choices(view, upstream, headers, body, actor):
             raise ValueError("Wrong source scope")
         choices = []
         if view["intake"].get("conversation_anchor"):
-            history = await rpc(upstream, headers, "objective_turn_choices", {
-                "p_workspace": str(body.workspace_id), "p_id": str(body.id), "p_version": view["version"]}, dict)
-            if (history["actor_id"], history["workspace_id"], history["id"], history["version"]) != (
-                    str(actor), str(body.workspace_id), str(body.id), view["version"]):
-                raise ValueError("Conversation scope changed")
-            if type(history["version"]) is not int or not isinstance(history["choices"], list) or len(history["choices"]) > 16:
-                raise ValueError("Invalid conversation history")
-            for item in history["choices"]:
-                ref = SourceReference.model_validate(item["reference"]).model_dump(mode="json", exclude_none=True)
-                anchor, _, thread = ref["version"].partition("/")
-                if (ref["kind"] != "conversation_turn" or anchor != view["intake"]["conversation_anchor"]
-                        or str(UUID(thread)) != thread or not isinstance(item["created_at"], str)):
-                    raise ValueError("Conversation reference changed")
+            turns = await turn_choices(upstream, headers, actor, body.workspace_id, body.id,
+                                       view["version"], view["intake"]["conversation_anchor"])
+            for item in turns.values():
+                ref = item["reference"]
                 if not any(s["id"] == ref["id"] for s in selected):
                     choices.append({"label": f"Attach released answer · {item['created_at']} · {ref['id']}",
                                     "reference": json.dumps(ref, separators=(",", ":"))})
-            if not history["choices"]:
+            if not turns:
                 view["reference_notice"] = "No eligible retained answers at this turn. Review the selected turn or supply evidence."
         elif any(q["id"] == "source_evidence" for q in view["intake"].get("missing_inputs", [])):
             view["reference_notice"] = "For earlier chat answers, set conversation_anchor to the retained Gemini turn ID in the objective revision."
@@ -1269,116 +1261,6 @@ async def select_clarification_candidate(upstream, headers, actor, workspace, bo
         "id": str(body.request_id), "workspace_id": str(workspace), "actor_id": str(actor),
         "candidate_id": result.get("candidate_id"), "anchor_turn_id": str(body.anchor_turn_id),
         "candidate_turn_id": str(body.candidate_turn_id), "state": "candidate_selected",
-        "execution_authorized": False,
-    }
-
-
-async def discover_cross_turn_candidates(upstream, headers, actor, workspace, body):
-    """Discover cross-turn candidate answers from conversation history.
-
-    Returns candidates relative to an anchor turn, scored for relevance,
-    recency, and semantic match. Never fabricates unavailable context.
-    """
-    scope = {"p_workspace": str(workspace), "p_id": str(body.request_id)}
-    params = {**scope, "p_operation": "read", "p_data": None,
-              "p_request": None, "p_version": None}
-    row = await rpc(upstream, headers, "objective_intake", params, dict)
-    view = project(row, actor=actor, workspace=workspace, objective_id=body.request_id)
-    if view.get("version") != body.version:
-        raise HTTPException(409, "Objective version changed. Read the objective before discovering candidates.")
-    intake = Intake.model_validate(view.get("intake") or {})
-    if not intake.conversation_anchor:
-        raise HTTPException(409, "No conversation anchor set for this objective.")
-    # Read conversation turn history.
-    history = await rpc(upstream, headers, "objective_turn_choices", {
-        "p_workspace": str(workspace), "p_id": str(body.request_id), "p_version": body.version,
-    }, dict)
-    if (history.get("actor_id"), history.get("workspace_id"), history.get("id"), history.get("version")) != (
-            str(actor), str(workspace), str(body.request_id), body.version):
-        raise HTTPException(502, "Conversation scope changed")
-    choices = history.get("choices", [])
-    anchor_id = str(body.anchor_turn_id) if body.anchor_turn_id else str(intake.conversation_anchor)
-    # Find the anchor turn index.
-    anchor_index = -1
-    for index, entry in enumerate(choices):
-        if entry["reference"]["id"] == anchor_id:
-            anchor_index = index
-            break
-    if anchor_index < 0:
-        raise HTTPException(409, "Anchor turn not found in conversation history.")
-    # Discover candidates from turns relative to the anchor.
-    candidates = []
-    for index, entry in enumerate(choices):
-        ref = entry["reference"]
-        if index == anchor_index:
-            continue
-        ref_id = ref["id"]
-        # Relevance: closer turns score higher.
-        distance = abs(index - anchor_index)
-        recency_score = max(0.0, 1.0 - (distance / 16.0))
-        # Semantic: simple keyword overlap with objective instructions.
-        objective_words = set(intake.instructions.lower().split())
-        preview = ref.get("preview", "") or ref.get("text", "") or ""
-        preview_words = set(preview.lower().split())
-        overlap = len(objective_words & preview_words)
-        semantic_score = min(1.0, overlap / max(1, len(objective_words))) if objective_words else 0.0
-        relevance_score = round(0.4 * recency_score + 0.6 * semantic_score, 3)
-        # Ambiguity: detect vague references.
-        ambiguity_score = 0.0
-        if re.search(r"\b(this|that|the previous|the earlier|the current|the latest|my previous)\b", preview, re.I):
-            ambiguity_score = 0.3
-        combined = round(0.5 * relevance_score + 0.3 * recency_score + 0.2 * semantic_score, 3)
-        candidates.append({
-            "candidate_turn_id": ref_id,
-            "candidate_text_preview": preview[:200],
-            "turn_index": index,
-            "distance_from_anchor": distance,
-            "relevance_score": relevance_score,
-            "recency_score": round(recency_score, 3),
-            "semantic_score": round(semantic_score, 3),
-            "ambiguity_score": round(ambiguity_score, 3),
-            "combined_score": combined,
-            "created_at": entry.get("created_at"),
-        })
-    # Sort by combined score descending.
-    candidates.sort(key=lambda c: -c["combined_score"])
-    # Deduplicate by candidate text digest.
-    seen = set()
-    deduped = []
-    for cand in candidates:
-        digest = sha256(cand["candidate_text_preview"].encode()).hexdigest()
-        if digest in seen:
-            continue
-        seen.add(digest)
-        deduped.append(cand)
-    return {
-        "id": str(body.request_id), "workspace_id": str(workspace), "actor_id": str(actor),
-        "anchor_turn_id": anchor_id, "anchor_index": anchor_index,
-        "candidates": deduped[:52], "candidate_count": len(deduped),
-        "execution_authorized": False,
-    }
-
-
-async def rank_clarification_candidates(upstream, headers, actor, workspace, body):
-    """Rank clarification candidates using conversation-relative scoring.
-
-    Combines relevance, recency, semantic match, and ambiguity into a
-    single ranked ordering. Never fabricates unavailable context.
-    """
-    discovery = await discover_cross_turn_candidates(upstream, headers, actor, workspace, body)
-    candidates = discovery.get("candidates", [])
-    # Apply additional ranking factors.
-    for cand in candidates:
-        # Penalize ambiguous candidates.
-        cand["combined_score"] = round(cand["combined_score"] * (1.0 - cand["ambiguity_score"]), 3)
-        # Prefer turns that are not immediately adjacent to anchor (avoid repetition).
-        if cand["distance_from_anchor"] == 1:
-            cand["combined_score"] = round(cand["combined_score"] * 0.95, 3)
-    candidates.sort(key=lambda c: -c["combined_score"])
-    return {
-        "id": str(body.request_id), "workspace_id": str(workspace), "actor_id": str(actor),
-        "anchor_turn_id": discovery["anchor_turn_id"],
-        "ranked_candidates": candidates, "total": len(candidates),
         "execution_authorized": False,
     }
 
@@ -1533,106 +1415,8 @@ async def invalidate_candidate_selection(upstream, headers, actor, workspace, bo
     }
 
 
-async def preview_candidate(upstream, headers, actor, workspace, body):
-    """Preview a candidate answer without selecting it.
-
-    Returns the candidate text preview and metadata. The preview does not
-    grant execution authority and does not modify any selection.
-    """
-    scope = {"p_workspace": str(workspace), "p_id": str(body.request_id)}
-    params = {**scope, "p_operation": "read", "p_data": None,
-              "p_request": None, "p_version": None}
-    row = await rpc(upstream, headers, "objective_intake", params, dict)
-    view = project(row, actor=actor, workspace=workspace, objective_id=body.request_id)
-    if view.get("version") != body.version:
-        raise HTTPException(409, "Objective version changed. Read the objective before previewing a candidate.")
-    # Verify the candidate exists in conversation history.
-    history = await rpc(upstream, headers, "objective_turn_choices", {
-        "p_workspace": str(workspace), "p_id": str(body.request_id), "p_version": body.version,
-    }, dict)
-    if (history.get("actor_id"), history.get("workspace_id"), history.get("id"), history.get("version")) != (
-            str(actor), str(workspace), str(body.request_id), body.version):
-        raise HTTPException(502, "Conversation scope changed")
-    candidate = None
-    for entry in history.get("choices", []):
-        if entry["reference"]["id"] == str(body.candidate_turn_id):
-            candidate = entry["reference"]
-            break
-    if candidate is None:
-        raise HTTPException(409, "Candidate turn not found in conversation history.")
-    preview_text = candidate.get("preview", "") or candidate.get("text", "")
-    return {
-        "id": str(body.request_id), "workspace_id": str(workspace), "actor_id": str(actor),
-        "candidate_turn_id": str(body.candidate_turn_id),
-        "candidate_text_preview": preview_text[:500],
-        "created_at": candidate.get("created_at"),
-        "execution_authorized": False,
-    }
-
-
-async def compare_candidates(upstream, headers, actor, workspace, body):
-    """Compare multiple clarification candidates.
-
-    Returns a side-by-side comparison with scores for each candidate.
-    Never fabricates unavailable context.
-    """
-    candidate_ids = [str(cid) for cid in body.candidate_ids]
-    if len(candidate_ids) < 2:
-        raise HTTPException(409, "At least two candidates are required for comparison.")
-    if len(candidate_ids) > 8:
-        raise HTTPException(409, "At most eight candidates can be compared.")
-    scope = {"p_workspace": str(workspace), "p_id": str(body.request_id)}
-    params = {**scope, "p_operation": "read", "p_data": None,
-              "p_request": None, "p_version": None}
-    row = await rpc(upstream, headers, "objective_intake", params, dict)
-    view = project(row, actor=actor, workspace=workspace, objective_id=body.request_id)
-    if view.get("version") != body.version:
-        raise HTTPException(409, "Objective version changed. Read the objective before comparing candidates.")
-    history = await rpc(upstream, headers, "objective_turn_choices", {
-        "p_workspace": str(workspace), "p_id": str(body.request_id), "p_version": body.version,
-    }, dict)
-    if (history.get("actor_id"), history.get("workspace_id"), history.get("id"), history.get("version")) != (
-            str(actor), str(workspace), str(body.request_id), body.version):
-        raise HTTPException(502, "Conversation scope changed")
-    available_ids = {entry["reference"]["id"] for entry in history.get("choices", [])}
-    comparison = []
-    for cid in candidate_ids:
-        if cid not in available_ids:
-            comparison.append({
-                "candidate_turn_id": cid, "available": False,
-                "reason": "Candidate not available in conversation history.",
-            })
-            continue
-        entry = next((e for e in history["choices"] if e["reference"]["id"] == cid), None)
-        ref = entry["reference"] if entry else {}
-        preview = ref.get("preview", "") or ref.get("text", "")
-        comparison.append({
-            "candidate_turn_id": cid, "available": True,
-            "candidate_text_preview": preview[:200],
-            "created_at": ref.get("created_at"),
-        })
-    comparison.sort(key=lambda c: not c.get("available", False))
-    return {
-        "id": str(body.request_id), "workspace_id": str(workspace), "actor_id": str(actor),
-        "comparison": comparison, "compared_count": len(comparison),
-        "execution_authorized": False,
-    }
-
-
 async def detect_candidate_ambiguity(upstream, headers, actor, workspace, body):
-    """Detect ambiguity in candidate references.
-
-    Identifies vague pronouns, missing anchors, and conflicting references
-    that would prevent reliable candidate selection.
-    """
-    scope = {"p_workspace": str(workspace), "p_id": str(body.request_id)}
-    params = {**scope, "p_operation": "read", "p_data": None,
-              "p_request": None, "p_version": None}
-    row = await rpc(upstream, headers, "objective_intake", params, dict)
-    view = project(row, actor=actor, workspace=workspace, objective_id=body.request_id)
-    if view.get("version") != body.version:
-        raise HTTPException(409, "Objective version changed. Read the objective before detecting ambiguity.")
-    intake = Intake.model_validate(view.get("intake") or {})
+    intake = await candidate_scope(upstream, headers, actor, body)
     ambiguity = []
     # Check for vague references in instructions.
     vague_patterns = [
@@ -1663,7 +1447,7 @@ async def detect_candidate_ambiguity(upstream, headers, actor, workspace, body):
             "suggestion": "Provide unique candidate turn IDs.",
         })
     return {
-        "id": str(body.request_id), "workspace_id": str(workspace), "actor_id": str(actor),
+        "id": str(body.id), "workspace_id": str(workspace), "actor_id": str(actor),
         "ambiguous": len(ambiguity) > 0,
         "ambiguity_items": ambiguity,
         "execution_authorized": False,
@@ -1898,20 +1682,14 @@ def install_objective_intake(app, credentials, authenticated_user, client):
                     return await clarify_after_release(upstream, headers, actor, body.workspace_id, body)
                 if isinstance(body, ClarifyCandidate):
                     return await select_clarification_candidate(upstream, headers, actor, body.workspace_id, body)
-                if isinstance(body, DiscoverCandidates):
-                    return await discover_cross_turn_candidates(upstream, headers, actor, body.workspace_id, body)
-                if isinstance(body, RankCandidates):
-                    return await rank_clarification_candidates(upstream, headers, actor, body.workspace_id, body)
+                if isinstance(body, (DiscoverCandidates, RankCandidates, PreviewCandidate, CompareCandidates)):
+                    return await read_candidates(upstream, headers, actor, body)
                 if isinstance(body, RetrieveCandidates):
                     return await retrieve_historical_candidates(upstream, headers, actor, body.workspace_id, body)
                 if isinstance(body, CorrectCandidate):
                     return await correct_candidate_selection(upstream, headers, actor, body.workspace_id, body)
                 if isinstance(body, InvalidateCandidate):
                     return await invalidate_candidate_selection(upstream, headers, actor, body.workspace_id, body)
-                if isinstance(body, PreviewCandidate):
-                    return await preview_candidate(upstream, headers, actor, body.workspace_id, body)
-                if isinstance(body, CompareCandidates):
-                    return await compare_candidates(upstream, headers, actor, body.workspace_id, body)
                 if isinstance(body, DetectAmbiguity):
                     return await detect_candidate_ambiguity(upstream, headers, actor, body.workspace_id, body)
                 if isinstance(body, GetClarificationHistory):

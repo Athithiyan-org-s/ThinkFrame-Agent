@@ -1,5 +1,6 @@
 """Review retained objective answers using caller-scoped PostgREST fixtures."""
 from copy import deepcopy
+from hashlib import sha256
 import json
 from uuid import uuid4
 
@@ -43,9 +44,12 @@ def service(monkeypatch):
         calls.append((name, params))
         if name == "objective_source_options":
             return httpx.Response(200, json=dict(actor_id=ACTOR, workspace_id=WORKSPACE, sources=[]))
+        if name == "read_gemini_chat":
+            turn = next(t for t in turns if t["reference"]["id"] == params["p_id"])
+            return httpx.Response(200, json=turn["run"])
         assert params["p_id"] == ROOT
         if name == "objective_turn_choices":
-            return httpx.Response(200, json=dict(COMMAND, actor_id=ACTOR, version=4, choices=turns))
+            return httpx.Response(200, json=dict(COMMAND, actor_id=ACTOR, version=4, choices=[{k:v for k,v in t.items() if k != "run"} for t in turns]))
         assert name == "objective_intake" and params["p_operation"] == "read"
         return httpx.Response(200, json=row)
 
@@ -103,3 +107,86 @@ def test_invalid_old_receipt_does_not_hide_current_intake(service, update):
     assert api.post(PATH, json=HISTORY).status_code == 502
     current = api.post(PATH, json=dict(COMMAND, operation="read"))
     assert current.status_code == 200 and "previous_answers" not in current.json()
+
+
+ANCHOR, THREAD = str(uuid4()), str(uuid4())
+
+
+@pytest.fixture
+def conversation(service, monkeypatch):
+    api, row, calls, turns = service
+    row["intake"].update(conversation_anchor=ANCHOR)
+    monkeypatch.setattr("objective_candidates.caller_allowed", lambda *_: True)
+    for i, (key, content) in enumerate([(ANCHOR, "today"), (SECOND, "other notes"), (FIRST, "Summarize findings")]):
+        stamp = f"2026-01-01T00:00:0{3-i}Z"
+        turns.append(dict(reference=dict(id=key, version=f"{ANCHOR}/{THREAD}", kind="conversation_turn",
+                                         digest=sha256(content.encode()).hexdigest()), created_at=stamp,
+                          run=dict(id=key, workspace_id=WORKSPACE, actor_id=ACTOR, kind="gemini_chat",
+                                   state="succeeded", prompt="Private prompt", model_id="models/fixture",
+                                   max_output=100, created_at=stamp, expires_at="2099-01-01T00:00:00Z",
+                                   error_code=None, answer_state="available", answer=content,
+                                   usage=dict(input_tokens=8, output_tokens=6, total_tokens=14, cost_status="zero_verified"))))
+    return api, row, calls, turns
+
+
+def test_authorized_discovery_ranks_distinct_verified_answers(conversation):
+    api, _, calls, turns = conversation
+    for op, key in (("discover_candidates", "candidates"), ("rank_candidates", "ranked_candidates")):
+        result = api.post(PATH, json=dict(HISTORY, operation=op))
+        assert result.status_code == 200 and "Private prompt" not in result.text
+        assert result.json()["id"] == ROOT and not result.json()["execution_authorized"]
+        choices = result.json()[key]
+        assert [c["candidate_turn_id"] for c in choices] == [FIRST, SECOND]
+        assert choices[0]["word_overlap"] == 1
+        assert choices[0]["reference"] == turns[-1]["reference"]
+    assert all(name in {"objective_intake", "objective_turn_choices", "read_gemini_chat"} for name, _ in calls)
+
+
+def test_metadata_discovery_keeps_distinct_references_and_never_reads_answers(conversation, monkeypatch):
+    api, _, calls, turns = conversation
+    monkeypatch.setattr("objective_candidates.caller_allowed", lambda *_: False)
+    turns.pop(0)
+    result = api.post(PATH, json=dict(HISTORY, operation="discover_candidates")).json()
+    assert result["anchor_index"] is None and result["candidate_count"] == 2
+    assert all("candidate_text_preview" not in c for c in result["candidates"])
+    assert api.post(PATH, json=dict(HISTORY, operation="preview_candidate", candidate_turn_id=FIRST)).status_code == 403
+    assert not any(name == "read_gemini_chat" for name, _ in calls)
+
+
+def test_compare_preserves_order_and_does_not_fetch_unrelated_turns(conversation):
+    api, _, calls, turns = conversation
+    result = api.post(PATH, json=dict(HISTORY, operation="compare_candidates", candidate_ids=[FIRST, ROOT, SECOND]))
+    assert result.status_code == 200
+    first, missing, second = result.json()["comparison"]
+    assert first["candidate_text_preview"] == "Summarize findings" and not missing["available"]
+    assert second["created_at"] == turns[1]["created_at"]
+    assert {p["p_id"] for n, p in calls if n == "read_gemini_chat"} == {FIRST, SECOND}
+    assert api.post(PATH, json=dict(HISTORY, operation="compare_candidates", candidate_ids=[FIRST, FIRST])).status_code == 400
+
+
+@pytest.mark.parametrize("change", [dict(actor_id=SECOND), dict(workspace_id=SECOND), dict(id=SECOND),
+                                    dict(answer="Other text"), dict(created_at=STAMP), dict(expires_at=STAMP)])
+def test_preview_requires_current_actor_thread_digest_and_time(conversation, change):
+    api, _, _, turns = conversation
+    request = dict(HISTORY, operation="preview_candidate", candidate_turn_id=FIRST)
+    assert api.post(PATH, json=request).json()["candidate_text_preview"] == "Summarize findings"
+    turns[-1]["run"].update(change)
+    result = api.post(PATH, json=request)
+    assert result.status_code == 409 and "Other text" not in result.text
+
+
+@pytest.mark.parametrize("change", [dict(id=ANCHOR), dict(version=f"{ANCHOR}/{ROOT}"), dict(kind="artifact"),
+                                    dict(version=f"{ROOT}/{THREAD}"), dict(digest="fake")])
+def test_invalid_turn_metadata_denies_entire_snapshot(conversation, change):
+    api, _, calls, turns = conversation
+    turns[-1]["reference"].update(change)
+    result = api.post(PATH, json=dict(HISTORY, operation="discover_candidates"))
+    assert result.status_code == 502 and not any(n == "read_gemini_chat" for n, _ in calls)
+
+
+def test_ambiguity_uses_objective_scope_and_rejects_unbound_anchor(conversation):
+    api, row, *_ = conversation
+    row["intake"]["instructions"] = "Use the previous option"
+    result = api.post(PATH, json=dict(HISTORY, operation="detect_ambiguity", candidate_ids=[FIRST, FIRST]))
+    assert result.json()["id"] == ROOT and result.json()["ambiguous"]
+    assert api.post(PATH, json=dict(HISTORY, operation="discover_candidates", anchor_turn_id=ROOT)).status_code == 409

@@ -325,12 +325,11 @@ async def inspect_sources(upstream, headers, workspace, actor, sources, root, ve
 
     turns = []
     if any(s.kind == "conversation_turn" for s in sources):
-        history = await rpc(upstream, headers, "objective_turn_choices", {
-            "p_workspace": str(workspace), "p_id": str(root), "p_version": version}, dict)
-        if (history.get("actor_id"), history.get("workspace_id"), history.get("id"), history.get("version")) != (
-                str(actor), str(workspace), str(root), version):
-            raise HTTPException(409, "Review the saved conversation scope")
-        turns = [entry["reference"] for entry in history["choices"]]
+        from objective_candidates import turn_choices
+        anchor = next(s.version.split("/")[0] for s in sources if s.kind == "conversation_turn")
+        turns = [item["reference"] for item in (
+            await turn_choices(upstream, headers, actor, workspace, root, version, anchor)
+        ).values()]
     catalog = []
     catalog_kinds = {*EXTRACTION_KINDS, "artifact", "image", "audio", "video", "attachment"}
     if any(source.kind in catalog_kinds for source in sources):
