@@ -2261,3 +2261,25 @@ test used simulated IPC for draft saving, Unicode bounds and separator
 handling. Simulated worker checks observed three sends when hashes were
 denied and five when permitted. Recovery checks covered skipped and missing
 receipts. Live Rust execution and SwiftUI and Compose builds remain open.
+
+## PR #90 · Tool review conflicts
+
+2026-12-27 · In Progress · AAI-06–09 · S2-01, S5-02, S5-05, S7-01–04
+
+When permissions change during review, users should be able to see the
+latest state without repeating a write. Next.js, Python web, Tauri, SwiftUI
+and Compose handle HTTP 409 for queue and permission actions with one
+read-only tool review for the same actor, workspace, objective and revision.
+The refresh sends no consent, grant or digest. Users must confirm any
+further change. Other failures retain the existing manual recovery path.
+
+Local checks passed for 1,349 Core API tests and 34 subtests (Chromium
+enabled, 10 warnings), 394 web tests, both TypeScript projects and six
+offline migration staging tests. The dedicated hosted catalog suite
+accounts for 16 skipped web tests. A narrow-screen Chromium exercise used
+the React panel with a local Core API test client, simulated BFF transport
+and simulated storage. A changed grant caused a conflict, one fresh review
+and zero writes. Only a second confirmation queued work. Desktop UI checks
+used simulated IPC. Tree-sitter parsed the edited Rust, Swift and Kotlin
+sources. Native compilation and device verification remain open.
+No hosted services, deployments or database changes were required.

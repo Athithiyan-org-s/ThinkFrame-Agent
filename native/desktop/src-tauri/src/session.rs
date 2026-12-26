@@ -144,7 +144,11 @@ fn audit_page(value:&Value,scope:&[String],limit:usize,category:Option<&str>)->R
 }
 
 async fn read(request:RequestBuilder,max:usize)->Result<Value,String>{
-    let mut response=request.send().await.map_err(|_|UNAVAILABLE)?;
+    let response=request.send().await.map_err(|_|UNAVAILABLE)?;
+    read_response(response,max).await
+}
+
+async fn read_response(mut response:reqwest::Response,max:usize)->Result<Value,String>{
     if response.status().as_u16()==401 {return Err(INVALID.into());}
     if !response.status().is_success() || response.content_length().is_some_and(|n| n>max as u64)
         || response.headers().get("content-type").and_then(|h|h.to_str().ok())
@@ -505,7 +509,12 @@ pub(crate) async fn desktop_request(window:WebviewWindow,state:State<'_,DesktopS
         }
         return Ok(json!({"state":receipt["state"]}));
     }
-    let result=read(request,2097152).await?;
+    let response=request.send().await.map_err(|_|UNAVAILABLE)?;
+    if resource=="objectives" && response.status().as_u16()==409
+        && matches!(payload["operation"].as_str(),Some("queue_tools"|"tool_permission")) {
+        return Err("OBJECTIVE_REVIEW_CONFLICT".into());
+    }
+    let result=read_response(response,2097152).await?;
     let scoped=|v:&Value|v.get("workspace_id").is_none_or(|id|id==&w)
         && v.get("actor_id").is_none_or(|id|id==&actor);
     if !scoped(&result) || result.as_array().is_some_and(|items|!items.iter().all(scoped)){

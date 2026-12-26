@@ -211,7 +211,16 @@ function objectiveIntake(){
   async function request(operation:string,extra:Row={},target=id.value.trim().toLowerCase()):Promise<Row>{
     if(!current()||!(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(target)))throw Error();
     try{
-      const result=await call("objectives",{operation,id:target,...extra});
+      let result:Row;
+      try{
+        result=await call("objectives",{operation,id:target,...extra});
+      }catch(error){
+        if(error!=="OBJECTIVE_REVIEW_CONFLICT"||!["queue_tools","tool_permission"].includes(operation)||
+           !current()||id.value.trim().toLowerCase()!==target)throw error;
+        const refreshed=await request("review_tools",{version:extra.version},target);
+        if(refreshed.version!==extra.version||!refreshed.tool_review)throw Error();
+        return {...refreshed,reviewConflict:true};
+      }
       const launch=operation==="launch_preview"||operation==="launch";
       if(!current()||result.id!==target||result.workspace_id!==workspace||result.actor_id!==owner||
           typeof result.execution_authorized!=="boolean"||(!launch&&result.execution_authorized)||
@@ -270,6 +279,7 @@ function objectiveIntake(){
         const response=await request(operation,{version:result.version,...fields});
         if(tick!==generation||!sameObjective()||response.version!==result.version||!response.tool_review)return;
         renderRun(response.tool_review);
+        if(response.reviewConflict)status.textContent="Action unconfirmed. Review the refreshed permissions and run status before taking another action.";
       }
       function renderRun(review:Row){
         const tick=++generation;

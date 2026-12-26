@@ -190,12 +190,12 @@ private fun ToolReviewControls(review: JSONObject?, version: Int, enabled: Boole
 
 @Composable
 private fun LocalTextDraft(enabled: Boolean, save: (JSONObject) -> Unit) {
-    var open by remember { mutableStateOf(false) }
+    var toolsExpanded by remember { mutableStateOf(false) }
     var task by remember { mutableStateOf("summary") }
     var original by remember { mutableStateOf("") }
     var revised by remember { mutableStateOf("") }
-    Button({ open = !open }, enabled = enabled) { Text(if (open) "Hide text tools" else "Local text tools") }
-    if (!open) return
+    Button({ toolsExpanded = !toolsExpanded }, enabled = enabled) { Text(if (toolsExpanded) "Hide text tools" else "Local text tools") }
+    if (!toolsExpanded) return
     val diff = task in listOf("line_diff", "revision_report", "revision_report_sha256", "revision_report_optional_sha256")
     fun units(text: String) = text.codePointCount(0, text.length)
     val separator = "\n--- revised ---\n"
@@ -263,7 +263,19 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                             it.getString("digest") == body.getString("digest"))
                     }
                 }
-                val result = request(operation, values)
+                var reviewConflict = false
+                val result = try {
+                    request(operation, values)
+                } catch (conflict: APIConflictException) {
+                    if (operation !in setOf("queue_tools", "tool_permission") || currentOwner !== owner) throw conflict
+                    currentCoroutineContext().ensureActive()
+                    val version = values.getInt("version")
+                    val updated = request("review_tools", JSONObject().put("version", version))
+                    require(updated.getInt("version") == version && updated.optJSONObject("tool_review") != null &&
+                        !updated.has("proposals"))
+                    reviewConflict = true
+                    updated
+                }
                 val proposed = if (result.has("proposals")) result else request("plans")
                 val launching = operation in setOf("launch", "launch_preview")
                 val reviewed = operation in setOf("clarify_candidate", "invalidate_candidate", "clarify_released", "choose_release_note")
@@ -275,7 +287,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 history = proposed
                 launch = if (launching) result else null
                 answers.clear()
-                notice = ""
+                notice = if (reviewConflict) "Action unconfirmed. Review the refreshed permissions and run status before taking another action." else ""
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {

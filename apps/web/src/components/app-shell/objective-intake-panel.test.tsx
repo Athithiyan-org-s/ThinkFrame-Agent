@@ -403,3 +403,44 @@ it('shows the permission impact before confirming only the reviewed queue reques
     operation: 'queue_tools', workspace_id: workspace, id, version: 2, confirmed: true, digest,
   });
 });
+
+it.each(['refreshed', 'other revision', 'other actor', 'second conflict', 'network error'])(
+  'checks tool state without repeating a queue write after a conflict (%s)', async scenario => {
+    const id = '22222222-2222-4222-8222-222222222222';
+    const actor = '33333333-3333-4333-8333-333333333333';
+    const scope = { workspace_id: workspace, actor_id: actor, id, execution_authorized: false };
+    const view = { ...scope, state: 'ready_for_planning', version: 2, answers: {},
+      intake: { instructions: 'Compare', missing_inputs: [] } };
+    const review = { capacity: 'Idle', owner: false, permissions: [], steps: [] };
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(Response.json(view))
+      .mockResolvedValueOnce(Response.json({ ...scope, proposals: [] }))
+      .mockResolvedValueOnce(Response.json({ ...view, tool_review: {
+        ...review, summary: 'Review', digest: 'd'.repeat(64),
+      } }))
+      .mockResolvedValueOnce(new Response(null, { status: scenario === 'network error' ? 503 : 409 }))
+      .mockResolvedValueOnce(scenario === 'second conflict' ? new Response(null, { status: 409 }) :
+        Response.json({ ...view, version: scenario === 'other revision' ? 3 : 2,
+          actor_id: scenario === 'other actor' ? id : actor,
+          tool_review: { ...review, summary: 'Updated review', blocker: 'Permission required' } }));
+    vi.stubGlobal('fetch', fetcher);
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(true));
+    render(<ObjectiveIntakePanel workspace={workspace} />);
+    change(screen.getByLabelText('Saved objective ID'), id);
+    fireEvent.click(screen.getByText('Read objective and history'));
+    fireEvent.click(await screen.findByText('Review inputs, permissions and run status'));
+    fireEvent.click(await screen.findByText('Queue tool run'));
+    if (scenario === 'refreshed') {
+      expect(await screen.findByText(/Action unconfirmed/)).toBeInTheDocument();
+      expect(screen.getByText('Permission required')).toBeInTheDocument();
+    } else {
+      expect(await screen.findByText(/Objective state could not be confirmed/)).toBeInTheDocument();
+      expect(screen.queryByText('Updated review')).not.toBeInTheDocument();
+    }
+    expect(screen.queryByText('Queue tool run')).not.toBeInTheDocument();
+    const calls = fetcher.mock.calls.map(([, request]) => JSON.parse(request.body));
+    expect(calls.filter(c => c.operation === 'queue_tools')).toHaveLength(1);
+    expect(calls.slice(4)).toEqual(scenario === 'network error' ? [] :
+      [{ operation: 'review_tools', workspace_id: workspace, id, version: 2 }]);
+  },
+);

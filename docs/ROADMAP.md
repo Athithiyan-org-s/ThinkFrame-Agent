@@ -44,6 +44,10 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Tool review conflicts.** On a queue or
+permission conflict, all five clients request a fresh review of the same
+objective revision. No write is retried. See [checks and limitations](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--tool-review-conflicts).
+
 **2026-12-27 · In Progress · Optional revision digests.** All five clients
 offer a local revision report with optional SHA-256. Counts and line
 changes remain required. Missing optional hashes no longer prevent this

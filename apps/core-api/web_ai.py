@@ -2235,7 +2235,17 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 bad_core()
             return result
 
-        result = await call(body)
+        review_conflict = False
+        try:
+            result = await call(body)
+        except HTTPException as exc:
+            if exc.status_code != 409 or operation not in ('queue_tools', 'tool_permission'):
+                raise
+            review_conflict = True
+            result = await call({'workspace_id': workspace, 'id': identity, 'operation': 'review_tools',
+                                 'version': body['version']})
+            if result.get('version') != body['version'] or not result.get('tool_review'):
+                bad_core()
         launch = None
         if operation in ('launch_preview', 'launch'):
             launch = result
@@ -2263,6 +2273,8 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         if result['state'] in ('ready_for_planning', 'clarification_required'):
             content += action(request, path, fields_for('deliverables') + with_version, 'Review recent results across plans')
             content += action(request, path, fields_for('review_tools') + with_version, 'Review sandbox run')
+        if review_conflict:
+            content += '<p role="alert">Action unconfirmed. Review the refreshed permissions and run status before taking another action.</p>'
         if result.get('tool_review'):
             review = record(result['tool_review'])
             content += '<h3>Sandbox run</h3><p>' + e(review['summary']) + '</p><p>' + e(review['capacity']) + '</p>'

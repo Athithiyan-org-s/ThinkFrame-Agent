@@ -60,6 +60,8 @@ def web(monkeypatch):
         if path == '/v1/intelligence/objectives':
             assert body['id'] == RUN and body['workspace_id'] == WORKSPACE
             scope = dict(id=RUN, workspace_id=WORKSPACE, actor_id=USER, execution_authorized=False)
+            if body['operation'] in ('queue_tools', 'tool_permission'):
+                return httpx.Response(state['conflict_status'], json={'detail': 'private diagnostic'})
             if body['operation'] == 'save_tool_draft':
                 return httpx.Response(200, json=dict(scope, state='ready_for_planning', version=1,
                                                    intake=dict(instructions='Compare')))
@@ -76,7 +78,7 @@ def web(monkeypatch):
             if state.get('child'):
                 del review['remaining']
                 review['original'] = dict(id=NEW_RUN, overview='<b>Combined</b>')
-            return httpx.Response(200, json=dict(scope, state='ready_for_planning', version=1,
+            return httpx.Response(200, json=dict(scope, state='ready_for_planning', version=state.get('version', 1),
                                                intake=dict(instructions='Compare'), tool_review=review))
         if path == '/v1/aai/availability':
             assert body == {'workspace_id': WORKSPACE}
@@ -403,3 +405,26 @@ def test_sandbox_permission_preview_escapes_steps_and_cannot_queue_when_blocked(
     assert 'Permissions by step' in response.text and 'Unavailable · &lt;b&gt;example&lt;/b&gt;' in response.text
     assert 'Queue tool run' not in response.text and 'Permission required' in response.text
     assert [body['operation'] for method, _, _, body in calls if method == 'POST'] == ['review_tools', 'plans']
+
+
+@pytest.mark.parametrize("operation", ["queue_tools", "tool_permission"])
+@pytest.mark.parametrize("status,revision", [(409, 1), (409, 2), (503, 1)])
+def test_tool_conflict_can_only_refresh_same_revision(web, operation, status, revision):
+    client, calls, state = web
+    state.update(conflict_status=status, version=revision, permission_preview=True)
+    login(client)
+    fields = dict(digest='d'*64) if operation == 'queue_tools' else dict(capability='sha256', enabled='yes')
+    response = post(client, BASE + '/intelligence/objectives', op=operation, id=RUN, version='1', confirm='yes', **fields)
+    commands = [body for method, _, _, body in calls if method == 'POST']
+    assert commands[0]['operation'] == operation and commands[0]['confirmed'] is True
+    assert 'private diagnostic' not in response.text
+    if status == 503:
+        assert response.status_code == 503 and len(commands) == 1
+        return
+    assert commands[1] == dict(operation='review_tools', workspace_id=WORKSPACE, id=RUN, version=1)
+    if revision == 2:
+        assert response.status_code == 502 and len(commands) == 2
+        return
+    assert response.status_code == 200 and 'Action unconfirmed' in response.text
+    assert 'Permission required' in response.text and 'Queue tool run' not in response.text
+    assert len(commands) == 3 and commands[2]['operation'] == 'plans'

@@ -11,7 +11,7 @@ type EvidenceReview = {
 type Intake = {
   evidence_review?: EvidenceReview;
   previous_answers?: Record<string, { version: number; answer: string }>;
-  id: string; state: string; version: number;
+  id: string; actor_id?: string; state: string; version: number;
   release_notes?: { key: string; digest: string; outcome: string; anchor: string; answer: string;
     selected?: boolean; editable?: boolean; replay_id?: string; choice_version?: number }[];
   release_notice?: string;
@@ -147,14 +147,24 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
     setBusy(true);
     if (operation !== 'launch') setLaunch(undefined);
     setNotice(operation === 'propose' ? 'Assessing deliverables and current routes…' : 'Reading objective state…');
-    const call = async (command: string, values = {}) => {
-      const response = await fetch('/api/ai/objectives', {
+    let reviewConflict = false;
+    const post = (command: string, values: Record<string, unknown>) =>
+      fetch('/api/ai/objectives', {
         method: 'POST', cache: 'no-store', signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: target, workspace_id: workspace, operation: command, ...values }),
       });
+    const call = async (command: string, values: Record<string, unknown> = {}) => {
+      let response = await post(command, values);
+      if (response.status === 409 && (command === 'queue_tools' || command === 'tool_permission')) {
+        // A conflict can follow a write. Only reread this revision, with no consent or mutation fields.
+        reviewConflict = true;
+        response = await post('review_tools', { version: values.version });
+      }
       if (!response.ok) throw Error();
       const value = await response.json();
+      if (reviewConflict && (value.version !== values.version || !value.tool_review ||
+          typeof value.actor_id !== 'string' || value.actor_id !== view?.actor_id || Array.isArray(value.proposals))) throw Error();
       const launchOperation = ['launch_preview', 'launch'].includes(command);
       if (value.id !== target || value.workspace_id !== workspace || typeof value.execution_authorized !== 'boolean' ||
           (!launchOperation && value.execution_authorized)) throw Error();
@@ -189,7 +199,9 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
           }
         }
       }
-      setNotice('');
+      setNotice(reviewConflict
+        ? 'Action unconfirmed. Review the refreshed permissions and run status before taking another action.'
+        : '');
     } catch {
       if (!controller.signal.aborted) {
         setView(undefined);
