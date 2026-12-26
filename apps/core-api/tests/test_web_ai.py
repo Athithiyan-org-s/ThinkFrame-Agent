@@ -57,6 +57,10 @@ def web(monkeypatch):
         body = json.loads(request.content) if request.content else {}
         calls.append((method, path, params, body))
         assert request.headers['authorization'] == 'Bearer test-access'
+        if path == '/v1/aai/availability':
+            assert body == {'workspace_id': WORKSPACE}
+            return httpx.Response(200, json={'workspace_id': WORKSPACE, 'actor_id': FOREIGN if state['foreign_result'] else USER,
+                                            'summary': 'Worker hosts · 2 ready · 1 busy'})
         if path == '/v1/workspaces':
             return httpx.Response(200, json={'workspaces': [{'workspace_id': state['workspace'], 'role': state['role'], 'status': 'active', 'workspaces': {'id': state['workspace'], 'name': 'Personal', 'kind': 'personal', 'organization_id': None}}]})
         if path == '/v1/offline/threads':
@@ -312,3 +316,15 @@ def test_durable_stream_reauth_and_reconnect(web, monkeypatch):
     assert 'event: unavailable' in response.text
     assert 'Done' not in response.text
     assert client.get(route + '/events').status_code == 404
+
+
+def test_worker_status_does_not_submit_an_objective(web):
+    client, calls, state = web
+    login(client)
+    for foreign in (False, True):
+        state['foreign_result'] = foreign
+        response = post(client, BASE + '/intelligence/objectives', op='availability')
+        assert response.status_code == 200
+        assert ('2 ready' in response.text) is not foreign
+        assert ('Worker status unavailable' in response.text) is foreign
+    assert [path for method, path, *_ in calls if method == 'POST'] == ['/v1/aai/availability'] * 2

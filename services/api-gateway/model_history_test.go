@@ -61,6 +61,7 @@ func TestObjectiveReviewAllowsOnlyScopedLookups(t *testing.T) {
 	}, 1, time.Second)
 	const objectives = "/v1/intelligence/objectives"
 	const summary = "/v1/aai/deliverables"
+	const availability = "/v1/aai/availability"
 	const query = `{"workspace_id":"w","id":"i","operation":`
 	for _, c := range []struct {
 		path, body string
@@ -75,6 +76,8 @@ func TestObjectiveReviewAllowsOnlyScopedLookups(t *testing.T) {
 		{objectives, query + `"read"}`, false, 404},
 		{summary, `{"objective_id":"i","workspace_id":"w","version":1}`, true, 200},
 		{summary, `{}`, false, 404},
+		{availability, `{"workspace_id":"22222222-2222-4222-8222-222222222222"}`, true, 200},
+		{availability, `{}`, false, 404},
 		{"/v1/aai/artifacts", `{"operation":"publish"}`, true, 405},
 	} {
 		g.allowWrites, g.allowLocalAI = true, c.enabled
@@ -87,7 +90,7 @@ func TestObjectiveReviewAllowsOnlyScopedLookups(t *testing.T) {
 			t.Errorf("review %+v returned %d", c, w.Code)
 		}
 	}
-	if calls.Load() != 4 {
+	if calls.Load() != 5 {
 		t.Fatalf("forwarded %d requests", calls.Load())
 	}
 }

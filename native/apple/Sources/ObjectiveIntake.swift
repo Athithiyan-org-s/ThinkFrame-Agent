@@ -303,6 +303,7 @@ struct ObjectiveIntake: View {
             }.disabled(!id.isEmpty || instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || missing.count > 400)
             TextField("Saved objective ID", text: $id)
                 .onChange(of: id) { _, _ in resetDispatch(); notice = ""; view = nil; proposals = []; evaluations = []; answers = [:]; launch = nil }
+            Button("Check worker availability") { checkWorkers() }
             Button("Read objective and history") { send("read") }.disabled(UUID(uuidString: id) == nil)
             if !notice.isEmpty { Text(verbatim: notice).textSelection(.enabled) }
             if let view, view.workspace_id == workspace, view.id == UUID(uuidString: id), let version = view.version {
@@ -571,6 +572,30 @@ struct ObjectiveIntake: View {
         dispatch = nil
         dispatchActor = nil
         localAnswer = nil
+    }
+
+    private func checkWorkers() {
+        struct Snapshot: Decodable {
+            let workspace_id, actor_id: UUID
+            let summary: String
+        }
+        guard pending == nil else { return }
+        let epoch = generation
+        notice = "Checking worker hosts…"
+        pending = Task {
+            defer { if generation == epoch { pending = nil } }
+            do {
+                let actor = try await api.approvalIdentity()
+                let data = try await api.templateCommand(workspace, actor, "workerAvailability", [:])
+                let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+                guard snapshot.workspace_id == workspace, snapshot.actor_id == actor,
+                      (1...160).contains(snapshot.summary.count),
+                      try await api.approvalIdentity() == actor else { throw APIError.invalidResponse }
+                if generation == epoch && !Task.isCancelled { notice = snapshot.summary }
+            } catch {
+                if generation == epoch && !Task.isCancelled { notice = "Worker status unavailable. Try again." }
+            }
+        }
     }
 
     @ViewBuilder

@@ -1215,17 +1215,33 @@ def install_aai_execution_routes(
         workspace_id: UUID
 
     @app.post("/v1/aai/availability")
-    async def availability(command: AvailabilityRequest, authorization: Bearer):
+    async def availability(command: AvailabilityRequest, authorization: Bearer, response: Response):
+        response.headers["Cache-Control"] = "no-store"
         origin, headers = credentials(authorization)
         try:
             async with asyncio.timeout(10), client(origin) as upstream:
-                await authenticated_user(upstream, headers)
-                response = await upstream.post(
+                actor = await authenticated_user(upstream, headers)
+                reply = await upstream.post(
                     "/rest/v1/rpc/aai_worker_availability", headers=headers,
                     json={"p_workspace": str(command.workspace_id)},
                 )
-                return await _aai_rpc_json(response)
-        except (TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError):
+                if reply.status_code in (401, 403):
+                    raise HTTPException(reply.status_code, "Worker availability denied")
+                if reply.status_code != 200 or len(reply.content) > 2048:
+                    raise ValueError
+                snapshot = reply.json()
+                ready, busy = snapshot["ready_workers"], snapshot["busy_workers"]
+                if any(type(n) is not int or not 0 <= n <= 2147483647 for n in (ready, busy)):
+                    raise ValueError
+                at = datetime.fromisoformat(snapshot["observed_at"])
+                if at.tzinfo is None:
+                    raise ValueError
+                stamp = at.astimezone(timezone.utc).isoformat(timespec="seconds")
+                # SQL counts distinct host groups, not individual processes.
+                return {"workspace_id": command.workspace_id, "actor_id": actor,
+                        "ready_workers": ready, "busy_workers": busy, "observed_at": stamp,
+                        "summary": f"Worker hosts at {stamp} · {ready} ready · {busy} busy. No capacity reserved."}
+        except (TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
             raise HTTPException(503, "Worker availability unavailable") from None
 
     class SandboxPermission(BaseModel):

@@ -167,6 +167,29 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
             answers.clear()
         }, label = { Text("Saved objective ID") }, enabled = !pending)
         Button({ send("read") }, enabled = !pending && id.length == 36) { Text("Read objective and history") }
+        OutlinedButton({
+            if (!pending) {
+                pending = true
+                notice = "Checking worker hosts…"
+                scope.launch {
+                    try {
+                        val actor = api.approvalIdentity()
+                        val snapshot = JSONObject(api.templateCommand(workspace, actor, "workerAvailability", JSONObject()))
+                        val summary = snapshot.get("summary") as String
+                        require(snapshot.get("workspace_id") == workspace && snapshot.get("actor_id") == actor &&
+                            summary.length in 1..160 && api.approvalIdentity() == actor)
+                        currentCoroutineContext().ensureActive()
+                        if (currentOwner === owner) notice = summary
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        if (currentOwner === owner) notice = "Worker status unavailable. Try again."
+                    } finally {
+                        if (currentOwner === owner) pending = false
+                    }
+                }
+            }
+        }, enabled = !pending) { Text("Check worker availability") }
         if (notice.isNotEmpty()) Text(notice)
         val retained = intake
         if (retained != null && retained.optString("id") == id) {

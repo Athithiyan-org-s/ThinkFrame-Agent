@@ -48,6 +48,11 @@ def route_allowed(method: str, path: str, command: dict | None = None) -> bool:
         if path == "/v1/github-profile":
             return (os.getenv("THINKFRAME_GRPC_GITHUB_PROFILE_ENABLED") == "true"
                     or isinstance(command, dict) and command.get("operation") in {"status", "disconnect", "disable_sync"})
+        if path == "/v1/aai/availability":
+            return (os.getenv("THINKFRAME_GRPC_LOCAL_AI_ENABLED") == "true"
+                    and isinstance(command, dict) and set(command) == {"workspace_id"}
+                    and isinstance(command["workspace_id"], str)
+                    and re.fullmatch(_UUID, command["workspace_id"]) is not None)
         if path == "/v1/intelligence/objectives":
             return (os.getenv("THINKFRAME_GRPC_LOCAL_AI_ENABLED") == "true"
                     and isinstance(command, dict) and set(command) == {"workspace_id", "id", "operation"}

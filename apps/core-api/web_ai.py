@@ -2044,6 +2044,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                          + '<label>Routes<select name="privacy"><option value="local_only">Local only</option><option value="review_hosted">Consider Gemini for separate review</option></select></label>'
                          + '<label>Missing information to request, if known<input name="question" maxlength="400"></label>'
                          + '<p>Draft objective ID <code>' + e(identity) + '</code></p>', 'Save objective')
+                + action(request, path, hidden('op', 'availability'), 'Check worker availability')
                 + action(request, path, hidden('op', 'read')
                          + '<label>Saved objective ID<input name="id" maxlength="36" required></label>',
                          'Read objective and history') + '</details>')
@@ -2058,6 +2059,19 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         path = workspace_path(workspace, 'intelligence/objectives')
         endpoint = '/v1/intelligence/objectives'
         operation = values.get('op')
+        if operation == 'availability':
+            exact(values, 'op')
+            content = objective_intake_controls(request, workspace)
+            try:
+                snapshot = record(await invoke(session, 'POST', '/v1/aai/availability', {'workspace_id': workspace}))
+                summary = snapshot.get('summary')
+                if (snapshot.get('workspace_id') != workspace or snapshot.get('actor_id') != str(session.user_id)
+                        or not isinstance(summary, str) or not 1 <= len(summary) <= 160):
+                    bad_core()
+                content += '<p role="status">' + e(summary) + '</p>'
+            except HTTPException:
+                content += '<p role="alert">Worker status unavailable. Try again.</p>'
+            return ui(request, 'Objective planning', content, row=row)
         identity = uid(values.get('id'))
         body = {'operation': operation, 'workspace_id': workspace, 'id': identity}
         if operation == 'submit':

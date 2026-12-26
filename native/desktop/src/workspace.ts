@@ -191,6 +191,23 @@ function objectiveIntake(){
   const workspace=space.value,owner=actor;
   const current=()=>root.isConnected&&workspace===space.value&&owner===actor;
 
+  const workers=document.createElement("p");
+  workers.setAttribute("role","status");
+  button(root,"Check worker availability",async()=>{
+    if(!current())return;
+    workers.textContent="Checking worker hosts…";
+    try{
+      const snapshot=await call("workerAvailability");
+      if(!current())return;
+      if(snapshot.workspace_id!==workspace||snapshot.actor_id!==owner||
+         typeof snapshot.summary!=="string"||!snapshot.summary.length||snapshot.summary.length>160)throw Error();
+      workers.textContent=snapshot.summary;
+    }catch{
+      if(current())workers.textContent="Worker status unavailable. Try again.";
+    }
+  });
+  root.append(workers);
+
   async function request(operation:string,extra:Row={},target=id.value.trim().toLowerCase()):Promise<Row>{
     if(!current()||!(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(target)))throw Error();
     try{

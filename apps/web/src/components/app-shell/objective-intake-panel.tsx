@@ -815,7 +815,7 @@ function WorkerAvailability({ workspace }: { workspace: string }) {
         const value = await response.json();
         if (controller.signal.aborted) return;
         const time = new Date(value.observed_at).toLocaleTimeString();
-        setStatus('Workers at ' + time + ' · ' + value.ready_workers + ' ready · ' + value.busy_workers + ' busy');
+        setStatus('Worker hosts at ' + time + ' · ' + value.ready_workers + ' ready · ' + value.busy_workers + ' busy. No capacity reserved.');
       } catch {
         if (!controller.signal.aborted) setStatus('Could not load worker status. Try refreshing.');
       } finally {

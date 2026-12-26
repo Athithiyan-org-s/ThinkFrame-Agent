@@ -139,7 +139,7 @@ func localModelOperation(path string) bool {
 	case "/v1/autonomous/model-route", "/v1/autonomous/model-prepare",
 		"/v1/autonomous/model-transition", "/v1/autonomous/model-dispatch",
 		"/v1/autonomous/model-releases", "/v1/autonomous/model-history",
-		"/v1/aai/deliverables", "/v1/intelligence/objectives":
+		"/v1/aai/availability", "/v1/aai/deliverables", "/v1/intelligence/objectives":
 		return true
 	}
 	return false

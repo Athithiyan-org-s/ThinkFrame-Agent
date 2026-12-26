@@ -34,7 +34,10 @@ export async function POST(request: Request) {
       await response.body?.cancel();
       return unavailable([401, 403, 429].includes(response.status) ? response.status : 503);
     }
-    const { ready_workers, busy_workers, observed_at } = JSON.parse(await boundedText(response, 2048));
+    const snapshot = JSON.parse(await boundedText(response, 2048));
+    if (snapshot.workspace_id !== command.workspace_id.toLowerCase() || snapshot.actor_id !== user.id)
+      return unavailable(502);
+    const { ready_workers, busy_workers, observed_at } = snapshot;
     if (![ready_workers, busy_workers].every(count => Number.isSafeInteger(count) && count >= 0)
         || typeof observed_at !== 'string' || !Number.isFinite(Date.parse(observed_at))) return unavailable(502);
     return Response.json({ ready_workers, busy_workers, observed_at }, { headers });
