@@ -236,14 +236,19 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
     scope = dict(workspace_id=WORKSPACE, actor_id=ACTOR)
     measured = []
     content = CONTENT
+    expansion = ""
+    allow_knowledge = True
+    launch = {}
 
     def respond(request):
         params = json.loads(request.content)
         assert params["p_workspace"] == WORKSPACE
         name = request.url.path.split("/")[-1]
+        if name == "read_objective_launch":
+            return httpx.Response(200, json=launch)
         if name == "preview_objective_knowledge":
             assert params["p_id"] == ROOT and params["p_version"] == 2
-            prompt = params["p_prompt"]
+            prompt = params["p_prompt"] + expansion
             return httpx.Response(200, json=dict(SCOPE, input=prompt, digest=sha256(prompt.encode()).hexdigest()))
         if name == "intelligence_inventory":
             assert params["p_hosted"] is False
@@ -252,7 +257,7 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
         return httpx.Response(200, json=dict(scope, items=[worker]))
 
     async def capacity(*args):
-        policy = dict(features=dict(agents=True, knowledge=True, tools=True, workflows=True),
+        policy = dict(features=dict(agents=True, knowledge=allow_knowledge, tools=True, workflows=True),
                       state="unmanaged", revision=None)
         return dict(execution_policy=policy, denied=["neural_media"], listeners=[])
 
@@ -264,7 +269,8 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
     async def candidates(body, actor, prompt, inventory, local):
         assert CONTENT not in prompt
         measured.append(prompt)
-        return [dict(model="worker", deployment=dict(alias="worker", revision="v2"), state="eligible",
+        return [dict(model="worker", deployment=dict(alias="worker", revision="v2", device="cpu"),
+                     state="eligible", decision=DIGEST, context=4096,
                      context_input_bound=90, reason="measured", slots=1)]
 
     async def registry(*args):
@@ -278,7 +284,7 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
     monkeypatch.setattr(hybrid_routes, "local_candidates", candidates)
 
     async def check():
-        nonlocal content
+        nonlocal content, expansion, allow_knowledge
         async with httpx.AsyncClient(base_url="https://example.test", transport=httpx.MockTransport(respond)) as client:
             async def propose():
                 return await planning.propose_intake(client, {}, UUID(ACTOR), UUID(WORKSPACE), UUID(ROOT),
@@ -289,13 +295,49 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
             assert plan["execution_authorized"] is False and not plan["hosted_routes"]
             assert CONTENT not in json.dumps(plan, default=str)
             assert plan["context_digest"] == sha256(measured[0].encode()).hexdigest()
+            from copy import deepcopy
+            for index in (0, 2, -1):
+                changed = deepcopy(plan)
+                changed["tasks"][index]["inputs"]["exact_sources"] = [DOC]
+                with pytest.raises(ValueError, match="assignment changed"):
+                    planning.operation_contracts(changed)
+            from objective_intake import Launch
+            command = Launch.model_validate(dict(REQUEST, operation="launch_preview", proposal_id=RECEIPT,
+                                                 digest=DIGEST, seconds=30))
+            launch.update(SCOPE, proposal_id=RECEIPT, digest=DIGEST, admitted=False,
+                          intake=data, answers=[], intake_version=2, plan=deepcopy(plan),
+                          expires_at="2099-01-01T00:00:00Z")
+
+            async def preview():
+                return await planning.finalize_direct_route(client, {}, UUID(ACTOR), command, Intake)
+
+            result = await preview()
+            assert result["routes"][0]["processor"] == "cpu" and result["execution_authorized"] is False
+            assert CONTENT not in result["prompt"] and result["job"] is None
+            for key, bad in (("assigned_to", "work_3"), ("ordinal", 1), ("version", "0" * 64)):
+                row = launch["plan"]["sources"][0]
+                old, row[key] = row[key], bad
+                with pytest.raises(HTTPException, match="assignments changed"):
+                    await preview()
+                row[key] = old
+            expansion = "\n\n" + CONTENT
+            with pytest.raises(HTTPException, match="isolated evidence"):
+                await preview()
+            assert "exact_source_review_required" in (await propose())["blockers"]
+            expansion = ""
+            allow_knowledge = False
+            assert "workspace_restricts_knowledge" in (await propose())["blockers"]
+            with pytest.raises(HTTPException, match="no longer allows"):
+                await planning.require_current_proposal(client, {}, WORKSPACE, ACTOR, plan, await capacity())
+            allow_knowledge = True
+            assert len(measured) == 2
             worker.update(fresh=False)
             stale = await propose()
             assert "no_eligible_local_route" in stale["blockers"]
             assert stale["routes"][0]["state"] == "blocked"
             data.update(instructions="Answer directly")
             assert "required_local_evidence_graph_missing" in (await propose())["blockers"]
-            assert len(measured) == 2
+            assert len(measured) == 3
 
             # A new ungrouped proposal may suggest a split, but only when every
             # reference fits and there is a real required output for each group.

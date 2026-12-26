@@ -407,7 +407,7 @@ async def inspect_sources(upstream, headers, workspace, actor, sources, root, ve
     return await asyncio.gather(*(inspect(source) for source in sources))
 
 
-async def knowledge_prompt(upstream, headers, actor, workspace, root, version, prompt):
+async def knowledge_prompt(upstream, headers, actor, workspace, root, version, prompt, *, grouped=False):
     result = await rpc(upstream, headers, "preview_objective_knowledge", {
         "p_workspace": str(workspace), "p_id": str(root), "p_version": version, "p_prompt": prompt,
     }, dict)
@@ -415,6 +415,10 @@ async def knowledge_prompt(upstream, headers, actor, workspace, root, version, p
     if ((result.get("id"), result.get("workspace_id"), result.get("actor_id")) != (str(root), str(workspace), str(actor))
             or not isinstance(context, str) or sha256(context.encode()).hexdigest() != result.get("digest")):
         raise HTTPException(502, "Exact objective context could not be verified")
+    if grouped and context != prompt:
+        # A matching digest alone cannot distinguish a current group-aware
+        # response from an older database that expanded the root prompt.
+        raise HTTPException(409, "Review the isolated evidence context again")
     return context, result["digest"]
 
 
@@ -679,6 +683,20 @@ def operation_contracts(plan):
     from tool_registry import CAPABILITIES
     from workflow_runtime import Node
     graph = plan.get("route_graph")
+    sources = plan.get("sources") or []
+    if any(source.get("assigned_to") for source in sources):
+        if (not graph or plan.get("context_digest") != plan.get("prompt_digest")
+                or not plan.get("context_digest") or len(plan["tasks"]) != len(graph["tasks"]) + 1
+                or any(node["action"] != "local" or node.get("when") for node in graph["tasks"])):
+            raise ValueError("Missing isolated local evidence graph")
+        destinations = {node["id"] for index, node in enumerate(graph["tasks"][:-1], 1)
+                        if plan["requirements"][index]["required"]}
+        if any(source.get("assigned_to") not in destinations for source in sources):
+            raise ValueError("Missing required local evidence destination")
+        for task, node in zip(plan["tasks"], [None, *graph["tasks"]], strict=True):
+            expected = [s["id"] for s in sources if node and s["assigned_to"] == node["id"]]
+            if task["inputs"]["exact_sources"] != expected:
+                raise ValueError("Local evidence assignment changed")
     if not graph:
         return
     definitions = validate_plan(graph)["tasks"]
@@ -1015,6 +1033,8 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
                                   "policy_revision": capacity["execution_policy"]["revision"]})
         return plan
     grouped = any(source.assigned_to for source in intake.sources)
+    if grouped and restriction_reason(capacity, "knowledge"):
+        blockers.append("workspace_restricts_knowledge")
     execution_plan, policy, route_graph = None, None, None
     if plan["strategy"] != "direct":
         if not agents:
@@ -1081,7 +1101,9 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
     measured_prompt, context_digest = prompt, None
     if has_knowledge and not blockers:
         try:
-            measured_prompt, context_digest = await knowledge_prompt(upstream, headers, actor, workspace, root, version, prompt)
+            measured_prompt, context_digest = await knowledge_prompt(
+                upstream, headers, actor, workspace, root, version, prompt, grouped=grouped,
+            )
         except HTTPException:
             blockers.append("exact_source_review_required")
     if len(measured_prompt.encode()) > 2000:
@@ -1271,6 +1293,19 @@ async def finalize_direct_route(upstream, headers, actor, body, intake_schema):
         return {**response, "execution_authorized": True, "job": job, "routes": []}
 
     intake = intake_schema.model_validate(binding["intake"])
+    reviewed = binding["plan"].get("sources") or []
+    grouped = any(source.assigned_to for source in intake.sources)
+    if not isinstance(reviewed, list) or not all(isinstance(s, dict) for s in reviewed):
+        raise HTTPException(409, "Review the retained sources again")
+    if grouped or any(s.get("assigned_to") for s in reviewed):
+        # The coordinator digest deliberately excludes assigned sources. Bind
+        # the reviewed node, revision, chunk and citation independently.
+        if (not grouped or not binding["plan"].get("route_graph")
+                or len(reviewed) != len(intake.sources)
+                or any(row.get(key) != value
+                       for row, source in zip(reviewed, intake.sources, strict=True)
+                       for key, value in source.model_dump(mode="json").items())):
+            raise HTTPException(409, "The reviewed evidence assignments changed")
     if binding["plan"].get("deterministic"):
         from tool_registry import enabled as sandbox_enabled
         from workflow_runtime import enabled as workflows_enabled
@@ -1313,6 +1348,7 @@ async def finalize_direct_route(upstream, headers, actor, body, intake_schema):
             raise HTTPException(409, "Uploaded bytes changed. Review a new objective proposal.")
         measured_prompt, digest = await knowledge_prompt(
             upstream, headers, actor, body.workspace_id, body.id, binding["intake_version"], prompt,
+            grouped=grouped,
         )
         if digest != binding["plan"].get("context_digest") or len(measured_prompt.encode()) > 2000:
             raise HTTPException(409, "The exact approved source context changed")
@@ -1340,7 +1376,7 @@ async def finalize_direct_route(upstream, headers, actor, body, intake_schema):
         if workload["state"] != "available" or (workload.get("free_slots") or 0) < policy.get("parallelism", 1):
             continue
         measure = candidate.get("context_input_bound")
-        if (not candidate.get("decision") or type(measure) is not int
+        if (candidate.get("state") != "eligible" or not candidate.get("decision") or type(measure) is not int
                 or intake.ceilings.local_input_tokens is not None and measure > intake.ceilings.local_input_tokens):
             continue
         if not any(item["state"] == "eligible" and item["model"] == candidate["model"]
@@ -1420,6 +1456,9 @@ async def require_current_proposal(upstream, headers, workspace, actor, plan, ca
     capacity = capacity or await capacity_view(upstream, headers, workspace, actor)
     if plan.get("capabilities", {}).get("policy_revision") != capacity["execution_policy"]["revision"]:
         raise HTTPException(409, "Workspace policy changed. Request a current proposal.")
+    if (any(source.get("assigned_to") for source in plan.get("sources") or [])
+            and restriction_reason(capacity, "agents", "knowledge")):
+        raise HTTPException(409, "Workspace policy no longer allows local evidence assignments")
     await require_hosted_assignments(upstream, headers, workspace, actor, plan)
     media = (plan.get("resource_projection") or {}).get("media", [])
     if media:
