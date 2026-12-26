@@ -37,6 +37,14 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-26 · In Progress · Local evidence and prompt usage.** PR #90
+restores retained resource observations and links saved evidence revisions
+to local prompt receipts across all five clients. Only settled prompts
+contribute to totals. When ordered grouping fails, planning now looks
+for a complete split among required outputs. Review and admission remain
+separate. The new read function awaits database acceptance. See the
+[verification record](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--measured-local-evidence-execution).
+
 **2026-12-26 · In Progress · Reviewed evidence revisions.** PR #90 lets
 all five clients save a verified text excerpt or source split as a new
 intake version. History links the proposal and edit. Local evidence groups

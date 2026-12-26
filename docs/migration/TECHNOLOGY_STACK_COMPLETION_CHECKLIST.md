@@ -1831,3 +1831,56 @@ usage, multi-host recovery and full migration and pgTAP acceptance remain
 open. Native builds and device checks, real Rust isolation, GPU execution
 and authorized strict-free Gemini acceptance also remain open. No hosted
 migration, deployment, provider request or merge was performed.
+
+### PR #90 · Measured local evidence execution
+
+Starting at `2cbb592d` on the existing integration draft. Continue Batch 02 (18, 20–27) into Batch 03 execution review across AAI-01–09, phases 04/05/10/12/13/14/16/17/19/20/21, S2-03, S3-04, S5-01/02/05/09 and S7-01–05. Restore caller-scoped retained observations, then connect reviewed evidence to actual local prompt accounting across all five clients. Accept only current matching receipts, preserve unknown measurements and distinguish unsettled reservations from observed tokens. Check stale, malformed, cancelled, erased and cross-scope reads and verify that review cannot trigger work, extend permissions or select a paid route.
+
+Extend the Batch 02 evidence proposal check to mixed source sizes and all required local graph destinations. Keep already valid digests stable. When the original order leaves references behind, look for a complete assignment under the existing size and item caps. Exclude optional recipients, preserve source positions and require the same explicit revision, replanning and admission as before.
+
+**Delivered on the integration draft**
+
+- `d18199dd` restores the blocked retained-usage RPC in Core. The read
+  validates ownership, proposal identity, counts and nullable times.
+  Lease durations and worker receipts remain separate from CPU and GPU
+  measurements.
+- `078edf37` adds the caller-only read in
+  `20261216017000_objective_evidence_usage.sql`. It rechecks the current
+  accepted plan and retained references. It follows verified revision
+  digests and the matching local answer reservation for each assigned
+  output or the root. A manual source change breaks prior attribution.
+  Prompt totals exclude unsettled rows and cover whole calls. They cannot
+  establish per-source cost, savings or successful release.
+- `9cbf4cee` displays the current settlement summary in Next.js, Python
+  compatibility, Tauri, SwiftUI and Compose. Review remains read-only.
+- `3734e5c7` adds a complete split search for up to twelve sources across
+  required local graph outputs when the earlier grouping misses a source.
+  It preserves earlier complete suggestions and the original position
+  numbers. Incomplete alternatives cannot be applied.
+- `6685a805` adds a transactional regression for caller privileges,
+  cross-workspace denial and pre-admission reads.
+
+**Local verification requested by the owner**
+
+Core passed 1,235 tests and 34 subtests with Chromium enabled and 12
+warnings. Web passed 378 tests with 16 skipped. Web TypeScript, Next.js
+production build (61 pages with existing warnings), desktop TypeScript
+and Vite passed. Swift and Kotlin passed syntax parsing only. Go gateway
+tests and vet passed. Offline staging prepared 355 migrations and all
+three staging tests passed. The split search matched exhaustive assignment
+checks on 700 seeded examples and completed 10,000 twelve-source examples.
+
+Disposable PGlite fixtures exercised the staged reads with mixed groups,
+a saved split, a changed revision digest, cancelled nodes, grant changes,
+stale graphs, workspace denial, erasure and repeated reads. The SQL test
+body ran with fixture signup and authentication. These runs substituted
+surrounding dependencies including knowledge lookup and worker ledgers.
+
+**Open gates**
+
+Keep AAI-01–09, phases 04–21 and batches 01–25 open at their existing
+levels. Full Supabase migration, RLS and pgTAP acceptance, live multi-stage
+execution and release, general conditional replanning, multi-host recovery,
+real Rust isolation, native builds and device testing, GPU workloads and
+authorized strict-free Gemini validation still require evidence. No hosted
+migration, deployment, provider call or merge was performed.

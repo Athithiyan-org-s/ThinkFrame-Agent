@@ -1115,3 +1115,19 @@ History distinguishes an applied edit from executed compaction. The
 previous contract remains available within intake retention. See the
 [stack checklist](TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--conditional-evidence-and-reviewed-compaction-revisions)
 for commits, local checks and remaining acceptance gates.
+
+### 2026-12-26 · Evidence assignments and execution receipts
+
+Items 12–18 and 20–28 connect source revision review to the existing
+local execution ledger. If sequential placement omits a reference, Core
+tries complete assignments against the available required recipients,
+starting with the fewest. Existing complete proposals keep their original
+positions and digest. Every edit still needs explicit confirmation, a new
+plan and separate execution approval.
+
+After admission, read objective history to inspect measured prompt inputs,
+reserved output and settled output. The summary excludes unconfirmed
+dispatches. A source edit is credited only while its reviewed assignments
+or excerpts still match. A missing receipt gives no evidence of savings
+or successful release. See the
+[verification record](TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--measured-local-evidence-execution).
