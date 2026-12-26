@@ -37,6 +37,15 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-26 · In Progress · Objective review and sandbox recovery.**
+The integration branch adds owner-controlled local notes, reuse of approved
+excerpts, source links through released results, and reviewed sandbox operations
+on five clients. A worker records each dispatch before writing to Rust and
+each confirmed result before releasing dependent work. A recovery proposal
+identifies blocked steps without authorizing another run.
+[Implementation record](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--objective-review-and-sandbox-recovery)
+covers the source boundaries and eight pending migrations.
+
 **2026-12-26 · In Progress · Local evidence and prompt usage.** PR #90
 restores retained resource observations and links saved evidence revisions
 to local prompt receipts across all five clients. Only settled prompts

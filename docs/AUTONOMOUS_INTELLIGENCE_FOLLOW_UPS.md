@@ -758,3 +758,16 @@ Units 171–173 add opt-in interpretation for compound text, reviewed output sug
 21/30 source complete (70%). 05 now supports bounded local interpretation, conflict review and separately authorized work under the original graph budget. 06 remains partial. Resume at the hosted-root graph boundary and mixed media extraction. See docs/migration/BATCH_02_OBJECTIVE_PLANNING.md for the delivery ledger. No new monitoring payloads. Runtime acceptance, external activation and deployment remain separate.
 
 277 tracked SQL files. After 08800, preserve target-specific history and stage 20261216008900_interpretation_graph_gate.sql, 20261216009000_interpretation_clarification.sql, 20261216009100_interpretation_review_state.sql and 20261216009200_interpretation_local_evidence.sql in order.
+
+### 2026-12-26 · Objective review and sandbox recovery
+
+AAI-02–09. The input contract now supports separately selected local
+clarifications and group assignments for previously reviewed excerpts.
+The tool path binds a request to its reviewed objective, checks current
+workspace permissions and records an attempt before each sandbox write.
+A confirmed sibling can survive an incomplete wave. Step outcomes and
+dependency recovery remain visible in all five clients. Recovery stays
+review-only and cannot replace consent, reissue a job, publish an artifact
+or change an existing plan. General replanning across providers and
+multi-host recovery remain open. See the
+[implementation record](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--objective-review-and-sandbox-recovery).

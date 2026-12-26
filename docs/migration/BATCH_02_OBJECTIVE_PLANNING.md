@@ -1131,3 +1131,29 @@ dispatches. A source edit is credited only while its reviewed assignments
 or excerpts still match. A missing receipt gives no evidence of savings
 or successful release. See the
 [verification record](TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--measured-local-evidence-execution).
+
+### 2026-12-26 · Reviewed notes, excerpts and sandbox outcomes
+
+Items 08–10, 12–16 and 19–22. A saved answer for a ready optional task
+stays advisory until its author attaches it. On a wholly local graph the
+author can change the selection up to eight times before authorization.
+Each change binds the release, graph, target, answer and prior choice.
+The exact local prompt still needs measurement and approval. Changing a
+selection invalidates a prior preview. The root and completed tasks stay intact.
+
+A retained text range can subsequently be assigned to a required local
+output. Both edits require independent review. History follows the assigned
+positions through settled prompts and released dependencies to synthesis.
+A link establishes which released result was available as context. It
+cannot establish the accuracy of the final answer.
+
+For a standalone tool objective open **Review sandbox run** or the equivalent
+review button. Check inputs and dependency order. A workspace owner can
+grant a required tool for an hour or revoke it. The caller separately
+authorizes one request for the saved revision. Refresh to recover an existing
+request, see recorded step outcomes or cancel pending work. A missing
+outcome stays unconfirmed. An incomplete execution can provide a bounded
+recovery proposal with the failed steps and the dependencies they block.
+This proposal grants no authority to repeat work.
+
+See the [implementation record](TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--objective-review-and-sandbox-recovery).
