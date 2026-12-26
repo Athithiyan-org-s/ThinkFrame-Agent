@@ -112,7 +112,10 @@ begin
         is distinct from 'absent' then raise exception 'Late release evicted new owner'; end if;
     -- Evidence must match the live reservation and reviewed plan.
     binding := jsonb_build_object('claim', jsonb_build_object('p_id',job_key,'p_worker',worker,'p_fence',2));
-    content := '{"objective_version":2,"step_id":"count","required":true,"success":true,"step_status":"completed"}';
+    receipt := public.record_execution_step(gen_random_uuid(),workspace,actor,plan_key,'count','agent',
+        'text_stats','{}','completed',null,null,'{"words":1}',null,0,0,1,0);
+    binding := binding || jsonb_build_object('execution_step_id',receipt->>'step_id');
+    content := '{"result":{"words":1},"objective_version":2,"step_id":"count","required":true,"success":true,"step_status":"completed"}';
     begin
         perform public.record_deliverable_artifact(workspace,actor,plan_key,target,'count','count',
             'intermediate','Count',content,1,null,jsonb_set(binding,'{claim,p_fence}','1'));
@@ -131,6 +134,12 @@ begin
         raise exception 'Changed required step to optional';
     exception when invalid_parameter_value then null;
     end;
+    begin
+        perform public.record_deliverable_artifact(workspace,actor,plan_key,target,'count','count',
+            'intermediate','Count',content || '{"result":{"words":99}}',1,null,binding);
+        raise exception 'Accepted a result that disagrees with the execution receipt';
+    exception when invalid_parameter_value then null;
+    end;
     receipt := public.record_deliverable_artifact(workspace,actor,plan_key,target,'count','count',
         'intermediate','Count',content,1,null,binding);
     published := (receipt->>'artifact_id')::uuid;
@@ -138,6 +147,13 @@ begin
         'steps_total',1,'steps_succeeded',1,'step_artifacts_saved',true,'execution_complete',true,
         'deliverable_outcomes',jsonb_build_array(jsonb_build_object('deliverable_id','count','required',true,
             'success',true,'step_status','completed','artifact_id',published,'digest',receipt->>'content_digest')));
+    binding := binding-'execution_step_id';
+    begin
+        perform public.record_deliverable_artifact(workspace,actor,plan_key,target,null,null,
+            'final','Summary',jsonb_set(content,'{deliverable_outcomes,0,digest}','"wrong"'),1,null,binding);
+        raise exception 'Accepted a synthesis with an unrelated digest';
+    exception when invalid_parameter_value then null;
+    end;
     receipt := public.record_deliverable_artifact(workspace,actor,plan_key,target,null,null,
         'final','Summary',content,1,null,binding);
     draft := (receipt->>'artifact_id')::uuid;

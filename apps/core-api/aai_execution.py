@@ -998,7 +998,7 @@ class AAIExecutionEngine:
             evaluation["recorded_steps"] = len(evidence)
             evaluation["join_receipts"] = joins
 
-            saved = await self._synthesize_artifacts(plan, results, objective_version)
+            saved = await self._synthesize_artifacts(plan, results, objective_version, evidence)
             evaluation["artifacts_saved"] = saved
 
         finally:
@@ -1040,7 +1040,9 @@ class AAIExecutionEngine:
             raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
         return receipt["step_id"]
 
-    async def _synthesize_artifacts(self, plan: StructuredPlan, results: list, objective_version: int | None) -> bool:
+    async def _synthesize_artifacts(
+        self, plan: StructuredPlan, results: list, objective_version: int | None, evidence: dict
+    ) -> bool:
         """Persist deliverable-associated artifacts from actual execution
         results: one intermediate artifact per executed step (tied to its
         deliverable) plus a final synthesis artifact binding the authoritative
@@ -1091,7 +1093,8 @@ class AAIExecutionEngine:
                     content=content,
                     version=1,
                     storage_ref=None,
-                    provenance={"plan_id": plan.plan_id, "artifact_origin": "execution_step"},
+                    provenance={"plan_id": plan.plan_id, "artifact_origin": "execution_step",
+                                "execution_step_id": evidence[result.step_id]["receipt_id"]},
                 )
                 if not _draft_receipt(receipt, artifacts):
                     return False

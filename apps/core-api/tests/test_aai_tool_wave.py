@@ -27,6 +27,7 @@ def test_tool_wave(monkeypatch, scenario):
     if scenario == "text":
         intake.pop("deliverables")
     calls, writes, artifacts = [], [], []
+    receipts = {}
 
     async def sample():
         return dict(cpu_count=2, ram_free_mb=512, sandbox_ready=True)
@@ -77,6 +78,7 @@ def test_tool_wave(monkeypatch, scenario):
             row = dict(artifact_id=str(uuid4()), content_digest="b"*64, status="draft")
         elif name == "record_execution_step":
             row.update(step_id=str(uuid4()), step_id_str=p["p_step_id"], status=p["p_status"])
+            receipts[p["p_step_id"]] = row["step_id"]
         elif name == "record_agent_identity":
             row.update(identity_id=str(uuid4()), agent_id=p["p_agent_id"], role=p["p_role"])
         elif name == "record_structured_plan":
@@ -112,5 +114,6 @@ def test_tool_wave(monkeypatch, scenario):
     assert len(writes) == (1 if scenario == "partial" else 2)
     assert len(artifacts) == 3 and all(p["p_provenance"]["claim"] == binding for p in artifacts)
     assert all(p["p_content"]["objective_version"] == 3 for p in artifacts)
+    assert {p["p_step_id"]: p["p_provenance"]["execution_step_id"] for p in artifacts[:-1]} == receipts
     assert artifacts[-1]["p_content"]["steps_succeeded"] == {"partial": 1, "success": 2, "lost_reply": 0}[scenario]
     assert calls.count("manage_aai_capability_fence") == 2
