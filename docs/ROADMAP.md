@@ -37,6 +37,16 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-26 · In Progress · Reviewed tool outcomes.** PR #90 checks
+retained requirements before queueing a tool run and before the worker
+plans it. A lost sandbox reply or partial wave no longer triggers an
+automatic whole-wave retry. Step artifacts carry the reviewed objective
+revision. The five clients can show how many required steps succeeded
+even when optional steps failed or were skipped. Two forward migrations
+check worker ownership, receipt links, retention and publication.
+See the [delivery record](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--reviewed-execution-evidence-and-publication).
+Live service and native device verification remain open.
+
 **2026-12-26 · In Progress · Adaptive execution.** PR #90 now reuses
 specialists across dependency waves and accounts for assigned capacity.
 Unavailable optional branches can be skipped while independent work

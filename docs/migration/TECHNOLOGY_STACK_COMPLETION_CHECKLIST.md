@@ -1565,3 +1565,74 @@ Batch 02 mixed-source work, multi-host recovery and real sandbox, database,
 GPU and authorized strict-free Gemini acceptance. Prior migration history
 and phase 04–21 gates remain in effect. No batch 01–25, AAI or sprint
 completion status changed. No provider call, hosted migration or deployment.
+
+### PR #90 · Reviewed execution evidence and publication
+
+Plan and acceptance (AAI-01–09, S2-03, S3-04, S5-01/02/05/09, S7-01–05).
+Carry the worker's reviewed revision through saved evidence, distinguish required
+from optional outcomes using linked receipts, and surface that distinction in
+all five clients. Reject stale draft publication at both Core and the database,
+check retention and membership at access, and preserve historical receipts.
+Check interrupted tool waves for unsafe retries. Exercise these paths locally
+before delivery. Keep phase and batch gates and free-only routing unchanged.
+
+**Delivered on the existing draft from `7bf22c80`.** GitHub and a fresh fetch
+agreed on the functional head `29bc1e6a` and its tree. The changes extend the
+prior allocation, partial evidence and revision checks.
+
+- `4d4e33f8` binds saved results to the reviewed intake revision. Forward
+  migration `20261216016400` checks the worker's live claim, capability
+  reservation and plan. Scoped reads omit storage references and worker
+  provenance. Membership and retention are checked again at publication.
+  Older unversioned results remain identifiable as unconfirmed and retain
+  their previous exact-artifact publication contract.
+- `a738a3f1` shows revision and linked required counts in Next.js, Python
+  compatibility, Tauri, SwiftUI and Compose. Missing, mixed or contradictory
+  evidence cannot establish required progress. Next.js hides publication
+  for drafts known to belong to an earlier revision.
+- `2954da28` checks whether the reviewed requirements fit a self-contained
+  tool run at submission and claim. Text and mixed-source work stay on
+  their review paths. The conservative artifact allowance covers one
+  8 KiB body per step plus synthesis. CPU time caps still need metering.
+  Automatic transient retries require a pre-dispatch failure with no
+  successful siblings. The worker checks deadlines before sandbox writes
+  and when revalidating ownership.
+- `29bc1e6a` carries each execution receipt into private provenance. Forward
+  migration `20261216016500` verifies step status, output and error against
+  that receipt, then checks the synthesis against the same attempt's
+  visible intermediate digests and outcome counts.
+
+Both migrations are forward-only source changes. The updated worker supplies
+the required metadata. Older workers cannot save new drafts with the new
+checks active. Keep execution disabled during a mismatched rollout.
+
+**Local checks.** The owner requested verification for this continuation.
+The Core suite passed 1,078 tests and 34 subtests with the Chromium check
+enabled (12 warnings). A focused run of the receipt and tool-wave tests
+passed 50 tests after the final receipt link was added. The tool-wave
+tests exercise the real worker with simulated PostgREST and framed
+sandbox connections. Go gateway tests and vet passed. The Tauri frontend
+passed TypeScript and Vite. The edited Swift and Kotlin files passed
+syntax parsing only. Web TypeScript and a Next.js production build passed
+with local settings. Existing warnings remain. Web passed 368 tests
+with 16 skipped using two workers and a 20-second per-test timeout.
+Earlier runs hit five-second timeouts in Model Hub and signup. The
+repository test settings were unchanged.
+
+The empty-database staging command prepared 350 migration sources and
+all three staging tests passed. A local PGlite fixture ran the artifact
+migrations, claim read, execution-step recording and new SQL assertions
+with fixture membership and queue rows. It rejected stale attempts,
+unbound revisions, altered required flags, changed results, digest
+mismatches, stale publication, cancelled objectives and inactive members.
+Replaying worker payloads with database-issued IDs and digests confirmed
+two, one and zero successes for complete, partial and lost-reply cases.
+This did not exercise the full Supabase migration chain or pgTAP suite.
+
+**Remaining work.** Keep the gates for AAI-01–09, phases 04–21 and
+batches 01–25 open where previously pending. Batch 02 still needs mixed
+source and released conditional evidence. Recovery after process loss,
+multi-host fencing, full native builds and device journeys, real database
+and Rust sandbox execution, GPU capacity and authorized strict-free Gemini
+acceptance remain unverified. No hosted migration, deployment, provider
+request or merge was performed.
