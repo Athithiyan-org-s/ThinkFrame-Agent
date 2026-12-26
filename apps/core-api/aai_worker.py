@@ -235,6 +235,9 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 raise JobFailure("AAI_LEASE_LOST")
             check_deadline()
 
+        active_slots = set()
+        capacity_changed = asyncio.Condition()
+
         class OwnedIntegrations(ExecutorIntegrations):
             atomic_artifacts = True
 
@@ -245,7 +248,15 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
 
             async def record_execution_step(self, *args, **kwargs):
                 await check_ownership()
-                return await super().record_execution_step(*args, **kwargs)
+                receipt = await super().record_execution_step(*args, **kwargs)
+                if (isinstance(receipt, dict) and receipt.get("state") == "recorded"
+                        and receipt.get("plan_id") == kwargs.get("plan_id")
+                        and receipt.get("step_id_str") == kwargs.get("step_id")
+                        and receipt.get("artifact", {}).get("status") == "draft"):
+                    async with capacity_changed:
+                        active_slots.discard(kwargs["step_id"])
+                        capacity_changed.notify_all()
+                return receipt
 
             async def record_replan_trigger(self, **kwargs):
                 await check_ownership()
@@ -300,8 +311,6 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
             eligibility = await integrations.evaluate_capability_eligibility(capability)
             if eligibility.get("eligible") is not True:
                 raise PermissionError("AAI_TOOL_DENIED")
-            if not await rpc.ready():
-                raise WorkerUnavailable("AAI_CAPACITY_LOST")
             if not await store.heartbeat(job, worker_id, 30):
                 raise PermissionError("AAI_LEASE_LOST")
 
@@ -312,6 +321,17 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 operation = ToolOutput.model_validate(step["arguments"]["operation"])
                 if operation.tool != step["capability"] or not CAPABILITIES[operation.tool].agent_grant:
                     return denied
+
+                # Sample before entering the four-second socket exchange. A
+                # successful response must still pass authorization and lease
+                # checks, even when no further work can be admitted.
+                if not await rpc.ready():
+                    raise WorkerUnavailable("AAI_CAPACITY_LOST")
+                async with asyncio.timeout(3), capacity_changed:
+                    await capacity_changed.wait_for(
+                        lambda: len(active_slots) < min(integrations.parallel_limit, rpc.parallel_limit)
+                    )
+                    active_slots.add(step["id"])
 
                 async def authorize(workspace):
                     await authorize_step(step, workspace)
@@ -324,6 +344,8 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                     # receipts. An uncertain reply cannot authorize a socket write.
                     nonlocal marker_started
                     check_deadline()
+                    if len(active_slots) > rpc.parallel_limit:
+                        raise WorkerUnavailable("AAI_CAPACITY_LOST")
                     marker_started = True
                     expected = {"job": str(job.id), "worker": str(worker_id), "fence": job.fence,
                                 "plan": bundle["plan"].plan_id, "step": step["id"],
@@ -360,6 +382,14 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 if marker_started:
                     raise JobFailure("AAI_DISPATCH_UNCONFIRMED") from None
                 return SimpleNamespace(success=False, result=None, error="AAI_TOOL_UNAVAILABLE")
+
+            finally:
+                # No marker attempt means this slot never held a socket write.
+                # Uncertain writes stay reserved until the attempt terminates.
+                if not marker_started:
+                    async with capacity_changed:
+                        active_slots.discard(step["id"])
+                        capacity_changed.notify_all()
 
         async def run_sandbox(step):
             first = await invoke_sandbox(step)
