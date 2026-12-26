@@ -48,6 +48,8 @@ def service(monkeypatch):
             turn = next(t for t in turns if t["reference"]["id"] == params["p_id"])
             return httpx.Response(200, json=turn["run"])
         assert params["p_id"] == ROOT
+        if name == "objective_candidate_review":
+            return httpx.Response(200, json=row["_review"])
         if name == "objective_turn_choices":
             return httpx.Response(200, json=dict(COMMAND, actor_id=ACTOR, version=4, choices=[{k:v for k,v in t.items() if k != "run"} for t in turns]))
         assert name == "objective_intake" and params["p_operation"] == "read"
@@ -190,3 +192,77 @@ def test_ambiguity_uses_objective_scope_and_rejects_unbound_anchor(conversation)
     result = api.post(PATH, json=dict(HISTORY, operation="detect_ambiguity", candidate_ids=[FIRST, FIRST]))
     assert result.json()["id"] == ROOT and result.json()["ambiguous"]
     assert api.post(PATH, json=dict(HISTORY, operation="discover_candidates", anchor_turn_id=ROOT)).status_code == 409
+
+
+def event(turn, action="candidate_selection", previous=None):
+    return dict(candidate_id=str(uuid4()), candidate_turn_id=turn["reference"]["id"], action=action,
+                previous_candidate_id=previous, created_at=STAMP, reference=turn["reference"], available=True)
+
+
+def receipt(**values):
+    return dict(COMMAND, actor_id=ACTOR, intake_version=4, anchor_turn_id=ANCHOR, execution_authorized=False, **values)
+
+
+def test_select_correct_and_invalidate_each_use_one_authenticated_transaction(conversation):
+    api, row, calls, turns = conversation
+    first = event(turns[1])
+    row["_review"] = receipt(**first, request_id=REQUEST)
+    selected = api.post(PATH, json=dict(HISTORY, operation="clarify_candidate", anchor_turn_id=ANCHOR,
+                                       candidate_turn_id=SECOND, selection_reason="Most recent"))
+    assert selected.json()["candidate_id"] == first["candidate_id"]
+    correction = event(turns[2], "candidate_correction", first["candidate_id"])
+    row["_review"] = receipt(**correction, request_id=ROOT)
+    corrected = api.post(PATH, json=dict(HISTORY, request_id=ROOT, operation="correct_candidate",
+                          previous_candidate_id=first["candidate_id"], candidate_turn_id=FIRST, anchor_turn_id=ANCHOR,
+                          candidate_text_digest=turns[2]["reference"]["digest"], candidate_text_preview="invented"))
+    assert corrected.json()["state"] == "candidate_corrected"
+    assert "invented" not in str(calls)
+    withdrawal = event(turns[2], "candidate_invalidation", correction["candidate_id"])
+    row["_review"] = receipt(**withdrawal, request_id=FIRST)
+    revoked = api.post(PATH, json=dict(HISTORY, operation="invalidate_candidate", request_id=FIRST,
+                       candidate_id=correction["candidate_id"], reason="No longer applicable"))
+    assert revoked.json()["candidate_id"] == correction["candidate_id"]
+    assert revoked.json()["execution_authorized"] is False
+    assert [n for n, _ in calls] == ["objective_candidate_review"] * 3
+    assert [p["p_request"] for _, p in calls] == [REQUEST, ROOT, FIRST]
+    row["_review"] = receipt(events=[first, correction, withdrawal])
+    summary = api.post(PATH, json=dict(HISTORY, operation="retrieve_candidates")).json()
+    assert summary["selected_candidates"] == []
+    assert summary["corrected_candidates"] == [first]
+    assert summary["invalidated_candidates"] == [correction]
+    assert api.post(PATH, json=dict(HISTORY, operation="replan_candidate")).status_code == 409
+
+
+@pytest.mark.parametrize("bad", [dict(actor_id=FIRST), dict(execution_authorized=True), dict(intake_version=4.0),
+                                 dict(request_id=ROOT), dict(candidate_turn_id=ROOT), dict(anchor_turn_id=SECOND)])
+def test_misbound_candidate_receipt_cannot_confirm_mutation(conversation, bad):
+    api, row, calls, turns = conversation
+    row["_review"] = receipt(**event(turns[1]), request_id=REQUEST)
+    row["_review"].update(bad)
+    response = api.post(PATH, json=dict(HISTORY, operation="clarify_candidate", anchor_turn_id=ANCHOR,
+                                       candidate_turn_id=SECOND, selection_reason="Recent"))
+    assert response.status_code == 502 and len(calls) == 1
+
+
+def test_replan_returns_only_a_reviewable_exact_reference_draft(conversation):
+    api, row, calls, turns = conversation
+    first = event(turns[1])
+    row["_review"] = receipt(events=[first])
+    response = api.post(PATH, json=dict(HISTORY, operation="replan_candidate"))
+    assert response.status_code == 200 and "other notes" not in response.text
+    draft = response.json()
+    assert draft["requires_revision"] and not draft["execution_authorized"]
+    assert draft["revised_intake"]["sources"] == [turns[1]["reference"]]
+    assert draft["revised_plan"]["tasks"][0]["inputs"]["exact_sources"] == [SECOND]
+    assert [n for n, _ in calls] == ["objective_candidate_review", "objective_intake"]
+    assert "sources" not in row["intake"]
+    first["available"] = False
+    assert api.post(PATH, json=dict(HISTORY, operation="replan_candidate")).status_code == 409
+
+
+def test_candidate_history_rejects_double_correction(conversation):
+    api, row, _, turns = conversation
+    first = event(turns[1])
+    correction = event(turns[2], "candidate_correction", first["candidate_id"])
+    row["_review"] = receipt(events=[first, correction, event(turns[1], "candidate_invalidation", first["candidate_id"])])
+    assert api.post(PATH, json=dict(HISTORY, operation="retrieve_candidates")).status_code == 502

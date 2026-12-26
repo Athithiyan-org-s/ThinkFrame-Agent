@@ -136,3 +136,131 @@ async def read_candidates(upstream, headers, actor, body):
         return candidate_response(actor, body, anchor_turn_id=anchor, ranked_candidates=results, total=len(results))
     return candidate_response(actor, body, anchor_turn_id=anchor, anchor_index=0 if anchor in turns else None,
                               candidates=results, candidate_count=len(results))
+
+
+ACTIONS = {
+    "clarify_candidate": ("candidate_selection", "candidate_selected"),
+    "correct_candidate": ("candidate_correction", "candidate_corrected"),
+    "invalidate_candidate": ("candidate_invalidation", "candidate_invalidated"),
+}
+
+
+def _review_reference(event, anchor):
+    ref = event["reference"]
+    source, _, conversation = ref["version"].partition("/")
+    if (set(ref) != {"kind", "id", "version", "digest"} or ref["kind"] != "conversation_turn"
+            or ref["id"] != event["candidate_turn_id"] or str(UUID(ref["id"])) != ref["id"]
+            or not re.fullmatch("[0-9a-f]{64}", ref["digest"]) or source != anchor
+            or str(UUID(conversation)) != conversation or str(UUID(event["candidate_id"])) != event["candidate_id"]):
+        raise ValueError("Invalid turn receipt")
+    return ref
+
+
+def _review_history(events, anchor):
+    if not isinstance(events, list) or len(events) > 32:
+        raise ValueError("Unexpected candidate count")
+    records, replacements, history = {}, {}, []
+    for row in events:
+        ref = _review_reference(row, anchor)
+        key, action, previous = row["candidate_id"], row["action"], row["previous_candidate_id"]
+        if (action not in {pair[0] for pair in ACTIONS.values()} or key in records
+                or type(row["available"]) is not bool or datetime.fromisoformat(row["created_at"]).utcoffset() is None
+                or (action == "candidate_selection") != (previous is None)):
+            raise ValueError("Invalid candidate history")
+        if previous:
+            if (previous in replacements or previous not in records
+                    or records[previous]["action"] == "candidate_invalidation"
+                    or (action == "candidate_invalidation") != (ref == records[previous]["reference"])):
+                raise ValueError("Invalid candidate replacement")
+            replacements[previous] = action
+        records[key] = dict(candidate_id=key, action=action, previous_candidate_id=previous,
+                            candidate_turn_id=ref["id"], reference=ref, available=row["available"],
+                            created_at=row["created_at"])
+        history.append(records[key])
+    selected, corrected, invalidated = [], [], []
+    for key, item in records.items():
+        if item["action"] == "candidate_invalidation":
+            continue
+        if key not in replacements:
+            selected.append(item)
+        elif replacements[key] == "candidate_correction":
+            corrected.append(item)
+        else:
+            invalidated.append(item)
+    return dict(selected_candidates=selected, corrected_candidates=corrected,
+                invalidated_candidates=invalidated, clarification_history=history)
+
+
+async def review_candidates(upstream, headers, actor, body):
+    """One authoritative transaction per decision. Never replay a mutation on failure."""
+    action, state = ACTIONS.get(body.operation, ("read", None))
+    previous = getattr(body, "previous_candidate_id", None) or getattr(body, "candidate_id", None)
+    anchor, turn = getattr(body, "anchor_turn_id", None), getattr(body, "candidate_turn_id", None)
+    digest = getattr(body, "candidate_text_digest", None)
+    reason = getattr(body, "selection_reason", None) or getattr(body, "reason", None)
+    if reason is not None and not reason.strip():
+        raise HTTPException(400, "Enter a review reason")
+    result = await rpc(upstream, headers, "objective_candidate_review", {
+        "p_workspace": str(body.workspace_id), "p_id": str(body.id), "p_version": body.version,
+        "p_action": action, "p_request": str(body.request_id) if state else None,
+        "p_anchor": str(anchor) if anchor else None, "p_turn": str(turn) if turn else None,
+        "p_previous": str(previous) if previous else None, "p_digest": digest, "p_reason": reason,
+    }, dict)
+    try:
+        bound = result["anchor_turn_id"]
+        if ((result["workspace_id"], result["actor_id"], result["id"], result["intake_version"]) !=
+                (str(body.workspace_id), str(actor), str(body.id), body.version)
+                or type(result["intake_version"]) is not int or result["execution_authorized"] is not False
+                or str(UUID(bound)) != bound or anchor and bound != str(anchor)):
+            raise ValueError
+        if state:
+            ref = _review_reference(result, bound)
+            if (result["request_id"] != str(body.request_id) or result["action"] != action
+                    or result["previous_candidate_id"] != (str(previous) if previous else None)
+                    or turn and ref["id"] != str(turn) or digest and ref["digest"] != digest):
+                raise ValueError
+            return candidate_response(actor, body, state=state, request_id=result["request_id"],
+                                      candidate_id=str(previous) if action == "candidate_invalidation" else result["candidate_id"],
+                                      receipt_id=result["candidate_id"], previous_candidate_id=result["previous_candidate_id"],
+                                      anchor_turn_id=bound, candidate_turn_id=ref["id"], reference=ref)
+        history = _review_history(result["events"], bound)
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        raise HTTPException(502, "Candidate receipt unavailable. Read the current review history") from None
+    if body.operation == "retrieve_candidates":
+        return candidate_response(actor, body, anchor_turn_id=bound, **history)
+    return await _candidate_draft(upstream, headers, actor, body, bound, history["selected_candidates"])
+
+
+async def _candidate_draft(upstream, headers, actor, body, anchor, selected):
+    """Build a reviewable revision. No accepted proposal or released result is changed."""
+    from objective_intake import Intake, stored_intake
+    from objective_planning import plan_tasks
+
+    if not selected or any(not item["available"] for item in selected):
+        raise HTTPException(409, "Review the current retained turns and withdraw unavailable selections")
+    intake = await candidate_scope(upstream, headers, actor, body)
+    if str(intake.conversation_anchor) != anchor or body.version >= 15:
+        raise HTTPException(409, "Read the current objective before revising the evidence")
+    data = intake.model_dump(mode="json")
+    existing = {str(source.id): source for source in intake.sources if source.kind == "conversation_turn"}
+    changes = 0
+    for item in selected:
+        ref = item["reference"]
+        old = existing.get(ref["id"])
+        if old:
+            if old.model_dump(mode="json", exclude_none=True) != ref:
+                raise HTTPException(409, "The attached turn changed")
+            continue
+        data["sources"].append(ref)
+        changes += 1
+    if not changes:
+        raise HTTPException(409, "Selected turns are already attached")
+    try:
+        draft = Intake.model_validate(data)
+        contract = stored_intake(draft)
+        plan = plan_tasks(draft, body.id, can_delegate=not draft.interpretation_only)
+    except ValueError:
+        raise HTTPException(409, "Review incompatible evidence or source limits") from None
+    plan.update(execution_authorized=False, requires_revision=True)
+    return candidate_response(actor, body, revised_intake=contract, revised_plan=plan, replanned=True,
+                              based_on_candidates=len(selected), requires_revision=True)

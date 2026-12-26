@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, model
 from knowledge_context import authorize_workspace
 from local_run_contracts import local_database
 from objective_assessment import EXTRACTION_KINDS, extraction_domains, followup_reference, interpretation_constraint, validate_interpretation, assess_objective, explicit_requirement_conflict, missing_objective_details, post_release_clarification_questions
-from objective_candidates import candidate_scope, read_candidates, turn_choices
+from objective_candidates import candidate_scope, read_candidates, review_candidates, turn_choices
 from objective_planning import evidence_targets, finalize_direct_route, propose_intake
 from offline_api import Bearer, rpc
 
@@ -325,6 +325,7 @@ class ClarifyCandidate(Command):
     version: StrictInt = Field(ge=1, le=16)
     anchor_turn_id: UUID
     candidate_turn_id: UUID
+    candidate_text_digest: Digest | None = None
     selection_reason: Note = Field(min_length=1, max_length=200, repr=False)
 
 
@@ -371,16 +372,17 @@ class CorrectCandidate(Command):
     operation: Literal["correct_candidate"]
     request_id: UUID
     version: StrictInt = Field(ge=1, le=16)
-    previous_candidate_id: UUID | None = None
+    previous_candidate_id: UUID
     anchor_turn_id: UUID
     candidate_turn_id: UUID
     candidate_text_digest: Digest
-    candidate_text_preview: Note
-    relevance_score: StrictInt = Field(ge=0, le=1000)
-    recency_score: StrictInt = Field(ge=0, le=1000)
-    semantic_score: StrictInt = Field(ge=0, le=1000)
-    ambiguity_score: StrictInt = Field(ge=0, le=1000)
-    combined_score: StrictInt = Field(ge=0, le=1000)
+    # Older clients send advisory fields. Never persist or score from them.
+    candidate_text_preview: Note | None = Field(default=None, repr=False)
+    relevance_score: StrictInt | None = Field(default=None, ge=0, le=1000)
+    recency_score: StrictInt | None = Field(default=None, ge=0, le=1000)
+    semantic_score: StrictInt | None = Field(default=None, ge=0, le=1000)
+    ambiguity_score: StrictInt | None = Field(default=None, ge=0, le=1000)
+    combined_score: StrictInt | None = Field(default=None, ge=0, le=1000)
 
 
 class InvalidateCandidate(Command):
@@ -1212,209 +1214,6 @@ async def clarify_after_release(upstream, headers, actor, workspace, body):
     }
 
 
-async def select_clarification_candidate(upstream, headers, actor, workspace, body):
-    """Select a conversation-relative candidate answer for intelligent clarification.
-
-    The candidate is selected relative to an anchor turn in the conversation.
-    Only the candidate's metadata is bound; the candidate text itself is not
-    treated as execution authority.
-    """
-    scope = {"p_workspace": str(workspace), "p_id": str(body.request_id)}
-    params = {**scope, "p_operation": "read", "p_data": None,
-              "p_request": None, "p_version": None}
-    row = await rpc(upstream, headers, "objective_intake", params, dict)
-    view = project(row, actor=actor, workspace=workspace, objective_id=body.request_id)
-    if view.get("version") != body.version:
-        raise HTTPException(409, "Objective version changed. Read it again before selecting a candidate.")
-    intake = Intake.model_validate(view.get("intake") or {})
-    if not intake.conversation_anchor:
-        raise HTTPException(409, "No conversation anchor set for this objective.")
-    if str(intake.conversation_anchor) != str(body.anchor_turn_id):
-        raise HTTPException(409, "Anchor turn does not match the objective's conversation anchor.")
-    # Verify the candidate turn exists in the conversation history.
-    history = await rpc(upstream, headers, "objective_turn_choices", {
-        "p_workspace": str(workspace), "p_id": str(body.request_id), "p_version": body.version,
-    }, dict)
-    if (history.get("actor_id"), history.get("workspace_id"), history.get("id"), history.get("version")) != (
-            str(actor), str(workspace), str(body.request_id), body.version):
-        raise HTTPException(502, "Conversation scope changed")
-    candidate_ids = {entry["reference"]["id"] for entry in history.get("choices", [])}
-    if str(body.candidate_turn_id) not in candidate_ids:
-        raise HTTPException(409, "Candidate turn is not available in the conversation history.")
-    # Record the candidate selection bound to the objective.
-    try:
-        result = await rpc(upstream, headers, "record_clarification_candidate", {
-            "p_workspace": str(workspace), "p_actor": str(actor),
-            "p_objective": str(body.request_id), "p_intake_version": body.version,
-            "p_anchor_turn_id": str(body.anchor_turn_id),
-            "p_candidate_turn_id": str(body.candidate_turn_id),
-            "p_selection_reason": body.selection_reason,
-        }, dict)
-    except HTTPException:
-        raise
-    except (ValueError, KeyError, TypeError) as error:
-        raise HTTPException(409, "Clarification candidate selection could not be recorded") from None
-    if (result.get("objective_id"), result.get("intake_version")) != (
-            str(body.request_id), body.version):
-        raise HTTPException(502, "Clarification candidate scope changed")
-    return {
-        "id": str(body.request_id), "workspace_id": str(workspace), "actor_id": str(actor),
-        "candidate_id": result.get("candidate_id"), "anchor_turn_id": str(body.anchor_turn_id),
-        "candidate_turn_id": str(body.candidate_turn_id), "state": "candidate_selected",
-        "execution_authorized": False,
-    }
-
-
-async def retrieve_historical_candidates(upstream, headers, actor, workspace, body):
-    """Retrieve previously selected clarification candidates for an objective.
-
-    Returns the candidate selection history with corrections and
-    invalidations. Observable history only.
-    """
-    scope = {"p_workspace": str(workspace), "p_id": str(body.request_id)}
-    params = {**scope, "p_operation": "read", "p_data": None,
-              "p_request": None, "p_version": None}
-    row = await rpc(upstream, headers, "objective_intake", params, dict)
-    view = project(row, actor=actor, workspace=workspace, objective_id=body.request_id)
-    if view.get("version") != body.version:
-        raise HTTPException(409, "Objective version changed. Read the objective before retrieving history.")
-    # Read extended candidate records.
-    try:
-        records = await rpc(upstream, headers, "read_clarification_candidates_ext", {
-            "p_workspace": str(workspace), "p_actor": str(actor),
-            "p_objective": str(body.request_id), "p_intake_version": body.version,
-        }, list[dict])
-    except (HTTPException, ValueError, KeyError, TypeError):
-        records = []
-    # Read clarification history.
-    try:
-        history = await rpc(upstream, headers, "read_clarification_history", {
-            "p_workspace": str(workspace), "p_actor": str(actor),
-            "p_objective": str(body.request_id), "p_intake_version": body.version,
-        }, list[dict])
-    except (HTTPException, ValueError, KeyError, TypeError):
-        history = []
-    selected = [r for r in records if r.get("selected") and not r.get("invalidated")]
-    corrected = [r for r in records if r.get("corrected")]
-    invalidated = [r for r in records if r.get("invalidated")]
-    return {
-        "id": str(body.request_id), "workspace_id": str(workspace), "actor_id": str(actor),
-        "intake_version": body.version,
-        "selected_candidates": selected,
-        "corrected_candidates": corrected,
-        "invalidated_candidates": invalidated,
-        "clarification_history": history,
-        "execution_authorized": False,
-    }
-
-
-async def correct_candidate_selection(upstream, headers, actor, workspace, body):
-    """Correct a previous candidate selection.
-
-    Marks the previous selection as corrected and records the new
-    candidate. Released evidence is never rewritten.
-    """
-    scope = {"p_workspace": str(workspace), "p_id": str(body.request_id)}
-    params = {**scope, "p_operation": "read", "p_data": None,
-              "p_request": None, "p_version": None}
-    row = await rpc(upstream, headers, "objective_intake", params, dict)
-    view = project(row, actor=actor, workspace=workspace, objective_id=body.request_id)
-    if view.get("version") != body.version:
-        raise HTTPException(409, "Objective version changed. Read the objective before correcting a selection.")
-    # Verify the previous candidate exists.
-    try:
-        records = await rpc(upstream, headers, "read_clarification_candidates_ext", {
-            "p_workspace": str(workspace), "p_actor": str(actor),
-            "p_objective": str(body.request_id), "p_intake_version": body.version,
-        }, list[dict])
-    except (HTTPException, ValueError, KeyError, TypeError):
-        records = []
-    previous_id = str(body.previous_candidate_id) if body.previous_candidate_id else None
-    if previous_id and not any(r.get("candidate_id") == previous_id for r in records):
-        raise HTTPException(409, "Previous candidate selection not found.")
-    # Mark previous as corrected if specified.
-    if previous_id:
-        try:
-            await rpc(upstream, headers, "correct_clarification_candidate", {
-                "p_workspace": str(workspace), "p_actor": str(actor),
-                "p_objective": str(body.request_id), "p_candidate_id": previous_id,
-            }, dict)
-        except (HTTPException, ValueError, KeyError, TypeError):
-            raise HTTPException(409, "Previous candidate correction could not be recorded.")
-    # Record the new candidate selection.
-    try:
-        result = await rpc(upstream, headers, "record_clarification_candidate_ext", {
-            "p_workspace": str(workspace), "p_actor": str(actor),
-            "p_objective": str(body.request_id), "p_intake_version": body.version,
-            "p_anchor_turn_id": str(body.anchor_turn_id),
-            "p_candidate_turn_id": str(body.candidate_turn_id),
-            "p_candidate_text_digest": body.candidate_text_digest,
-            "p_candidate_text_preview": body.candidate_text_preview,
-            "p_relevance_score": body.relevance_score,
-            "p_recency_score": body.recency_score,
-            "p_semantic_score": body.semantic_score,
-            "p_ambiguity_score": body.ambiguity_score,
-            "p_combined_score": body.combined_score,
-            "p_corrected": True,
-            "p_corrects": previous_id,
-        }, dict)
-    except HTTPException:
-        raise
-    except (ValueError, KeyError, TypeError) as error:
-        raise HTTPException(409, "Corrected candidate selection could not be recorded") from None
-    if (result.get("objective_id"), result.get("intake_version")) != (
-            str(body.request_id), body.version):
-        raise HTTPException(502, "Corrected candidate scope changed")
-    return {
-        "id": str(body.request_id), "workspace_id": str(workspace), "actor_id": str(actor),
-        "candidate_id": result.get("candidate_id"), "previous_candidate_id": previous_id,
-        "state": "candidate_corrected", "execution_authorized": False,
-    }
-
-
-async def invalidate_candidate_selection(upstream, headers, actor, workspace, body):
-    """Invalidate a previous candidate selection.
-
-    Released evidence is preserved; the invalidated candidate is no longer
-    considered for execution. Objective replanning may be required.
-    """
-    scope = {"p_workspace": str(workspace), "p_id": str(body.request_id)}
-    params = {**scope, "p_operation": "read", "p_data": None,
-              "p_request": None, "p_version": None}
-    row = await rpc(upstream, headers, "objective_intake", params, dict)
-    view = project(row, actor=actor, workspace=workspace, objective_id=body.request_id)
-    if view.get("version") != body.version:
-        raise HTTPException(409, "Objective version changed. Read the objective before invalidating a selection.")
-    try:
-        await rpc(upstream, headers, "invalidate_clarification_candidate", {
-            "p_workspace": str(workspace), "p_actor": str(actor),
-            "p_objective": str(body.request_id), "p_candidate_id": str(body.candidate_id),
-            "p_reason": body.reason,
-        }, dict)
-    except HTTPException:
-        raise
-    except (ValueError, KeyError, TypeError) as error:
-        raise HTTPException(409, "Candidate invalidation could not be recorded") from None
-    # Record clarification history entry.
-    try:
-        await rpc(upstream, headers, "record_clarification_history", {
-            "p_workspace": str(workspace), "p_actor": str(actor),
-            "p_objective": str(body.request_id), "p_intake_version": body.version,
-            "p_clarification_type": "candidate_invalidation",
-            "p_anchor_turn_id": body.anchor_turn_id,
-            "p_candidate_turn_id": body.candidate_turn_id,
-            "p_answers": {},
-            "p_replanned": False,
-        }, dict)
-    except (HTTPException, ValueError, KeyError, TypeError):
-        pass
-    return {
-        "id": str(body.request_id), "workspace_id": str(workspace), "actor_id": str(actor),
-        "candidate_id": str(body.candidate_id), "reason": body.reason,
-        "state": "candidate_invalidated", "execution_authorized": False,
-    }
-
-
 async def detect_candidate_ambiguity(upstream, headers, actor, workspace, body):
     intake = await candidate_scope(upstream, headers, actor, body)
     ambiguity = []
@@ -1471,91 +1270,6 @@ async def get_clarification_history(upstream, headers, actor, workspace, body):
     return {"id": str(body.id), "workspace_id": str(workspace), "actor_id": str(actor),
             "intake_version": body.version, "history_scope": "intake_answers",
             "clarification_history": history, "history_count": len(history), "execution_authorized": False}
-
-
-async def replan_after_candidate_selection(upstream, headers, actor, workspace, body):
-    """Replan an objective after a candidate selection.
-
-    Uses the selected candidate to revise the plan while preserving
-    released evidence. Returns a revised plan for review.
-    """
-    from objective_planning import replan_after_release, propose_intake
-    scope = {"p_workspace": str(workspace), "p_id": str(body.request_id)}
-    params = {**scope, "p_operation": "read", "p_data": None,
-              "p_request": None, "p_version": None}
-    row = await rpc(upstream, headers, "objective_intake", params, dict)
-    view = project(row, actor=actor, workspace=workspace, objective_id=body.request_id)
-    if view.get("version") != body.version:
-        raise HTTPException(409, "Objective version changed. Read the objective before replanning.")
-    intake = Intake.model_validate(view.get("intake") or {})
-    # Verify the selected candidate exists.
-    try:
-        records = await rpc(upstream, headers, "read_clarification_candidates_ext", {
-            "p_workspace": str(workspace), "p_actor": str(actor),
-            "p_objective": str(body.request_id), "p_intake_version": body.version,
-        }, list[dict])
-    except (HTTPException, ValueError, KeyError, TypeError):
-        records = []
-    selected = [r for r in records if r.get("selected") and not r.get("invalidated")]
-    if not selected:
-        raise HTTPException(409, "No valid candidate selection found. Select a candidate before replanning.")
-    # Read the current plan for replanning basis.
-    plan_history = await rpc(upstream, headers, "objective_plan_review", params, dict)
-    accepted = next((p for p in plan_history.get("proposals", [])
-                     if p.get("state") == "accepted" and p.get("plan")), None)
-    if not accepted:
-        raise HTTPException(409, "No accepted plan found. Propose a plan before replanning.")
-    # Build answers from the selected candidate.
-    answers = {}
-    for sel in selected:
-        answers[sel.get("candidate_turn_id", "selected")] = sel.get("candidate_text_preview", "")
-    # Replan using the released plan and candidate answers.
-    revised = replan_after_release(intake, accepted["plan"], answers)
-    # Record the clarification history entry.
-    try:
-        await rpc(upstream, headers, "record_clarification_history", {
-            "p_workspace": str(workspace), "p_actor": str(actor),
-            "p_objective": str(body.request_id), "p_intake_version": body.version,
-            "p_clarification_type": "replan",
-            "p_anchor_turn_id": str(intake.conversation_anchor) if intake.conversation_anchor else None,
-            "p_candidate_turn_id": selected[0].get("candidate_turn_id"),
-            "p_answers": answers,
-            "p_replanned": True,
-        }, dict)
-    except (HTTPException, ValueError, KeyError, TypeError):
-        pass
-    return {
-        "id": str(body.request_id), "workspace_id": str(workspace), "actor_id": str(actor),
-        "intake_version": body.version, "replanned": True,
-        "revised_plan": revised, "based_on_candidates": len(selected),
-        "execution_authorized": False,
-    }
-    """Record upload chronology for sources attached to an objective.
-
-    Observable history only; does not grant execution authority.
-    """
-    rows = []
-    for source in sources:
-        if source.kind not in {"attachment", "document", "image", "audio", "video", "artifact"}:
-            continue
-        rows.append({
-            "workspace_id": str(workspace), "actor_id": str(actor),
-            "objective_id": str(objective_id), "source_id": str(source.id),
-            "source_kind": source.kind, "version": source.version,
-            "digest": source.digest, "size_bytes": 0, "mime": "application/octet-stream",
-        })
-    if not rows:
-        return {"recorded": 0}
-    try:
-        result = await rpc(upstream, headers, "record_objective_upload_chronology", {
-            "p_workspace": str(workspace), "p_actor": str(actor),
-            "p_rows": rows,
-        }, dict)
-    except HTTPException:
-        raise
-    except (ValueError, KeyError, TypeError):
-        return {"recorded": 0}
-    return {"recorded": len(rows)}
 
 
 async def record_project_genealogy(upstream, headers, actor, workspace, objective_id, ancestor_objective, relationship):
@@ -1680,22 +1394,14 @@ def install_objective_intake(app, credentials, authenticated_user, client):
                     return await finalize_direct_route(upstream, headers, actor, body, Intake)
                 if isinstance(body, ClarifyReleased):
                     return await clarify_after_release(upstream, headers, actor, body.workspace_id, body)
-                if isinstance(body, ClarifyCandidate):
-                    return await select_clarification_candidate(upstream, headers, actor, body.workspace_id, body)
                 if isinstance(body, (DiscoverCandidates, RankCandidates, PreviewCandidate, CompareCandidates)):
                     return await read_candidates(upstream, headers, actor, body)
-                if isinstance(body, RetrieveCandidates):
-                    return await retrieve_historical_candidates(upstream, headers, actor, body.workspace_id, body)
-                if isinstance(body, CorrectCandidate):
-                    return await correct_candidate_selection(upstream, headers, actor, body.workspace_id, body)
-                if isinstance(body, InvalidateCandidate):
-                    return await invalidate_candidate_selection(upstream, headers, actor, body.workspace_id, body)
+                if isinstance(body, (ClarifyCandidate, RetrieveCandidates, CorrectCandidate, InvalidateCandidate, ReplanCandidate)):
+                    return await review_candidates(upstream, headers, actor, body)
                 if isinstance(body, DetectAmbiguity):
                     return await detect_candidate_ambiguity(upstream, headers, actor, body.workspace_id, body)
                 if isinstance(body, GetClarificationHistory):
                     return await get_clarification_history(upstream, headers, actor, body.workspace_id, body)
-                if isinstance(body, ReplanCandidate):
-                    return await replan_after_candidate_selection(upstream, headers, actor, body.workspace_id, body)
                 if isinstance(body, (PlanHistory, Propose)):
                     return await planning_command(upstream, headers, actor, body)
                 data = None
