@@ -514,6 +514,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 Text("Earlier revision " + prior.getInt("previous_version") + " · " +
                     (prior.optJSONObject("intake")?.optString("instructions") ?: "Unavailable"))
             val contract = retained.optJSONObject("intake")
+            var revision by remember(id, version) { mutableStateOf(contract?.toString(2).orEmpty()) }
             if (contract != null && state in setOf("ready_for_planning", "clarification_required")) {
                 retained.optJSONObject("evidence_review")?.let { review ->
                     val sources = review.getJSONArray("sources").objects()
@@ -579,7 +580,6 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                             .put("request_id", UUID.randomUUID().toString()).put("intake", draft))
                     }, enabled = !pending) { Text("Prepare interpretation and reviewed follow-up") }
                 }
-                var revision by remember(id, version) { mutableStateOf(contract.toString(2)) }
                 OutlinedTextField(revision, { revision = it }, enabled = !pending,
                     label = { Text("Edit objective contract and sources") })
                 Button({
@@ -681,6 +681,11 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                     }
                 }
                 if (proposal.getString("state") == "awaiting_review" && state == "ready_for_planning") {
+                    if (proposal.has("compaction_action") && proposal.getInt("intake_version") == version && contract != null)
+                        Button({ confirmation = "apply_compaction" to proposal },
+                            enabled = !pending && revision == contract.toString(2)) {
+                            Text(proposal.getString("compaction_action"))
+                        }
                     Button({ confirmation = "accept" to proposal }, enabled = !pending) { Text("Accept plan") }
                     Button({ confirmation = "reject" to proposal }, enabled = !pending) { Text("Reject plan") }
                 }
@@ -692,6 +697,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
             title = { Text("Confirm objective action") },
             text = { Text(when (operation) {
                 "launch" -> "Authorize the exact reviewed request."
+                "apply_compaction" -> "Save a new evidence revision and review clarification answers again."
                 "accept" -> "Execution requires separate authorization."
                 else -> "This updates your saved objective or proposal."
             }) },
@@ -699,7 +705,9 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 confirmation = null
                 if (operation == "launch") executionChoice?.let { send(operation, it) }
                 else if (proposal == null) send(operation)
-                else send(operation, JSONObject().put("proposal_id", proposal.getString("id"))
+                else send(operation, JSONObject().apply {
+                    if (operation == "apply_compaction") put("request_id", UUID.randomUUID().toString())
+                }.put("proposal_id", proposal.getString("id"))
                     .put("version", proposal.getInt("intake_version")).put("digest", proposal.getString("digest"))
                     .put("confirmed", true))
             }) { Text("Confirm") } },

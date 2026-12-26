@@ -169,6 +169,7 @@ private struct IntakeSnapshot: Decodable {
         let digest, state: String
         let revision, intake_version: Int
         let review_notes: [String]?
+        let compaction_action: String?
         let plan: Plan?
     }
     struct ExecutionRoute: Decodable, Identifiable {
@@ -452,6 +453,11 @@ struct ObjectiveIntake: View {
                             if let notes = proposal.review_notes {
                                 ForEach(notes.indices, id: \.self) { index in Text(notes[index]) }
                             }
+                            if let action = proposal.compaction_action, proposal.state == "awaiting_review",
+                               view.state == "ready_for_planning", proposal.intake_version == version {
+                                Button(action) { selected = proposal; confirmation = "apply_compaction" }
+                                    .disabled(revisionText != retainedContract)
+                            }
                             ForEach(plan.requirements) { Text($0.outcome + " · " + $0.completion) }
                             ForEach(plan.tasks) { task in
                                 Text(task.id + " · " + task.deliverables.joined(separator: ", ") +
@@ -514,6 +520,10 @@ struct ObjectiveIntake: View {
                                      "digest": proposal.digest, "decision": route.decision, "seconds": seconds, "confirmed": true,
                                      "transfer_confirmed": route.transfer != nil && transferDecision == route.decision])
                     transferDecision = nil
+                } else if operation == "apply_compaction", let proposal = selected {
+                    send(operation, ["proposal_id": proposal.id.uuidString.lowercased(),
+                                     "request_id": UUID().uuidString.lowercased(), "digest": proposal.digest,
+                                     "version": proposal.intake_version, "confirmed": true])
                 } else if let proposal = selected, ["accept", "reject"].contains(operation) {
                     send(operation, ["proposal_id": proposal.id.uuidString.lowercased(),
                                      "digest": proposal.digest, "version": proposal.intake_version, "confirmed": true])
@@ -524,6 +534,7 @@ struct ObjectiveIntake: View {
             }
         } message: {
             Text(confirmation == "launch" ? "Authorize the exact reviewed request." :
+                 confirmation == "apply_compaction" ? "Save a new evidence revision and review clarification answers again." :
                  confirmation == "accept" ? "Execution requires separate authorization." : "This updates the saved objective or proposal.")
         }
         .onChange(of: workspace) { _, _ in

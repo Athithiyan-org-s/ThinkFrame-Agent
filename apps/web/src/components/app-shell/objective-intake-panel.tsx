@@ -28,6 +28,7 @@ type Intake = {
 };
 type Proposal = {
   review_notes?: string[];
+  compaction_action?: string;
   id: string; digest: string; intake_version: number; revision: number; state: string;
   plan: {
     recommended_route?: { provider: string; model: string; reason: string };
@@ -136,7 +137,7 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
         setOptions([]);
         setSource({ kind: 'document', id: '', version: '', digest: '', ordinal: '' });
         setAnswers({});
-        if (operation === 'read' || operation === 'revise' || operation === 'cancel') {
+        if (['read', 'revise', 'cancel', 'apply_compaction'].includes(operation)) {
           const history = await call('plans');
           if (!controller.signal.aborted) {
             setProposals(history.proposals);
@@ -345,7 +346,7 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
       {open.model_assessment && <p role="status">Interpretation · {open.model_assessment.model} {label(open.model_assessment.state)}</p>}
       {open.intake?.continue_after_interpretation && <p>Interpretation is the first step. Review the released result, then authorize each graph operation separately. All steps share this objective’s budget.</p>}
       {open.evidence_review && open.intake && <EvidenceAssignments
-        key={workspace + ':' + id + ':' + open.version} review={open.evidence_review}
+        key={'assign:' + workspace + ':' + id + ':' + open.version} review={open.evidence_review}
         disabled={busy || contract !== undefined || revisionText !== undefined || !!source.id}
         save={source_assignments => void send('revise', { version: open.version, intake: open.intake,
           source_assignments, request_id: crypto.randomUUID() })} />}
@@ -507,7 +508,17 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
         <summary>Plan {proposal.revision} · {label(proposal.state)}{proposal.plan ? ' · ' + label(proposal.plan.strategy) : ''}</summary>
         {proposal.plan && <>
           {proposal.review_notes && <details><summary>Assignments, evidence and authorization</summary>
-            <ul>{proposal.review_notes.map((note, i) => <li key={i}>{note}</li>)}</ul></details>}
+            <ul>{proposal.review_notes.map((note, i) => <li key={i}>{note}</li>)}</ul>
+            {proposal.compaction_action && proposal.state === 'awaiting_review' &&
+              open.state === 'ready_for_planning' && proposal.intake_version === open.version &&
+              <button type="button" disabled={busy || contract !== undefined || revisionText !== undefined || !!source.id}
+                onClick={() => {
+                  if (window.confirm('Save this evidence change as a new revision? Review clarification answers again and propose a new plan.')) {
+                    void send('apply_compaction', { version: open.version, request_id: crypto.randomUUID(),
+                      proposal_id: proposal.id, digest: proposal.digest, confirmed: true });
+                  }
+                }}>{proposal.compaction_action}</button>}
+          </details>}
           <ul>{proposal.plan.requirements.map((item) => <li key={item.id}>{item.outcome} · {item.completion}</li>)}</ul>
           <ul>{proposal.plan.tasks.map((task) => <li key={task.id}>{task.id} covers {task.deliverables.join(', ')}
             {task.after.length ? ' after ' + task.after.join(', ') : ''}</li>)}</ul>
@@ -563,14 +574,14 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
           }}>{operation === 'accept' ? 'Accept plan' : 'Reject plan'}</button>)}
       </details>)}
       {open.state === 'ready_for_planning' &&
-        <ObjectiveRun blocker={open.tool_run_blocker} key={workspace + ':' + id + ':' + open.version}
+        <ObjectiveRun blocker={open.tool_run_blocker} key={'run:' + workspace + ':' + id + ':' + open.version}
           workspace={workspace} objective={id} version={open.version} />}
       <LocalRoute planning={busy} propose={() => void send('propose', {
         proposal_id: crypto.randomUUID(), version: open.version,
-      })} key={workspace + ':' + id + ':' + open.version} workspace={workspace} objective={id} version={open.version} />
+      })} key={'route:' + workspace + ':' + id + ':' + open.version} workspace={workspace} objective={id} version={open.version} />
       <SandboxPermission key={workspace} workspace={workspace} />
       {open.intake && ['ready_for_planning', 'clarification_required'].includes(open.state) &&
-        <ObjectiveResults key={workspace + ':' + id + ':' + open.version}
+        <ObjectiveResults key={'results:' + workspace + ':' + id + ':' + open.version}
           workspace={workspace} objective={id} version={open.version} />}
     </>}
   </details>;

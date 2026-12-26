@@ -431,6 +431,7 @@ function objectiveIntake(){
       (result.execution.cancellation_requested?" · cancellation requested":""));
     if(result.execution?.graph_revision)text(view,"Graph revision "+result.execution.graph_revision+" · active jobs "+result.execution.graph_active+(result.execution.graph_open?" · open":" · closed"));
     for(const prior of result.intake_history??[])details(view,"Earlier revision "+prior.previous_version,prior.intake??{state:"unavailable"});
+    let unsavedContract=()=>false;
     if(result.intake)text(view,result.intake.instructions);
     if(result.intake&&["ready_for_planning","clarification_required"].includes(result.state)){
       const review=result.evidence_review;
@@ -486,6 +487,7 @@ function objectiveIntake(){
           await refresh();
         });
       const editor=document.createElement("textarea");editor.value=JSON.stringify(result.intake,null,2);
+      unsavedContract=()=>editor.value!==JSON.stringify(result.intake,null,2);
       text(view,"Edit objective contract including sources and deliverables","label").append(editor);
       button(view,"Save new revision",async()=>{
         if(id.value!==result.id||!window.confirm("Replace this revision and require fresh review?"))return;
@@ -543,6 +545,16 @@ function objectiveIntake(){
         review:proposal.review_notes, strategy:proposal.plan?.strategy,operations:proposal.plan?.route_graph,requirements:proposal.plan?.requirements,tasks:proposal.plan?.tasks,
         routes:proposal.plan?.routes,capabilities:proposal.plan?.capabilities,blockers:proposal.plan?.blockers,
       });
+      if(proposal.compaction_action&&proposal.state==="awaiting_review"&&result.state==="ready_for_planning"&&
+          proposal.intake_version===result.version)
+        button(view,proposal.compaction_action,async()=>{
+          if(!sameObjective())return;
+          if(unsavedContract()){status.textContent="Save or discard the edited objective first.";return;}
+          if(!window.confirm("Save this evidence change as a new revision and review clarification answers again?"))return;
+          await request("apply_compaction",{version:result.version,request_id:uuid(),proposal_id:proposal.id,
+            digest:proposal.digest,confirmed:true});
+          await refresh();
+        });
       if(proposal.state==="accepted"&&proposal.plan&&!proposal.plan.blockers.length)
         button(view,"Review exact execution",async()=>{
           if(id.value!==result.id)throw Error();

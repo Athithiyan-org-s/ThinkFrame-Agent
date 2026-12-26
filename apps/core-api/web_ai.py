@@ -2111,6 +2111,12 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 if values['confirm'] != 'yes':
                     raise HTTPException(403, 'Confirm exact local execution')
                 body.update(decision=values['decision'], confirmed=True)
+        elif operation == 'apply_compaction':
+            exact(values, 'op', 'id', 'version', 'proposal_id', 'digest', 'request_id', 'confirm')
+            if values['confirm'] != 'yes':
+                raise HTTPException(403, 'Confirm the evidence revision')
+            body.update(proposal_id=uid(values['proposal_id']), request_id=uid(values['request_id']),
+                        version=integer(values['version'], 1, 14), digest=values['digest'], confirmed=True)
         elif operation in ('propose', 'accept', 'reject'):
             fields = ('op', 'id', 'version', 'proposal_id')
             exact(values, *fields, *(() if operation == 'propose' else ('digest', 'confirm')))
@@ -2445,6 +2451,13 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                                 + '<label><input type="checkbox" name="confirm" value="yes" required>Confirm exact execution</label>',
                                 'Authorize execution')
             if proposal['state'] == 'awaiting_review' and result['state'] == 'ready_for_planning':
+                if proposal.get('compaction_action') and proposal.get('intake_version') == version:
+                    content += action(request, path, fields_for('apply_compaction') + with_version
+                                      + hidden('request_id', str(uuid4())) + hidden('proposal_id', proposal['id'])
+                                      + hidden('digest', proposal['digest'])
+                                      + '<label><input type="checkbox" name="confirm" value="yes" required>'
+                                        'Save as a new revision and review clarification answers again</label>',
+                                      proposal['compaction_action'])
                 for op in ('accept', 'reject'):
                     content += action(request, path, fields_for(op) + with_version + hidden('proposal_id', proposal['id'])
                                       + hidden('digest', proposal['digest'])

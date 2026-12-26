@@ -206,3 +206,48 @@ it('binds an optional review note to its release, enforces UTF-8 bytes and refre
   });
   expect(fetcher).toHaveBeenCalledTimes(4);
 });
+
+it.each(['save', 'edited', 'stale'] as const)('binds proposed evidence changes to the reviewed revision (%s)', async mode => {
+  const id = '22222222-2222-4222-8222-222222222222';
+  const current = { workspace_id: workspace, id, execution_authorized: false };
+  const intake = { instructions: 'Compare sources', missing_inputs: [], sources: [] };
+  const view = { ...current, version: 4, state: 'ready_for_planning', intake, answers: {} };
+  const proposal = {
+    id: '33333333-3333-4333-8333-333333333333', state: 'awaiting_review', digest: 'a'.repeat(64),
+    revision: 1, intake_version: mode === 'stale' ? 3 : 4, compaction_action: 'Use all proposed excerpts',
+    review_notes: ['Source 1 keeps 525 characters and omits 275.'],
+    plan: { tasks: [], strategy: 'direct', routes: [], requirements: [], blockers: ['exact_source_review_required'],
+      capabilities: { local_text: 'unknown', gemini: 'unavailable' } },
+  };
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json(view))
+    .mockResolvedValueOnce(Response.json({ ...current, proposals: [proposal] }))
+    .mockResolvedValueOnce(Response.json({ ...view, version: 5 }))
+    .mockResolvedValueOnce(Response.json({ ...current, proposals: [] }));
+  vi.stubGlobal('fetch', fetcher);
+  vi.stubGlobal('confirm', vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true));
+  render(<ObjectiveIntakePanel workspace={workspace} />);
+  change(screen.getByLabelText('Saved objective ID'), id);
+  fireEvent.click(screen.getByText('Read objective and history'));
+  await screen.findByText(proposal.review_notes[0]);
+  if (mode === 'stale') {
+    expect(screen.queryByText(proposal.compaction_action)).not.toBeInTheDocument();
+    return;
+  }
+  const button = screen.getByText(proposal.compaction_action);
+  if (mode === 'edited') {
+    change(screen.getByLabelText('Full objective JSON'), '{"instructions":"Unsaved draft"}');
+    expect(button).toBeDisabled();
+    return;
+  }
+  fireEvent.click(button);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  fireEvent.click(button);
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(4));
+  expect(JSON.parse(fetcher.mock.calls[2][1].body)).toEqual({
+    operation: 'apply_compaction', id, workspace_id: workspace, version: 4, request_id: expect.any(String),
+    proposal_id: proposal.id, digest: proposal.digest, confirmed: true,
+  });
+  expect(JSON.parse(fetcher.mock.calls[3][1].body).operation).toBe('plans');
+  expect(screen.queryByText(proposal.compaction_action)).not.toBeInTheDocument();
+});
