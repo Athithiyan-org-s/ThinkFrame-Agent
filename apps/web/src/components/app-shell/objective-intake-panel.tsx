@@ -73,8 +73,11 @@ function LocalTextDraft({ save, busy }: { save: (fields: Record<string, string>)
   const [task, setTask] = useState('summary');
   const [original, setOriginal] = useState('');
   const [revised, setRevised] = useState('');
-  const diff = task === 'line_diff' || task === 'revision_report';
-  const remaining = diff ? 495 - original.length - revised.length : 512 - original.length;
+  const diff = ['line_diff', 'revision_report', 'revision_report_sha256'].includes(task);
+  const separator = '\n--- revised ---\n';
+  const versions = (original + separator + revised).split(separator);
+  const ambiguous = diff && (versions.length !== 2 || versions[0] !== original || versions[1] !== revised);
+  const remaining = diff ? 495 - Array.from(original).length - Array.from(revised).length : 512 - Array.from(original).length;
   return <details>
     <summary>Local text tools</summary>
     <fieldset disabled={busy}>
@@ -83,11 +86,13 @@ function LocalTextDraft({ save, busy }: { save: (fields: Record<string, string>)
         <option value="summary">Counts and SHA-256</option><option value="text_stats">Counts</option>
         <option value="sha256">SHA-256</option><option value="line_diff">Compare lines</option>
         <option value="revision_report">Revision report (counts and line changes)</option>
+        <option value="revision_report_sha256">Revision report with SHA-256 for both versions</option>
       </select></label>
-      <label>Original text<textarea value={original} maxLength={512} onChange={e => setOriginal(e.target.value)} /></label>
-      {diff && <label>Revised text<textarea value={revised} maxLength={495} onChange={e => setRevised(e.target.value)} /></label>}
+      <label>Original text<textarea value={original} maxLength={1024} onChange={e => setOriginal(e.target.value)} /></label>
+      {diff && <label>Revised text<textarea value={revised} maxLength={990} onChange={e => setRevised(e.target.value)} /></label>}
       <p>{remaining} characters left. Line endings use LF. Saving does not run tools.</p>
-      <button type="button" disabled={remaining < 0 || !original.trim() || (diff && !revised.trim())}
+      {ambiguous && <p role="alert">Remove the reserved --- revised --- separator from the text before comparing.</p>}
+      <button type="button" disabled={ambiguous || remaining < 0 || !original.trim() || (diff && !revised.trim())}
         onClick={() => save(diff ? { task, original, revised } : { task, original })}>Save local text task</button>
     </fieldset>
   </details>;

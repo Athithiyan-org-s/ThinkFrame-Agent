@@ -394,8 +394,12 @@ private struct LocalTextDraft: View {
     @State private var revised = ""
 
     var body: some View {
-        let diff = task == "line_diff" || task == "revision_report"
-        let remaining = (diff ? 495 - revised.unicodeScalars.count : 512) - original.unicodeScalars.count
+        let diff = ["line_diff", "revision_report", "revision_report_sha256"].contains(task)
+        let first = original.replacingOccurrences(of: "\r\n", with: "\n")
+        let second = revised.replacingOccurrences(of: "\r\n", with: "\n")
+        let separator = "\n--- revised ---\n"
+        let ambiguous = diff && (first + separator + second).components(separatedBy: separator) != [first, second]
+        let remaining = (diff ? 495 - second.unicodeScalars.count : 512) - first.unicodeScalars.count
         DisclosureGroup("Local text tools") {
             Picker("Task", selection: $task) {
                 Text("Counts and SHA-256").tag("summary")
@@ -403,15 +407,17 @@ private struct LocalTextDraft: View {
                 Text("SHA-256").tag("sha256")
                 Text("Compare lines").tag("line_diff")
                 Text("Revision report (counts and line changes)").tag("revision_report")
+                Text("Revision report with SHA-256 for both versions").tag("revision_report_sha256")
             }
             TextField("Original text", text: $original, axis: .vertical)
             if diff { TextField("Revised text", text: $revised, axis: .vertical) }
             Text("\(remaining) characters left. Line endings use LF. Saving does not run tools.")
+            if ambiguous { Text("Remove the reserved --- revised --- separator from the text before comparing.") }
             Button("Save local text task") {
-                var values: [String: Any] = ["original": original, "task": task]
-                if diff { values["revised"] = revised }
+                var values: [String: Any] = ["original": first, "task": task]
+                if diff { values["revised"] = second }
                 save(values)
-            }.disabled(remaining < 0 || original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+            }.disabled(ambiguous || remaining < 0 || original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                        (diff && revised.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
         }.autocorrectionDisabled()
     }

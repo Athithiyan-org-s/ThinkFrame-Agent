@@ -273,12 +273,12 @@ class Submit(Command):
 class SaveToolDraft(Command):
     """Expand text-only shortcuts into the same saved contract as advanced intake."""
     operation: Literal["save_tool_draft"]
-    task: Literal["summary", "sha256", "text_stats", "line_diff", "revision_report"]
+    task: Literal["summary", "sha256", "text_stats", "line_diff", "revision_report", "revision_report_sha256"]
     original: str = Field(min_length=1, max_length=512, repr=False)
     revised: str | None = Field(default=None, min_length=1, max_length=512, repr=False)
 
     def submission(self) -> Submit:
-        if (self.task in ("line_diff", "revision_report")) != (self.revised is not None):
+        if (self.task in ("line_diff", "revision_report", "revision_report_sha256")) != (self.revised is not None):
             raise ValueError("Only a comparison takes revised text")
         original = self.original.replace("\r\n", "\n")
         revised = self.revised.replace("\r\n", "\n") if self.revised is not None else None
@@ -297,13 +297,20 @@ class SaveToolDraft(Command):
             "line_diff": ("Compare text versions", "Count added, removed and unchanged lines."),
         }
         outputs = []
-        if self.task == "revision_report" and revised is not None:
+        if self.task in ("revision_report", "revision_report_sha256") and revised is not None:
             for key, value in (("original", original), ("revised", revised)):
                 outputs.append(RequestedDeliverable(
                     id=key, outcome=f"Counts for {key} text",
                     completion=f"Count bytes, characters, lines and words in the {key} text.",
                     operation=ToolOutput(action="tool", tool="text_stats", input=value),
                 ))
+            if self.task == "revision_report_sha256":
+                for key, value in (("original", original), ("revised", revised)):
+                    outputs.append(RequestedDeliverable(
+                        id=f"{key}_sha256", outcome=f"SHA-256 for {key} text",
+                        completion=f"Hash the LF-normalized UTF-8 bytes of the {key} text.",
+                        operation=ToolOutput(action="tool", tool="sha256", input=value),
+                    ))
             tasks = ("line_diff",)
         elif self.task == "summary":
             tasks = ("text_stats", "sha256")

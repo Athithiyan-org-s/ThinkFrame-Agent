@@ -44,6 +44,12 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Revision reports with SHA-256.** All five
+clients can request a separate digest for each version. The comparison
+waits for both counts and both digests. Saving a draft leaves execution
+and publication subject to separate review. See the
+[implementation and checks](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--revision-reports-with-sha-256).
+
 **2026-12-27 · In Progress · Text result verification.** Reviewed text
 results and workflow checkpoints now require counts and digests that match
 their inputs. Comparison summaries identify changed line ranges without

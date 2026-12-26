@@ -1,4 +1,5 @@
 """Exercise the caller API with private storage and tool receipts simulated."""
+from hashlib import sha256
 import json
 from uuid import uuid4
 
@@ -36,7 +37,10 @@ def test_limits_and_existing_shortcuts():
     assert [(d.operation.tool, d.after) for d in pair] == [("text_stats", []), ("sha256", [])]
 
 
-def test_review_revision_and_refuse_disputed_publish(monkeypatch):
+@pytest.mark.parametrize("task", ["revision_report", "revision_report_sha256"])
+def test_review_revision_and_refuse_disputed_publish(monkeypatch, task):
+    expanded = task == "revision_report_sha256"
+    size = 5 if expanded else 3
     monkeypatch.setenv("SUPABASE_URL", "http://127.0.0.1:54321")
     monkeypatch.setenv("SUPABASE_PUBLIC_KEY", "sb_publishable_fixture")
     objective = dict(SCOPE, actor_id=ACTOR, state="ready_for_planning", version=1, cancelled_at=None)
@@ -47,7 +51,7 @@ def test_review_revision_and_refuse_disputed_publish(monkeypatch):
                     deadline="2026-12-26T11:02:00Z", finished_at="2026-12-26T11:01:00Z", steps=[], events=[])
     snapshot = dict(SCOPE, actor_id=ACTOR, version=1, owner=True, permissions={}, request=request,
                     workers=dict(ready_workers=1, busy_workers=0, observed_at=WHEN), activity=activity,
-                    dispatch_markers=3, recorded_steps=3, timeline=[])
+                    dispatch_markers=size, recorded_steps=size, timeline=[])
     rows, calls = [], []
 
     def respond(req):
@@ -76,17 +80,22 @@ def test_review_revision_and_refuse_disputed_publish(monkeypatch):
         return httpx.Response(200, json=value)
 
     with TestClient(create_app(httpx.MockTransport(respond)), headers={"Authorization": "Bearer fixture"}) as api:
-        response = api.post(PATH, json=DRAFT)
+        response = api.post(PATH, json=dict(DRAFT, task=task))
         assert response.status_code == 200, response.text
         view = response.json()
         assert view["execution_authorized"] is False and view["tool_run_blocker"] is None
         assert calls.count("objective_intake") == 1 and "objective_tool_review" not in calls
         assert view["intake"]["privacy"] == "local_only"
         outputs = view["intake"]["deliverables"]
-        assert [o["operation"]["input"] for o in outputs] == ["a\nb", "b c d", "a\nb\n--- revised ---\nb c d"]
-        assert outputs[-1]["after"] == ["original", "revised"]
-        results = [dict(words=2, characters=3, lines=2, bytes=3), dict(words=3, characters=5, lines=1, bytes=5),
-                   dict(added=1, removed=2, unchanged=0)]
+        versions = ["a\nb", "b c d"]
+        inputs = versions * (2 if expanded else 1) + ["a\nb\n--- revised ---\nb c d"]
+        assert [o["operation"]["input"] for o in outputs] == inputs
+        assert outputs[-1]["after"] == [o["id"] for o in outputs[:-1]]
+        results = [dict(words=2, characters=3, lines=2, bytes=3), dict(words=3, characters=5, lines=1, bytes=5)]
+        if expanded:
+            assert [o["id"] for o in outputs[2:4]] == ["original_sha256", "revised_sha256"]
+            results.extend(dict(sha256=sha256(text.encode()).hexdigest()) for text in versions)
+        results.append(dict(added=1, removed=2, unchanged=0))
         common = dict(scope, plan_id=PLAN, version=1, status="draft", created_at=WHEN)
         outcomes = []
         for i, (output, result) in enumerate(zip(outputs, results, strict=True)):
@@ -101,7 +110,7 @@ def test_review_revision_and_refuse_disputed_publish(monkeypatch):
                 content=dict(success, objective_version=1, step_id=key, result=result)))
             outcomes.append(dict(success, deliverable_id=key, artifact_id=identity, digest=digest))
         rows.append(dict(common, id=str(uuid4()), title="Summary", artifact_kind="final", content_digest="a"*64,
-            content=dict(plan_id=PLAN, objective_id=ROOT, objective_version=1, steps_total=3, steps_succeeded=3,
+            content=dict(plan_id=PLAN, objective_id=ROOT, objective_version=1, steps_total=size, steps_succeeded=size,
                          deliverable_outcomes=outcomes, step_artifacts_saved=True, execution_complete=True)))
         read = dict(SCOPE, operation="review_tools", version=1)
         response = api.post(PATH, json=read)
@@ -110,18 +119,24 @@ def test_review_revision_and_refuse_disputed_publish(monkeypatch):
         assert final["publishable"] and "Net change · +1 word · +2 characters · -1 line · +2 bytes" in final["answer"]
         assert "b c d" not in final["answer"]
         assert "Original lines 1–2 → revised line 1" in final["answer"]
+        if expanded:
+            assert "LF-normalized UTF-8 text differs." in final["answer"]
+            assert all(r["sha256"] in final["answer"] for r in results[2:4])
+            rows[2]["content"]["result"], rows[3]["content"]["result"] = results[3], results[2]
+            assert "results" not in api.post(PATH, json=read).json()["tool_review"]
+            rows[2]["content"]["result"], rows[3]["content"]["result"] = results[2], results[3]
         # A structurally plausible comparison with matching line totals can
         # nevertheless claim an unchanged line that the inputs do not share.
-        results[2].update(added=0, removed=1, unchanged=1)
+        results[-1].update(added=0, removed=1, unchanged=1)
         assert "results" not in api.post(PATH, json=read).json()["tool_review"]
         command = dict(read, operation="publish_tool_result", plan_id=PLAN, artifact_id=final["id"],
                        artifact_version=1, digest=final["digest"], confirmed=True)
         assert api.post(PATH, json=command).status_code == 502
         assert "publish_reviewed_tool_result" not in calls
-        results[2].update(added=1, removed=2, unchanged=0)
-        results[2]["removed"] = 1
+        results[-1].update(added=1, removed=2, unchanged=0)
+        results[-1]["removed"] = 1
         assert "results" not in api.post(PATH, json=read).json()["tool_review"]
-        results[2]["removed"] = 2
+        results[-1]["removed"] = 2
         # Both counters completed, but the timing receipts were swapped.
         snapshot["timeline"][0]["duration_ms"], snapshot["timeline"][1]["duration_ms"] = 1, 0
         assert api.post(PATH, json=command).status_code == 502

@@ -277,22 +277,28 @@ it.each(['accepted', 'superseded', 'stale'])('scopes local settlement summaries 
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
 
-it('saves both revision inputs for review without dispatching a tool', async () => {
+it.each(['revision_report', 'revision_report_sha256'])('saves %s inputs without dispatching a tool', async task => {
   const fetcher = vi.fn().mockResolvedValue(new Response(null, { status: 409 }));
   vi.stubGlobal('fetch', fetcher);
   render(<ObjectiveIntakePanel workspace={workspace} />);
-  change(screen.getByLabelText('Task'), 'revision_report');
+  change(screen.getByLabelText('Task'), task);
   const save = screen.getByText('Save local text task');
   change(screen.getByLabelText('Original text'), 'Before');
   expect(save).toBeDisabled();
   change(screen.getByLabelText('Revised text'), 'x'.repeat(490));
   expect(save).toBeDisabled();
+  change(screen.getByLabelText('Revised text'), 'one\n--- revised ---\ntwo');
+  expect(save).toBeDisabled();
+  expect(screen.getByText(/Remove the reserved/)).toBeInTheDocument();
+  expect(fetcher).not.toHaveBeenCalled();
+  change(screen.getByLabelText('Revised text'), '🌲'.repeat(489));
+  expect(save).toBeEnabled();
   change(screen.getByLabelText('Revised text'), 'After');
   fireEvent.click(save);
   await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
   expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({
     id: expect.any(String), workspace_id: workspace, operation: 'save_tool_draft',
-    task: 'revision_report', original: 'Before', revised: 'After',
+    task, original: 'Before', revised: 'After',
   });
 });
 

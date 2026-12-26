@@ -1,5 +1,6 @@
 """Claim-to-artifact exercise with simulated PostgREST and framed sandbox IO."""
 import asyncio
+from hashlib import sha256
 import json
 from types import SimpleNamespace
 from uuid import uuid4
@@ -14,7 +15,7 @@ from objective_intake import SaveToolDraft, stored_intake
 
 
 @pytest.mark.parametrize("scenario", ["success", "before_write", "lost_reply", "partial", "text", "interpret",
-                                      "report", "blocked", "missing_draft", "wrong_counts"])
+                                      "report", "blocked", "missing_draft", "wrong_counts", "digests"])
 def test_tool_wave(monkeypatch, scenario):
     worker = uuid4()
     job = SimpleNamespace(id=uuid4(), workspace_id=uuid4(), actor_id=uuid4(), resource_id=uuid4(), fence=2)
@@ -24,10 +25,14 @@ def test_tool_wave(monkeypatch, scenario):
         dict(id=key, outcome="Count " + key, completion="Return count",
              operation=dict(action="tool", tool="text_stats", input=key)) for key in ("a", "b")
     ])
-    report = scenario in ("report", "blocked", "missing_draft")
+    report = scenario in ("report", "blocked", "missing_draft", "digests")
+    parents = ["original", "revised"]
+    if scenario == "digests":
+        parents.extend(["original_sha256", "revised_sha256"])
     if report:
         draft = SaveToolDraft(workspace_id=job.workspace_id, id=job.resource_id, operation="save_tool_draft",
-                              task="revision_report", original="a", revised="b")
+                              task="revision_report_sha256" if scenario == "digests" else "revision_report",
+                              original="a", revised="b")
         intake = stored_intake(draft.submission().intake)
     if scenario == "interpret":
         intake["interpretation_only"] = True
@@ -40,7 +45,7 @@ def test_tool_wave(monkeypatch, scenario):
         return dict(cpu_count=2, ram_free_mb=512, sandbox_ready=True)
 
     async def discover(self):
-        return [{"name": name, "source": "rust"} for name in ("text_stats", "line_diff")]
+        return [{"name": name, "source": "rust"} for name in ("text_stats", "line_diff", "sha256")]
 
     async def connect(_):
         if scenario == "before_write" or (scenario == "partial" and writes):
@@ -58,8 +63,10 @@ def test_tool_wave(monkeypatch, scenario):
             error = None
             if scenario == "wrong_counts":
                 data["words"] = 9
+            if request["name"] == "sha256":
+                data = {"sha256": sha256(request["input"].encode()).hexdigest()}
             if request["name"] == "line_diff":
-                assert set(receipts) == {"original", "revised"} and "record_fan_in_result" in calls
+                assert set(receipts) == set(parents) and "record_fan_in_result" in calls
                 data = dict(added=1, removed=1, unchanged=0)
             elif scenario == "blocked" and request["input"] == "a":
                 data, error = None, "INVALID_INPUT"
@@ -98,7 +105,7 @@ def test_tool_wave(monkeypatch, scenario):
                 retries.append(p["p_step"])
                 row.update(allowed=True)
         elif name == "record_delegation":
-            assert p["p_child_steps"] == ["original", "revised"] and p["p_parent_step_id"] == "line_diff"
+            assert p["p_child_steps"] == parents and p["p_parent_step_id"] == "line_diff"
             row.update(delegation_id=str(uuid4()), delegation_id_str=p["p_delegation_id"], delegation_type="synthesis")
         elif name == "record_fan_in_result":
             assert {c["step_id"]: c["receipt_id"] for c in p["p_child_results"]} == receipts
@@ -153,19 +160,19 @@ def test_tool_wave(monkeypatch, scenario):
     if scenario in ("text", "interpret"):
         assert result["status"] == "limited" and calls == ["read_claimed_aai_objective"]
         return
-    success = scenario in ("success", "report")
+    success = scenario in ("success", "report", "digests")
     assert result["status"] == "executed" and result["execution"]["success"] is success
-    assert len(writes) == len(markers) == {"before_write": 0, "partial": 1, "report": 3}.get(scenario, 2)
+    assert len(writes) == len(markers) == {"before_write": 0, "partial": 1, "report": 3, "digests": 5}.get(scenario, 2)
     assert len(retries) == {"before_write": 2, "partial": 1}.get(scenario, 0)
     assert len(artifacts) == 1 and artifacts[0]["p_provenance"]["claim"] == binding
     final = artifacts[0]["p_content"]
     assert final["objective_version"] == 3 and final["steps_total"] == len(intake["deliverables"])
     assert {item["deliverable_id"]: item["artifact_id"] for item in final["deliverable_outcomes"]} == drafts
-    assert final["steps_succeeded"] == {"partial": 1, "success": 2, "report": 3, "blocked": 1}.get(scenario, 0)
-    assert calls.count("manage_aai_capability_fence") == (4 if report else 2)
+    assert final["steps_succeeded"] == {"partial": 1, "success": 2, "report": 3, "digests": 5, "blocked": 1}.get(scenario, 0)
+    assert calls.count("manage_aai_capability_fence") == (6 if scenario == "digests" else 4 if report else 2)
     if not success:
         assert result["execution"]["evaluation"]["recovery"]["state"] == "review"
     if scenario == "blocked":
         assert "line_diff" not in markers and final["deliverable_outcomes"][-1]["step_status"] == "skipped"
-    if scenario == "report":
+    if scenario in ("report", "digests"):
         assert writes[-1] == "a\n--- revised ---\nb"

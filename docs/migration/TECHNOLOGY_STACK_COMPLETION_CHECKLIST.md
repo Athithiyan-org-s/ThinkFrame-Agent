@@ -2148,3 +2148,38 @@ ranges. The existing text projections carry the result to the five clients.
 sandbox recurrence over 3,969 pairs of short sequences, 512-line cases,
 workflow restoration and rejection of disputed publication. Worker tests
 used framed synthetic responses. Live Rust sandbox acceptance remains open.
+
+## PR #90 · Revision reports with SHA-256
+
+2026-12-27 · In Progress · AAI-02–09 · S2-01, S5-01, S5-02, S5-05, S7-01–04
+
+The goal was to distinguish two versions even when their counts agree.
+The new opt-in draft requests two text counts and two SHA-256 digests over
+the LF-normalized UTF-8 versions. Line comparison depends on all four
+receipts. The existing report still requests only counts and line comparison.
+The tool registry, permission policy, request limits and publication process
+are unchanged. Next.js, Python web, Tauri, SwiftUI and Compose use the same
+Core API contract. Supplementary Unicode characters count once toward the
+495-character combined limit.
+
+After the receipt checks in `702d70d9`, the Core API image needs
+`text_evidence.py`. This update adds it to both explicit build lists. A
+regression test checks the local imports of all copied Core API modules.
+Both Core API and Python web started locally from isolated copies of their
+listed Python files. No container image was built.
+
+The local Core API suite passed 1,305 tests and 34 subtests including the
+Chromium check, with 10 warnings. All 44 web objective tests passed. TypeScript
+checks covered the Next.js panel and Tauri project. An isolated desktop UI
+test used simulated IPC to check ambiguous separators, emoji limits, and
+saving without dispatch. SwiftUI and Compose received source review only.
+
+A disposable PostgreSQL run replayed the 370 staged sources with the local
+fixtures described in [offline database replay](#pr-90--offline-database-replay).
+The worker used synthetic framed tool replies and local SQL functions through
+a temporary adapter. A five-step report reached workspace publication inside
+a rolled-back transaction. An interruption after both counts produced a
+separately reviewed recovery draft. Recovery requested only the two digests
+and the comparison, and the combined view confirmed five results across
+five writes. No hosted changes, external model calls or live Rust execution.
+Native builds, device checks, GPU, multi-host recovery and release gates remain open.

@@ -2045,8 +2045,9 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                          + '<option value="summary">Counts and SHA-256</option><option value="text_stats">Counts</option>'
                          + '<option value="sha256">SHA-256</option><option value="line_diff">Compare lines</option>'
                          + '<option value="revision_report">Revision report (counts and line changes)</option>'
-                         + '</select></label>' + area('Original text', 'original', 512)
-                         + '<label>Revised text for comparison or report<textarea name="revised" maxlength="495"></textarea></label>'
+                         + '<option value="revision_report_sha256">Revision report with SHA-256 for both versions</option>'
+                         + '</select></label>' + area('Original text', 'original', 1024)
+                         + '<label>Revised text for comparison or report<textarea name="revised" maxlength="990"></textarea></label>'
                          + '<p>512 characters or 495 combined for comparison. Line endings use LF. Saving does not run tools.</p>'
                          + '<p>Draft ID <code>' + e(draft) + '</code></p></fieldset>', 'Save local text task')
                 + action(request, path, hidden('op', 'submit') + hidden('id', identity)
@@ -2091,9 +2092,13 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                               'missing_inputs': [{'id': 'details', 'question': question}] if question else []}
         elif operation == 'save_tool_draft':
             exact(values, 'op', 'id', 'task', 'original', 'revised')
-            body.update(task=values['task'], original=values['original'])
-            if values['revised']:
-                body['revised'] = values['revised']
+            original = values['original'].replace('\r\n', '\n')
+            revised = values['revised'].replace('\r\n', '\n')
+            if len(original) + len(revised) > (495 if revised else 512):
+                invalid()
+            body.update(task=values['task'], original=original)
+            if revised:
+                body['revised'] = revised
         elif operation == 'revise':
             try:
                 contract = json.loads(values['contract'])

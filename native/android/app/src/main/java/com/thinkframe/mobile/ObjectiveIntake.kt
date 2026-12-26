@@ -184,21 +184,32 @@ private fun LocalTextDraft(enabled: Boolean, save: (JSONObject) -> Unit) {
     var revised by remember { mutableStateOf("") }
     Button({ open = !open }, enabled = enabled) { Text(if (open) "Hide text tools" else "Local text tools") }
     if (!open) return
-    val diff = task == "line_diff" || task == "revision_report"
-    val remaining = (if (diff) 495 - revised.length else 512) - original.length
+    val diff = task in listOf("line_diff", "revision_report", "revision_report_sha256")
+    fun units(text: String) = text.codePointCount(0, text.length)
+    val separator = "\n--- revised ---\n"
+    val ambiguous = diff && (original + separator + revised).split(separator) != listOf(original, revised)
+    val remaining = (if (diff) 495 - units(revised) else 512) - units(original)
     for ((key, label) in listOf("summary" to "Counts and SHA-256", "text_stats" to "Counts",
         "sha256" to "SHA-256", "line_diff" to "Compare lines",
-        "revision_report" to "Revision report (counts and line changes)")) {
+        "revision_report" to "Revision report (counts and line changes)",
+        "revision_report_sha256" to "Revision report with SHA-256 for both versions")) {
         Button({ task = key }, enabled = enabled && key != task) { Text(if (key == task) "Selected · $label" else label) }
     }
-    OutlinedTextField(original, { if (it.length <= 512) original = it }, enabled = enabled, label = { Text("Original text") })
-    if (diff) OutlinedTextField(revised, { if (it.length <= 495) revised = it }, enabled = enabled, label = { Text("Revised text") })
+    OutlinedTextField(original, {
+        val value = it.replace("\r\n", "\n")
+        if (units(value) <= 512) original = value
+    }, enabled = enabled, label = { Text("Original text") })
+    if (diff) OutlinedTextField(revised, {
+        val value = it.replace("\r\n", "\n")
+        if (units(value) <= 495) revised = value
+    }, enabled = enabled, label = { Text("Revised text") })
+    if (ambiguous) Text("Remove the reserved --- revised --- separator from the text before comparing.")
     Text("$remaining characters left. Line endings use LF. Saving does not run tools.")
     Button({
         val body = JSONObject().put("task", task).put("original", original)
         if (diff) body.put("revised", revised)
         save(body)
-    }, enabled = enabled && remaining >= 0 && original.isNotBlank() && (!diff || revised.isNotBlank())) {
+    }, enabled = enabled && !ambiguous && remaining >= 0 && original.isNotBlank() && (!diff || revised.isNotBlank())) {
         Text("Save local text task")
     }
 }

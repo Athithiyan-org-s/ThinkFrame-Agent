@@ -721,22 +721,28 @@ function objectiveIntake(){
   const tools=document.createElement("details");root.append(tools);
   text(tools,"Local text tools","summary");
   const task=document.createElement("select");
-  for(const [key,title] of Object.entries({summary:"Counts and SHA-256",text_stats:"Counts",sha256:"SHA-256",line_diff:"Compare lines",revision_report:"Revision report (counts and line changes)"}))
+  for(const [key,title] of Object.entries({summary:"Counts and SHA-256",text_stats:"Counts",sha256:"SHA-256",line_diff:"Compare lines",revision_report:"Revision report (counts and line changes)",revision_report_sha256:"Revision report with SHA-256 for both versions"}))
     task.append(new Option(title,key));
   text(tools,"Task","label").append(task);
   const original=document.createElement("textarea"),revised=document.createElement("textarea");
-  original.maxLength=512;revised.maxLength=495;
+  original.maxLength=1024;revised.maxLength=990;
   text(tools,"Original text","label").append(original);
   const revision=text(tools,"Revised text","label");revision.append(revised);revision.hidden=true;
-  const compares=()=>task.value==="line_diff"||task.value==="revision_report";
+  const compares=()=>["line_diff","revision_report","revision_report_sha256"].includes(task.value);
   task.onchange=()=>{revision.hidden=!compares();};
   text(tools,"512 characters or 495 combined for comparison. Line endings use LF. Saving does not run tools.");
   const hint=text(tools,"");hint.setAttribute("role","status");
   button(tools,"Save local text task",async()=>{
     const diff=compares();
     if(id.value){hint.textContent="Clear the saved objective ID first.";return;}
-    if(!original.value.trim()||diff&&(!revised.value.trim()||original.value.length+revised.value.length>495)){
-      hint.textContent="Provide text within the character limit for both versions.";return;
+    const separator="\n--- revised ---\n";
+    const versions=(original.value+separator+revised.value).split(separator);
+    if(diff&&(versions.length!==2||versions[0]!==original.value||versions[1]!==revised.value)){
+      hint.textContent="Remove the reserved --- revised --- separator from the text before comparing.";return;
+    }
+    const size=Array.from(original.value).length+(diff?Array.from(revised.value).length:0);
+    if(!original.value.trim()||(diff&&!revised.value.trim())||size>(diff?495:512)){
+      hint.textContent="Provide nonempty text within the character limit.";return;
     }
     hint.textContent="";
     const target=uuid();id.value=target;

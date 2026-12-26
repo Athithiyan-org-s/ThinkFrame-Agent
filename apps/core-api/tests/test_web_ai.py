@@ -60,6 +60,9 @@ def web(monkeypatch):
         if path == '/v1/intelligence/objectives':
             assert body['id'] == RUN and body['workspace_id'] == WORKSPACE
             scope = dict(id=RUN, workspace_id=WORKSPACE, actor_id=USER, execution_authorized=False)
+            if body['operation'] == 'save_tool_draft':
+                return httpx.Response(200, json=dict(scope, state='ready_for_planning', version=1,
+                                                   intake=dict(instructions='Compare')))
             if body['operation'] == 'plans':
                 return httpx.Response(200, json=dict(scope, proposals=[]))
             assert body['operation'] == 'review_tools' and body['version'] == 1
@@ -339,6 +342,7 @@ def test_worker_status_does_not_submit_an_objective(web):
         assert response.status_code == 200
         assert ('2 ready' in response.text) is not foreign
         assert 'value="revision_report"' in response.text
+        assert 'value="revision_report_sha256"' in response.text
         assert ('Worker status unavailable' in response.text) is foreign
     assert [path for method, path, *_ in calls if method == 'POST'] == ['/v1/aai/availability'] * 2
 
@@ -353,3 +357,18 @@ def test_linked_recovery_overview_is_escaped_and_read_only(web):
     assert '<b>revised</b>' not in response.text
     assert 'Open recovery draft' in response.text and NEW_RUN in response.text
     assert [body['operation'] for method, _, _, body in calls if method == 'POST'] == ['review_tools', 'plans']
+
+
+def test_revision_digest_form_preserves_unicode_and_normalizes_newlines(web):
+    client, calls, _ = web
+    login(client)
+    values = dict(op='save_tool_draft', id=RUN, task='revision_report_sha256', original='🌲'*492, revised='a\r\nb')
+    path = BASE + '/intelligence/objectives'
+    assert post(client, path, **values).status_code == 200
+    requests = [body for method, _, _, body in calls if method == 'POST']
+    assert [body['operation'] for body in requests] == ['save_tool_draft', 'plans']
+    assert requests[0]['task'] == values['task']
+    assert requests[0]['original'] == values['original'] and requests[0]['revised'] == 'a\nb'
+    values['original'] += '🌲'
+    assert post(client, path, **values).status_code == 400
+    assert [body for method, _, _, body in calls if method == 'POST'] == requests

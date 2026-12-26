@@ -265,17 +265,23 @@ def revision_delta(operations, parts):
     """Only compare counts for the two exact inputs of a linked line comparison."""
     from text_evidence import REVISION_SEPARATOR
 
-    if len(operations) != 3:
+    if len(operations) not in (3, 5):
         return None
-    before, after, diff = operations
-    if ([s["id"] for s in operations] != ["original", "revised", "line_diff"]
-            or [s["after"] for s in operations] != [[], [], ["original", "revised"]]
-            or [(s["operation"] or {}).get("tool") for s in operations] != ["text_stats", "text_stats", "line_diff"]):
+    before, after, *digests, diff = operations
+    parents = ["original", "revised"]
+    if digests:
+        parents.extend(["original_sha256", "revised_sha256"])
+    if ([s["id"] for s in operations] != [*parents, "line_diff"]
+            or any(s["after"] for s in operations[:-1]) or diff["after"] != parents
+            or [(s["operation"] or {}).get("tool") for s in operations] !=
+                ["text_stats", "text_stats", *(["sha256"] * len(digests)), "line_diff"]):
         return None
     versions = [s["operation"]["input"] for s in (before, after)]
     if diff["operation"]["input"].replace("\r\n", "\n").split(REVISION_SEPARATOR) != versions:
         return None
-    first, last, changes = (parts[s["id"]].content["result"] for s in operations)
+    if digests and [s["operation"]["input"] for s in digests] != versions:
+        return None
+    first, last, changes = (parts[s["id"]].content["result"] for s in (before, after, diff))
     if (first["lines"] != changes["removed"] + changes["unchanged"]
             or last["lines"] != changes["added"] + changes["unchanged"]):
         raise ValueError("Inconsistent line counts")
@@ -283,7 +289,11 @@ def revision_delta(operations, parts):
     for key in ("words", "characters", "lines", "bytes"):
         change = last[key] - first[key]
         differences.append(counted_unit(change, key, signed=True))
-    return "Net change · " + " · ".join(differences)
+    summary = "Net change · " + " · ".join(differences)
+    if digests:
+        same = versions[0] == versions[1]
+        summary += "\nLF-normalized UTF-8 text " + ("matches." if same else "differs.")
+    return summary
 
 
 @dataclass(frozen=True)
