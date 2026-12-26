@@ -112,8 +112,6 @@ class Dispatch(BaseModel, extra="forbid"):
     duration_ms: StrictInt | None = Field(ge=0, le=2147483647)
 
     def label(self):
-        if (self.outcome == "unconfirmed") != (self.duration_ms is None):
-            raise ValueError("Missing outcome duration")
         status = ("outcome unconfirmed" if self.duration_ms is None
                   else f"{self.outcome} in {self.duration_ms} ms")
         return f"{self.step} · {self.capability} · {status} · marked {self.marked_at.isoformat()}"
@@ -162,6 +160,40 @@ class Snapshot(BaseModel, extra="forbid"):
     request: dict | None
     dispatch_markers: StrictInt = Field(default=0, ge=0, le=12)
     recorded_steps: StrictInt = Field(default=0, ge=0, le=12)
+
+    def check_evidence(self, steps):
+        """Validate the read before allowing a mutation based on it."""
+        if self.recorded_steps > self.dispatch_markers:
+            raise ValueError("Inconsistent sandbox receipts")
+        if self.timeline is None:
+            if self.activity:
+                raise ValueError("Missing dispatch history")
+            return  # Older snapshots predate both activity and timeline.
+        marked = {item.step: item.capability for item in self.timeline}
+        if (len(marked) != len(self.timeline) or len(marked) != self.dispatch_markers
+                or sum(item.outcome != "unconfirmed" for item in self.timeline) != self.recorded_steps
+                or any((item.outcome == "unconfirmed") != (item.duration_ms is None) for item in self.timeline)):
+            raise ValueError("Inconsistent dispatch history")
+        if marked:
+            if not self.request or not self.request.get("job_id") or not self.request.get("objective_version"):
+                raise ValueError("Missing reviewed tool run")
+            if self.request["objective_version"] == self.version:
+                allowed = {step["id"]: step["operation"]["tool"] for step in steps if step["operation"]}
+                if not marked.items() <= allowed.items():
+                    raise ValueError("Unexpected dispatch")
+        if self.activity:
+            # Equal totals alone cannot distinguish two uses of the same tool.
+            dispatched = {item.step: (item.capability, item.outcome, item.duration_ms) for item in self.timeline}
+            expected = {s.id: (s.tool, s.status or "unconfirmed", s.duration_ms)
+                        for s in self.activity.steps if s.marked}
+            if dispatched != expected:
+                raise ValueError("Dispatch and attempt disagree")
+            if self.recovery:
+                retained = {s.id for s in self.activity.steps if s.status == "completed"}
+                if (retained != set(self.recovery.retained)
+                        or any(s.status is None or s.id in self.recovery.blocked and s.status != "skipped"
+                               for s in self.activity.steps)):
+                    raise ValueError("Recovery and attempt disagree")
 
 
 class Permission(BaseModel, extra="forbid"):
@@ -217,6 +249,7 @@ async def tool_controls(upstream, headers, actor, command):
         if ((snapshot.workspace_id, str(snapshot.actor_id), snapshot.id, snapshot.version)
                 != (command.workspace_id, str(actor), command.id, command.version)):
             raise HTTPException(502, "Tool review scope changed")
+        snapshot.check_evidence(steps)
         request = snapshot.request
         summary = None
         cancellable = False
@@ -261,7 +294,7 @@ async def tool_controls(upstream, headers, actor, command):
                 raise HTTPException(409, "Refresh the original objective to recover the draft ID")
             receipt = "Saved remaining work for separate review. No tools have been queued."
         elif isinstance(command, PublishToolResult):
-            proof = await publish_reviewed_result(upstream, headers, actor, command, snapshot)
+            proof = await publish_reviewed_result(upstream, headers, actor, command, snapshot, steps)
             receipt = "Published in this workspace · " + proof
         elif isinstance(command, StopTools):
             if (not cancellable or snapshot.request["id"] != str(command.request_id)
@@ -312,21 +345,8 @@ async def tool_controls(upstream, headers, actor, command):
                                 snapshot.request.get("job_state") in ("queued", "running"))
         if remaining:
             controls["remaining"] = remaining
-        if snapshot.recorded_steps > snapshot.dispatch_markers:
-            raise ValueError("Inconsistent sandbox receipts")
-        if snapshot.timeline is not None:
-            marked = {item.step: item.capability for item in snapshot.timeline}
-            if (len(marked) != len(snapshot.timeline) or len(marked) != snapshot.dispatch_markers
-                    or sum(item.outcome != "unconfirmed" for item in snapshot.timeline) != snapshot.recorded_steps):
-                raise ValueError("Inconsistent dispatch history")
-            if marked:
-                if not snapshot.request or not snapshot.request.get("job_id") or not snapshot.request.get("objective_version"):
-                    raise ValueError("Missing reviewed tool run")
-                if snapshot.request["objective_version"] == command.version:
-                    allowed = {step["id"]: step["operation"]["tool"] for step in steps if step["operation"]}
-                    if not marked.items() <= allowed.items():
-                        raise ValueError("Unexpected dispatch")
-                controls["timeline"] = [item.label() for item in snapshot.timeline]
+        if snapshot.timeline:
+            controls["timeline"] = [item.label() for item in snapshot.timeline]
         if snapshot.dispatch_markers:
             controls["summary"] += (f" · {snapshot.dispatch_markers} dispatch markers"
                                     f" · {snapshot.recorded_steps} recorded step outcomes")
@@ -335,7 +355,7 @@ async def tool_controls(upstream, headers, actor, command):
         if snapshot.activity:
             controls["activity"] = activity
             try:
-                controls["results"] = await reviewed_results(upstream, headers, actor, command, snapshot)
+                controls["results"] = await reviewed_results(upstream, headers, actor, command, snapshot, steps)
             except (HTTPException, KeyError, ValueError, TypeError, AttributeError):
                 controls["summary"] += " · saved results unavailable, refresh before publishing"
             if isinstance(command, PublishToolResult) and not any(

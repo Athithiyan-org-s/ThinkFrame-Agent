@@ -385,7 +385,7 @@ private struct LocalTextDraft: View {
     @State private var revised = ""
 
     var body: some View {
-        let diff = task == "line_diff"
+        let diff = task == "line_diff" || task == "revision_report"
         let remaining = (diff ? 495 - revised.unicodeScalars.count : 512) - original.unicodeScalars.count
         DisclosureGroup("Local text tools") {
             Picker("Task", selection: $task) {
@@ -393,6 +393,7 @@ private struct LocalTextDraft: View {
                 Text("Counts").tag("text_stats")
                 Text("SHA-256").tag("sha256")
                 Text("Compare lines").tag("line_diff")
+                Text("Revision report (counts and line changes)").tag("revision_report")
             }
             TextField("Original text", text: $original, axis: .vertical)
             if diff { TextField("Revised text", text: $revised, axis: .vertical) }

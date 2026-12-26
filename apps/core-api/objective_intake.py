@@ -33,6 +33,9 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+REVISION_SEPARATOR = "\n--- revised ---\n"
+
+
 class ToolOutput(Strict):
     action: Literal["tool"]
     tool: Literal["text_stats", "sha256", "json_keys", "line_diff", "media_info"]
@@ -42,7 +45,7 @@ class ToolOutput(Strict):
     def valid_input(self):
         from workflow_runtime import Node
         Node(id="result", tool=self.tool, input=self.input)
-        if self.tool == "line_diff" and self.input.replace("\r\n", "\n").count("\n--- revised ---\n") != 1:
+        if self.tool == "line_diff" and self.input.replace("\r\n", "\n").count(REVISION_SEPARATOR) != 1:
             raise ValueError("Provide exactly two versions with a revised separator")
         if self.tool == "json_keys":
             import json
@@ -272,16 +275,22 @@ class Submit(Command):
 class SaveToolDraft(Command):
     """Expand text-only shortcuts into the same saved contract as advanced intake."""
     operation: Literal["save_tool_draft"]
-    task: Literal["summary", "sha256", "text_stats", "line_diff"]
+    task: Literal["summary", "sha256", "text_stats", "line_diff", "revision_report"]
     original: str = Field(min_length=1, max_length=512, repr=False)
     revised: str | None = Field(default=None, min_length=1, max_length=512, repr=False)
 
     def submission(self) -> Submit:
-        if (self.task == "line_diff") != (self.revised is not None):
+        if (self.task in ("line_diff", "revision_report")) != (self.revised is not None):
             raise ValueError("Only a comparison takes revised text")
-        source = self.original.replace("\r\n", "\n")
-        if self.revised is not None:
-            source += "\n--- revised ---\n" + self.revised.replace("\r\n", "\n")
+        original = self.original.replace("\r\n", "\n")
+        revised = self.revised.replace("\r\n", "\n") if self.revised is not None else None
+        source = original
+        if revised is not None:
+            source = original + REVISION_SEPARATOR + revised
+            # Match Rust's CRLF normalization and non-overlapping split. A
+            # trailing CR or separator at a boundary can move the split.
+            if source.replace("\r\n", "\n").split(REVISION_SEPARATOR) != [original, revised]:
+                raise ValueError("Ambiguous comparison boundary")
         if "\x00" in source or not self.original.strip() or self.revised is not None and not self.revised.strip():
             raise ValueError("Provide nonempty text")
         labels = {
@@ -289,11 +298,24 @@ class SaveToolDraft(Command):
             "sha256": ("Calculate SHA-256", "Return the SHA-256 digest of the UTF-8 text."),
             "line_diff": ("Compare text versions", "Count added, removed and unchanged lines."),
         }
-        tasks = ("text_stats", "sha256") if self.task == "summary" else (self.task,)
-        outputs = [RequestedDeliverable(
-            id=name, outcome=labels[name][0], completion=labels[name][1],
+        outputs = []
+        if self.task == "revision_report" and revised is not None:
+            for key, value in (("original", original), ("revised", revised)):
+                outputs.append(RequestedDeliverable(
+                    id=key, outcome=f"Counts for {key} text",
+                    completion=f"Count bytes, characters, lines and words in the {key} text.",
+                    operation=ToolOutput(action="tool", tool="text_stats", input=value),
+                ))
+            tasks = ("line_diff",)
+        elif self.task == "summary":
+            tasks = ("text_stats", "sha256")
+        else:
+            tasks = (self.task,)
+        prerequisites = [item.id for item in outputs]
+        outputs.extend(RequestedDeliverable(
+            id=name, outcome=labels[name][0], completion=labels[name][1], after=prerequisites,
             operation=ToolOutput(action="tool", tool=name, input=source),
-        ) for name in tasks]
+        ) for name in tasks)
         return Submit(workspace_id=self.workspace_id, id=self.id, operation="submit",
                       intake=Intake(instructions=" ".join(item.completion for item in outputs),
                                     surface="workflow", privacy="local_only", deliverables=outputs))

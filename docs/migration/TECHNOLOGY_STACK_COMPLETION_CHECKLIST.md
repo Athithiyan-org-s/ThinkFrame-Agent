@@ -2000,3 +2000,28 @@ No database changes were applied. No verification tasks were run. The
 existing release gates and historical counts are unchanged. Mixed-provider
 replanning, recovery across hosts after uncertain effects, operation beyond
 the three approved sandbox tools and release acceptance remain open.
+
+### PR #90 · Local revision reports
+
+2026-12-26 · In Progress · S5-01, S5-02, S5-05, S7-01–04.
+AAI-01/03/05–09, Phases 10, 11, 13, 14, 15 and 20.
+
+The goal is to compare two local texts through the existing reviewed
+workflow. Saving must create only an intake. Both count receipts must
+precede the comparison, and disputed evidence must block publication.
+
+- Next.js, Tauri, SwiftUI, Compose and the Python compatibility page
+  submit the same revision report command. The two texts share a limit
+  of 495 characters after CRLF normalization. Ambiguous splits are rejected.
+- Core creates two independent counts and a dependent line comparison.
+  The worker uses the existing permission, capacity, retry and receipt
+  contracts. No model, new permission, schema change or paid service is needed.
+- Review checks each dispatch against its attempt before acting. The final
+  view computes signed differences only for matching current inputs and
+  linked results whose line totals agree. Publication still requires confirmation.
+- Focused local checks passed on Python 3.12 (362 tests including the agent,
+  objective, AAI and compatibility suites, plus 23 subtests), Vitest (15
+  objective panel tests) and TypeScript (desktop and the web panel). Worker
+  tests simulate RPCs and framed sandbox I/O. Python 3.13, live database and
+  Rust worker integration, mobile builds and device acceptance remain open.
+  No release or batch status advances from these checks.

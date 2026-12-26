@@ -84,7 +84,7 @@ it('keeps status and history available without offering an unsupported run or st
   fireEvent.click(screen.getByText('Read objective and history'));
   expect(await screen.findByText('Review local model fit.')).toBeInTheDocument();
   expect(screen.queryByText('Run objective once')).not.toBeInTheDocument();
-  expect(screen.getByText('Check run status')).toBeEnabled();
+  expect(screen.getByText('Review inputs, permissions and run status')).toBeEnabled();
   fireEvent.click(screen.getByText('View autonomous results'));
   expect(await screen.findByText(/Objective revision 2 · Historical result/)).toBeInTheDocument();
   expect(screen.getByText(/2 of 2 required steps succeeded/)).toBeInTheDocument();
@@ -275,4 +275,23 @@ it.each(['accepted', 'superseded', 'stale'])('scopes local settlement summaries 
   await screen.findByText(proposal.review_notes[0]);
   expect(!!screen.queryByText(proposal.evidence_summary)).toBe(mode === 'accepted');
   expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it('saves both revision inputs for review without dispatching a tool', async () => {
+  const fetcher = vi.fn().mockResolvedValue(new Response(null, { status: 409 }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<ObjectiveIntakePanel workspace={workspace} />);
+  change(screen.getByLabelText('Task'), 'revision_report');
+  const save = screen.getByText('Save local text task');
+  change(screen.getByLabelText('Original text'), 'Before');
+  expect(save).toBeDisabled();
+  change(screen.getByLabelText('Revised text'), 'x'.repeat(490));
+  expect(save).toBeDisabled();
+  change(screen.getByLabelText('Revised text'), 'After');
+  fireEvent.click(save);
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+  expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({
+    id: expect.any(String), workspace_id: workspace, operation: 'save_tool_draft',
+    task: 'revision_report', original: 'Before', revised: 'After',
+  });
 });

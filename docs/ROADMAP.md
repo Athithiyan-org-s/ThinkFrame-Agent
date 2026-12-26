@@ -44,6 +44,11 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-26 · In Progress · Local revision reports.** Five clients can save
+a two-version report for review. The worker waits for both count receipts
+before comparing lines. Review checks the linked evidence before showing
+net changes. See the [test scope and remaining gates](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--local-revision-reports).
+
 **2026-12-26 · In Progress · Reviewed tool execution and recovery drafts.**
 The worker schedules each ready step against the current host limits and
 records its draft output with its outcome. The dashboard and native clients

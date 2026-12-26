@@ -326,5 +326,6 @@ def test_worker_status_does_not_submit_an_objective(web):
         response = post(client, BASE + '/intelligence/objectives', op='availability')
         assert response.status_code == 200
         assert ('2 ready' in response.text) is not foreign
+        assert 'value="revision_report"' in response.text
         assert ('Worker status unavailable' in response.text) is foreign
     assert [path for method, path, *_ in calls if method == 'POST'] == ['/v1/aai/availability'] * 2

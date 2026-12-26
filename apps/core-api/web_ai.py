@@ -2044,8 +2044,9 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                          + '<fieldset><legend>Local text tools</legend><label>Task<select name="task">'
                          + '<option value="summary">Counts and SHA-256</option><option value="text_stats">Counts</option>'
                          + '<option value="sha256">SHA-256</option><option value="line_diff">Compare lines</option>'
+                         + '<option value="revision_report">Revision report (counts and line changes)</option>'
                          + '</select></label>' + area('Original text', 'original', 512)
-                         + '<label>Revised text for comparison only<textarea name="revised" maxlength="495"></textarea></label>'
+                         + '<label>Revised text for comparison or report<textarea name="revised" maxlength="495"></textarea></label>'
                          + '<p>512 characters or 495 combined for comparison. Line endings use LF. Saving does not run tools.</p>'
                          + '<p>Draft ID <code>' + e(draft) + '</code></p></fieldset>', 'Save local text task')
                 + action(request, path, hidden('op', 'submit') + hidden('id', identity)

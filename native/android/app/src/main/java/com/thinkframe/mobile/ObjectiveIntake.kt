@@ -177,10 +177,11 @@ private fun LocalTextDraft(enabled: Boolean, save: (JSONObject) -> Unit) {
     var revised by remember { mutableStateOf("") }
     Button({ open = !open }, enabled = enabled) { Text(if (open) "Hide text tools" else "Local text tools") }
     if (!open) return
-    val diff = task == "line_diff"
+    val diff = task == "line_diff" || task == "revision_report"
     val remaining = (if (diff) 495 - revised.length else 512) - original.length
     for ((key, label) in listOf("summary" to "Counts and SHA-256", "text_stats" to "Counts",
-        "sha256" to "SHA-256", "line_diff" to "Compare lines")) {
+        "sha256" to "SHA-256", "line_diff" to "Compare lines",
+        "revision_report" to "Revision report (counts and line changes)")) {
         Button({ task = key }, enabled = enabled && key != task) { Text(if (key == task) "Selected · $label" else label) }
     }
     OutlinedTextField(original, { if (it.length <= 512) original = it }, enabled = enabled, label = { Text("Original text") })

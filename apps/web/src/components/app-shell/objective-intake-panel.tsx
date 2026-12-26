@@ -73,7 +73,7 @@ function LocalTextDraft({ save, busy }: { save: (fields: Record<string, string>)
   const [task, setTask] = useState('summary');
   const [original, setOriginal] = useState('');
   const [revised, setRevised] = useState('');
-  const diff = task === 'line_diff';
+  const diff = task === 'line_diff' || task === 'revision_report';
   const remaining = diff ? 495 - original.length - revised.length : 512 - original.length;
   return <details>
     <summary>Local text tools</summary>
@@ -82,6 +82,7 @@ function LocalTextDraft({ save, busy }: { save: (fields: Record<string, string>)
       <label>Task<select value={task} onChange={event => setTask(event.target.value)}>
         <option value="summary">Counts and SHA-256</option><option value="text_stats">Counts</option>
         <option value="sha256">SHA-256</option><option value="line_diff">Compare lines</option>
+        <option value="revision_report">Revision report (counts and line changes)</option>
       </select></label>
       <label>Original text<textarea value={original} maxLength={512} onChange={e => setOriginal(e.target.value)} /></label>
       {diff && <label>Revised text<textarea value={revised} maxLength={495} onChange={e => setRevised(e.target.value)} /></label>}
@@ -663,6 +664,7 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
       {['ready_for_planning', 'clarification_required'].includes(open.state) && <fieldset
         disabled={busy || revisionText !== undefined || contract !== undefined || !!source.id || Object.values(answers).some(Boolean)}>
         <legend>Sandbox run</legend>
+        {!open.tool_review && open.tool_run_blocker && <p>{open.tool_run_blocker}</p>}
         <button type="button" onClick={() => void send('review_tools', { version: open.version })}>
           {open.tool_review ? 'Refresh sandbox run' : 'Review inputs, permissions and run status'}
         </button>

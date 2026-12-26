@@ -210,7 +210,8 @@ def test_tool_lease_loss_aborts_wave_before_publication():
     with pytest.raises(JobFailure):
         execute(ledger)
     assert not ledger.joins and not ledger.drafts
-    assert all(action == "run" for action, _ in ledger.events)
+    # Drain an already authorized sibling. Never release the join.
+    assert ledger.events == [("run", "a"), ("run", "b"), ("completed", "b")]
 
 
 @pytest.mark.parametrize("fault, code", [
@@ -319,7 +320,7 @@ def test_optional_branch_and_its_descendants_are_never_dispatched(branch):
     plan = replace(plan, status=PlanStatus.validated)
     graph, budget, agents = planner._build_execution_objects(plan)
     assert len(agents) == 1 and agents[0].assigned_steps == ["a", "b", "other"]
-    assert budget.allocated_tokens == budget.total_tokens == 60
+    assert budget.allocated_tokens == budget.total_tokens == 0
     result = asyncio.run(AAIExecutionEngine(ledger).execute_plan(plan, agents, graph, budget, objective_version=4))
     assert all(row["content"]["objective_version"] == 4 for row in ledger.drafts)
     assert {row["step_id"] for row in ledger.drafts[:-1] if row["content"]["required"]} == {"a", "b"}

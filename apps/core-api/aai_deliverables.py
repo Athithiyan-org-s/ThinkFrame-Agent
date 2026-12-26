@@ -246,7 +246,33 @@ def result_text(tool, data):
     return "SHA-256 · " + data["sha256"]
 
 
-def tool_results(rows, activity, version, *, releasable=False):
+def revision_delta(operations, parts):
+    """Only compare counts for the two exact inputs of a linked line comparison."""
+    from objective_intake import REVISION_SEPARATOR
+
+    if len(operations) != 3:
+        return None
+    before, after, diff = operations
+    if ([s["id"] for s in operations] != ["original", "revised", "line_diff"]
+            or [s["after"] for s in operations] != [[], [], ["original", "revised"]]
+            or [(s["operation"] or {}).get("tool") for s in operations] != ["text_stats", "text_stats", "line_diff"]):
+        return None
+    versions = [s["operation"]["input"] for s in (before, after)]
+    if diff["operation"]["input"].replace("\r\n", "\n").split(REVISION_SEPARATOR) != versions:
+        return None
+    first, last, changes = (parts[s["id"]].content["result"] for s in operations)
+    if (first["lines"] != changes["removed"] + changes["unchanged"]
+            or last["lines"] != changes["added"] + changes["unchanged"]):
+        raise ValueError("Inconsistent line counts")
+    differences = []
+    for key in ("words", "characters", "lines", "bytes"):
+        change = last[key] - first[key]
+        unit = key[:-1] if abs(change) == 1 else key
+        differences.append(f"{change:+d} {unit}")
+    return "Net change · " + " · ".join(differences)
+
+
+def tool_results(rows, activity, version, *, releasable=False, operations=()):
     """Pair each published or draft answer with the linked results from this attempt only."""
     visible = {item.id: item for item in rows if item.plan_id == activity.plan_id
                and item.objective_version == activity.version and item.status in {"draft", "published"}}
@@ -298,6 +324,10 @@ def tool_results(rows, activity, version, *, releasable=False):
         required_done = counts["required_succeeded"] == counts["required_total"]
         if counts["steps_succeeded"] == len(steps):
             heading = "All requested results are available."
+            if activity.version == version:
+                delta = revision_delta(operations, parts)
+                if delta:
+                    lines.insert(0, delta)
         elif required_done:
             heading = "Required work is complete. Some optional results are unavailable."
         else:
@@ -306,17 +336,17 @@ def tool_results(rows, activity, version, *, releasable=False):
     return outputs
 
 
-async def reviewed_results(upstream, headers, actor, command, snapshot):
+async def reviewed_results(upstream, headers, actor, command, snapshot, operations):
     if not snapshot.activity or not snapshot.request or not any(s.status for s in snapshot.activity.steps):
         return []
     releasable = (snapshot.request.get("job_state") == "succeeded"
                   and snapshot.request.get("execution_status") == "executed")
     rows = await read_artifacts(upstream, headers, actor, command.workspace_id, command.id, command.version)
-    return tool_results(rows, snapshot.activity, command.version, releasable=releasable)
+    return tool_results(rows, snapshot.activity, command.version, releasable=releasable, operations=operations)
 
 
-async def publish_reviewed_result(upstream, headers, actor, command, snapshot):
-    items = await reviewed_results(upstream, headers, actor, command, snapshot)
+async def publish_reviewed_result(upstream, headers, actor, command, snapshot, operations):
+    items = await reviewed_results(upstream, headers, actor, command, snapshot, operations)
     item = next((entry for entry in items if entry["id"] == str(command.artifact_id)), None)
     if (not item or not command.confirmed or not snapshot.activity or snapshot.activity.version != command.version
             or item["plan"] != str(command.plan_id) or item["version"] != command.artifact_version

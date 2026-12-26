@@ -10,9 +10,11 @@ import pytest
 from aai_pipeline import CapabilityRegistry
 from aai_worker import AAIRPC, make_aai_handler
 from durable_worker import JobFailure, WorkerStore
+from objective_intake import SaveToolDraft, stored_intake
 
 
-@pytest.mark.parametrize("scenario", ["success", "before_write", "lost_reply", "partial", "text", "interpret"])
+@pytest.mark.parametrize("scenario", ["success", "before_write", "lost_reply", "partial", "text", "interpret",
+                                      "report", "blocked", "missing_draft"])
 def test_tool_wave(monkeypatch, scenario):
     worker = uuid4()
     job = SimpleNamespace(id=uuid4(), workspace_id=uuid4(), actor_id=uuid4(), resource_id=uuid4(), fence=2)
@@ -22,18 +24,23 @@ def test_tool_wave(monkeypatch, scenario):
         dict(id=key, outcome="Count " + key, completion="Return count",
              operation=dict(action="tool", tool="text_stats", input=key)) for key in ("a", "b")
     ])
+    report = scenario in ("report", "blocked", "missing_draft")
+    if report:
+        draft = SaveToolDraft(workspace_id=job.workspace_id, id=job.resource_id, operation="save_tool_draft",
+                              task="revision_report", original="a", revised="b")
+        intake = stored_intake(draft.submission().intake)
     if scenario == "interpret":
         intake["interpretation_only"] = True
     if scenario == "text":
         intake.pop("deliverables")
     calls, writes, artifacts = [], [], []
-    receipts = {}
+    receipts, markers, retries, drafts = {}, {}, [], {}
 
     async def sample():
         return dict(cpu_count=2, ram_free_mb=512, sandbox_ready=True)
 
     async def discover(self):
-        return [{"name": "text_stats", "source": "rust"}]
+        return [{"name": name, "source": "rust"} for name in ("text_stats", "line_diff")]
 
     async def connect(_):
         if scenario == "before_write" or (scenario == "partial" and writes):
@@ -42,12 +49,19 @@ def test_tool_wave(monkeypatch, scenario):
 
         def write(frame):
             request = json.loads(frame[4:])
+            assert request["invocation_id"] in markers.values()
             writes.append(request["input"])
             if scenario == "lost_reply":
                 reader.feed_eof()
                 return
-            reply = json.dumps(dict(invocation_id=request["invocation_id"], error=None,
-                                    data=dict(bytes=1, characters=1, words=1, lines=1))).encode()
+            data = dict(bytes=1, characters=1, words=1, lines=1)
+            error = None
+            if request["name"] == "line_diff":
+                assert set(receipts) == {"original", "revised"} and "record_fan_in_result" in calls
+                data = dict(added=1, removed=1, unchanged=0)
+            elif scenario == "blocked" and request["input"] == "a":
+                data, error = None, "INVALID_INPUT"
+            reply = json.dumps(dict(invocation_id=request["invocation_id"], error=error, data=data)).encode()
             reader.feed_data(len(reply).to_bytes(4, "big") + reply)
 
         return reader, SimpleNamespace(write=write, drain=lambda: asyncio.sleep(0),
@@ -68,6 +82,28 @@ def test_tool_wave(monkeypatch, scenario):
             assert p == binding
             row = dict(**ids, id=ids["objective_id"], job_id=str(job.id), worker_id=str(worker),
                        fence=2, objective_version=3, version=3, intake=intake, cancelled_at=None)
+        elif name == "bind_aai_attempt":
+            assert binding.items() <= p.items()
+            row = dict(job=str(job.id), fence=2, plan=p["p_plan"], steps=len(intake["deliverables"]), width=p["p_width"])
+        elif name in ("begin_aai_sandbox_dispatch", "reserve_aai_preflight_retry"):
+            assert binding.items() <= p.items() and p["p_step"] not in markers
+            row = dict(job=str(job.id), fence=2, plan=p["p_plan"], step=p["p_step"])
+            if name == "begin_aai_sandbox_dispatch":
+                markers[p["p_step"]] = p["p_invocation"]
+                row.update(worker=str(worker), invocation=p["p_invocation"], capability=p["p_capability"])
+            else:
+                assert p["p_step"] not in retries
+                retries.append(p["p_step"])
+                row.update(allowed=True)
+        elif name == "record_delegation":
+            assert p["p_child_steps"] == ["original", "revised"] and p["p_parent_step_id"] == "line_diff"
+            row.update(delegation_id=str(uuid4()), delegation_id_str=p["p_delegation_id"], delegation_type="synthesis")
+        elif name == "record_fan_in_result":
+            assert {c["step_id"]: c["receipt_id"] for c in p["p_child_results"]} == receipts
+            row.update(delegation_id=p["p_delegation_id"], fan_in_id=str(uuid4()), success=p["p_success"])
+        elif name == "record_replan_trigger":
+            assert p["p_context"]["receipts"] == receipts
+            row.update(trigger_id=str(uuid4()), trigger_type=p["p_trigger_type"])
         elif name == "manage_aai_capability_fence":
             row = dict(job_fence=2, job_id=str(job.id), worker_id=str(worker), resource_id=p["p_resource"],
                        execution_id=p["p_plan"], fence_id=p["p_token"], state="acquired" if p["p_acquire"] else "released")
@@ -78,7 +114,10 @@ def test_tool_wave(monkeypatch, scenario):
             row = dict(artifact_id=str(uuid4()), content_digest="b"*64, status="draft")
         elif name == "record_execution_step":
             row.update(step_id=str(uuid4()), step_id_str=p["p_step_id"], status=p["p_status"])
-            receipts[p["p_step_id"]] = row["step_id"]
+            if scenario != "missing_draft" or p["p_step_id"] != "original":
+                row["artifact"] = dict(artifact_id=str(uuid4()), content_digest="a"*64, status="draft")
+                receipts[p["p_step_id"]] = row["step_id"]
+                drafts[p["p_step_id"]] = row["artifact"]["artifact_id"]
         elif name == "record_agent_identity":
             row.update(identity_id=str(uuid4()), agent_id=p["p_agent_id"], role=p["p_role"])
         elif name == "record_structured_plan":
@@ -101,19 +140,30 @@ def test_tool_wave(monkeypatch, scenario):
             rpc = AAIRPC(client, worker)
             return await make_aai_handler(client, {}, WorkerStore(rpc), worker, rpc)(job)
 
-    if scenario == "before_write":
-        with pytest.raises(JobFailure, match="AAI_TOOL_UNAVAILABLE") as caught:
+    if scenario in ("lost_reply", "missing_draft"):
+        code = "AAI_DISPATCH_UNCONFIRMED" if scenario == "lost_reply" else "AAI_STEP_UNCONFIRMED"
+        with pytest.raises(JobFailure, match=code) as caught:
             asyncio.run(run())
-        assert caught.value.retryable and not writes
+        assert not caught.value.retryable and not retries and not artifacts
+        assert len(writes) == len(markers) == 2 and "line_diff" not in markers
         return
     result = asyncio.run(run())
     if scenario in ("text", "interpret"):
         assert result["status"] == "limited" and calls == ["read_claimed_aai_objective"]
         return
-    assert result["status"] == "executed" and result["execution"]["success"] is (scenario == "success")
-    assert len(writes) == (1 if scenario == "partial" else 2)
-    assert len(artifacts) == 3 and all(p["p_provenance"]["claim"] == binding for p in artifacts)
-    assert all(p["p_content"]["objective_version"] == 3 for p in artifacts)
-    assert {p["p_step_id"]: p["p_provenance"]["execution_step_id"] for p in artifacts[:-1]} == receipts
-    assert artifacts[-1]["p_content"]["steps_succeeded"] == {"partial": 1, "success": 2, "lost_reply": 0}[scenario]
-    assert calls.count("manage_aai_capability_fence") == 2
+    success = scenario in ("success", "report")
+    assert result["status"] == "executed" and result["execution"]["success"] is success
+    assert len(writes) == len(markers) == {"before_write": 0, "partial": 1, "report": 3}.get(scenario, 2)
+    assert len(retries) == {"before_write": 2, "partial": 1}.get(scenario, 0)
+    assert len(artifacts) == 1 and artifacts[0]["p_provenance"]["claim"] == binding
+    final = artifacts[0]["p_content"]
+    assert final["objective_version"] == 3 and final["steps_total"] == len(intake["deliverables"])
+    assert {item["deliverable_id"]: item["artifact_id"] for item in final["deliverable_outcomes"]} == drafts
+    assert final["steps_succeeded"] == {"partial": 1, "success": 2, "report": 3, "blocked": 1}.get(scenario, 0)
+    assert calls.count("manage_aai_capability_fence") == (4 if report else 2)
+    if not success:
+        assert result["execution"]["evaluation"]["recovery"]["state"] == "review"
+    if scenario == "blocked":
+        assert "line_diff" not in markers and final["deliverable_outcomes"][-1]["step_status"] == "skipped"
+    if scenario == "report":
+        assert writes[-1] == "a\n--- revised ---\nb"
