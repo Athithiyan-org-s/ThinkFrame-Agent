@@ -82,3 +82,20 @@ it.each([
   fetcher.mockResolvedValueOnce(Response.json([{ ...row, ...fields }]));
   expect((await send()).status).toBe(502);
 });
+
+it('keeps reviewed and artifact versions separate for partial execution', async () => {
+  const counts = { objective_version: 2, required_total: 2, required_succeeded: 2, steps_skipped: 1, steps_failed: 0 };
+  fetcher.mockResolvedValueOnce(Response.json([{ ...row, ...counts }]));
+  expect((await (await send()).json())[0]).toMatchObject({ version: 1, ...counts });
+});
+
+it.each([
+  { objective_version: 4 }, { objective_version: true }, { objective_version: 0 },
+  { required_succeeded: 2, required_total: 2 }, { objective_version: 3, required_total: 1 },
+  { objective_version: 3, required_total: 2, required_succeeded: 0 },
+  { objective_version: 2, required_total: 3, required_succeeded: 3 },
+  { objective_version: 2, required_total: 1, required_succeeded: 2 },
+])('rejects unbound or impossible required progress %j', async fields => {
+  fetcher.mockResolvedValueOnce(Response.json([{ ...row, ...fields }]));
+  expect((await send()).status).toBe(502);
+});

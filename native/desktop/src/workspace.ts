@@ -232,10 +232,18 @@ function objectiveIntake(){
             if(!scoped(item)||typeof item.title!=="string"||typeof item.plan_id!=="string"||
               !["draft","published"].includes(item.status))throw Error();
             let line=item.title+" · "+item.status+" · plan "+item.plan_id;
-            if([item.steps_total,item.steps_succeeded,item.steps_failed,item.steps_skipped].some(n=>n!==undefined)){
+            const revision=item.objective_version, required=item.required_total, met=item.required_succeeded;
+            if(revision!==undefined&&(!Number.isInteger(revision)||revision<1||revision>result.version))throw Error();
+            line+=" · objective revision "+(revision??"unconfirmed");
+            if([item.steps_total,item.steps_succeeded,item.steps_failed,item.steps_skipped,required,met].some(n=>n!==undefined)){
               if(!Number.isInteger(item.steps_total)||!Number.isInteger(item.steps_succeeded)||
                 item.steps_succeeded<0||item.steps_succeeded>item.steps_total||item.steps_total<1||item.steps_total>50)throw Error();
               line+=" · "+item.steps_succeeded+" of "+item.steps_total+" linked steps succeeded";
+              if(required!==undefined||met!==undefined){
+                if(!revision||!Number.isInteger(required)||!Number.isInteger(met)||required<1||required>item.steps_total||
+                  met<0||met>Math.min(required,item.steps_succeeded)||required-met>item.steps_total-item.steps_succeeded)throw Error();
+                line+=" · "+met+" of "+required+" required steps succeeded";
+              }
               if(item.steps_failed!==undefined||item.steps_skipped!==undefined){
                 if(!Number.isInteger(item.steps_failed)||!Number.isInteger(item.steps_skipped)||
                   item.steps_failed<0||item.steps_skipped<0||

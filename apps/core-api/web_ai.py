@@ -136,7 +136,12 @@ def deliverable_review(value, workspace, actor, objective, version):
         if item.get("status") not in ("draft", "published") or not isinstance(item.get("title"), str):
             bad_core()
         label = item["title"] + " · " + item["status"] + " · plan " + plan
-        if "steps_total" in item or "steps_succeeded" in item or "steps_failed" in item or "steps_skipped" in item:
+        revision = item.get("objective_version")
+        if "objective_version" in item and (type(revision) is not int or not 1 <= revision <= version):
+            bad_core()
+        label += f" · objective revision {revision}" if revision else " · objective revision unconfirmed"
+        if any(key in item for key in ("steps_total", "steps_succeeded", "steps_failed", "steps_skipped",
+                                       "required_total", "required_succeeded")):
             total, passed = item.get("steps_total"), item.get("steps_succeeded")
             if type(total) is not int or type(passed) is not int or not 1 <= total <= 50 or not 0 <= passed <= total:
                 bad_core()
@@ -147,6 +152,13 @@ def deliverable_review(value, workspace, actor, objective, version):
                         or passed + failed + skipped != total):
                     bad_core()
                 label += f" · {failed} failed · {skipped} skipped"
+            if "required_total" in item or "required_succeeded" in item:
+                required, met = item.get("required_total"), item.get("required_succeeded")
+                if (revision is None or type(required) is not int or type(met) is not int
+                        or not 1 <= required <= total or not 0 <= met <= min(passed, required)
+                        or required - met > total - passed):
+                    bad_core()
+                label += f" · {met} of {required} required steps succeeded"
         if item["status"] == "published":
             receipt = item.get("publication_receipt_digest")
             if not isinstance(receipt, str) or not re.fullmatch("[a-f0-9]{64}", receipt):

@@ -39,11 +39,24 @@ private fun deliverableSummary(page: JSONObject, workspace: String, actor: Strin
         require(scoped(item) && status in setOf("draft", "published"))
         val plan = UUID.fromString(item.getString("plan_id"))
         var line = (item.get("title") as String) + " · $status · plan $plan"
-        if (listOf("steps_total", "steps_succeeded", "steps_failed", "steps_skipped").any { item.has(it) }) {
+        if (item.has("objective_version")) {
+            val revision = item.get("objective_version") as Int
+            require(revision in 1..version)
+            line += " · objective revision $revision"
+        } else line += " · objective revision unconfirmed"
+        if (listOf("steps_total", "steps_succeeded", "steps_failed", "steps_skipped",
+                "required_total", "required_succeeded").any { item.has(it) }) {
             val total = item.get("steps_total") as Int
             val passed = item.get("steps_succeeded") as Int
             require(total in 1..50 && passed in 0..total)
             line += " · $passed of $total linked steps succeeded"
+            if (item.has("required_total") || item.has("required_succeeded")) {
+                val required = item.get("required_total") as Int
+                val met = item.get("required_succeeded") as Int
+                require(item.has("objective_version") && required in 1..total && met in 0..minOf(required, passed)
+                    && required - met <= total - passed)
+                line += " · $met of $required required steps succeeded"
+            }
             if (item.has("steps_failed") || item.has("steps_skipped")) {
                 val failed = item.get("steps_failed") as Int
                 val skipped = item.get("steps_skipped") as Int

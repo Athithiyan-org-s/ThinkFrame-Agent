@@ -517,6 +517,7 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
 type ObjectiveArtifact = {
   plan_id: string; version: number; content_digest: string; steps_total?: number; steps_succeeded?: number;
   steps_failed?: number; steps_skipped?: number;
+  objective_version?: number; required_total?: number; required_succeeded?: number;
   id: string; title: string; status: string; content: unknown; created_at: string; receipt?: string };
 
 function ObjectiveResults({ workspace, objective, version }: { workspace: string; objective: string; version: number }) {
@@ -570,13 +571,18 @@ function ObjectiveResults({ workspace, objective, version }: { workspace: string
     {items?.map(item => <details key={item.id}>
       <summary>{item.title} · {item.status} · {new Date(item.created_at).toLocaleString()}</summary>
       <p>Plan <code>{item.plan_id}</code> · result version {item.version}</p>
+      <p>Objective revision {item.objective_version ?? 'unconfirmed'}
+        {item.objective_version !== undefined && item.objective_version !== version && ' · Historical result'}
+      </p>
+      {item.required_total !== undefined && <p>{item.required_succeeded} of {item.required_total} required steps succeeded.</p>}
       {item.steps_total !== undefined && <p>{item.steps_succeeded} of {item.steps_total} linked steps succeeded.
         {item.steps_failed !== undefined && <> {item.steps_failed} failed · {item.steps_skipped} skipped.</>}
       </p>}
       <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
         {JSON.stringify(item.content, null, 2)}
       </pre>
-      {item.status === 'draft' && <button type="button" disabled={loading || error}
+      {item.status === 'draft' && (item.objective_version === undefined || item.objective_version === version) &&
+        <button type="button" disabled={loading || error}
         onClick={() => void refresh(item)}>Publish result</button>}
       {item.receipt && <p role="status">Publication receipt <code style={{ overflowWrap: 'anywhere' }}>{item.receipt}</code></p>}
     </details>)}

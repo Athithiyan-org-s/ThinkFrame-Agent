@@ -6,6 +6,7 @@ private struct DeliverablePage: Decodable {
         let title, status: String
         let publication_receipt_digest: String?
         let steps_succeeded, steps_total, steps_failed, steps_skipped: Int?
+        let objective_version, required_total, required_succeeded: Int?
     }
     let workspace_id, actor_id, objective_id: UUID
     let version: Int
@@ -26,10 +27,21 @@ private struct DeliverablePage: Decodable {
             guard item.workspace_id == workspace_id, item.actor_id == actor_id, item.objective_id == objective_id,
                   ["published", "draft"].contains(item.status) else { throw APIError.invalidResponse }
             var line = item.title + " · " + item.status + " · plan " + item.plan_id.uuidString
-            if item.steps_total != nil || item.steps_succeeded != nil || item.steps_failed != nil || item.steps_skipped != nil {
+            if let revision = item.objective_version {
+                guard revision >= 1, revision <= version else { throw APIError.invalidResponse }
+                line += " · objective revision \(revision)"
+            } else { line += " · objective revision unconfirmed" }
+            if item.steps_total != nil || item.steps_succeeded != nil || item.steps_failed != nil ||
+                item.steps_skipped != nil || item.required_total != nil || item.required_succeeded != nil {
                 guard let total = item.steps_total, (1...50).contains(total), let passed = item.steps_succeeded,
                       (0...total).contains(passed) else { throw APIError.invalidResponse }
                 line += " · \(passed) of \(total) linked steps succeeded"
+                if item.required_total != nil || item.required_succeeded != nil {
+                    guard item.objective_version != nil, let required = item.required_total, let met = item.required_succeeded,
+                          (1...total).contains(required), (0...min(required, passed)).contains(met),
+                          required - met <= total - passed else { throw APIError.invalidResponse }
+                    line += " · \(met) of \(required) required steps succeeded"
+                }
                 if item.steps_failed != nil || item.steps_skipped != nil {
                     guard let failed = item.steps_failed, let skipped = item.steps_skipped,
                           (0...total).contains(failed), (0...total).contains(skipped),
