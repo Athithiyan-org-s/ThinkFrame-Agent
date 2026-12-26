@@ -20,6 +20,7 @@ from objective_planning import (
     propose_intake, retained_compaction,
 )
 from objective_usage import attach_usage
+from objective_tools import PermitTool, QueueTools, ReviewTools, StopTools, tool_controls
 from offline_api import Bearer, rpc
 
 Key = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
@@ -606,7 +607,7 @@ OBJECTIVE_COMMAND = TypeAdapter(Annotated[
     DiscoverCandidates | RankCandidates | RetrieveCandidates | CorrectCandidate |
     InvalidateCandidate | PreviewCandidate | CompareCandidates | DetectAmbiguity |
     GetClarificationHistory | ReplanCandidate | Propose | Review | Launch |
-    SourceOptions | PlanHistory | ApplyCompaction, Field(discriminator="operation"),
+    ReviewTools | QueueTools | StopTools | PermitTool | SourceOptions | PlanHistory | ApplyCompaction, Field(discriminator="operation"),
 ])
 
 
@@ -1570,6 +1571,8 @@ def install_objective_intake(app, credentials, authenticated_user, client):
                     if (catalog.get("workspace_id"), catalog.get("actor_id")) != (str(body.workspace_id), str(actor)):
                         raise HTTPException(502, "Source catalog scope changed")
                     return {**catalog, "id": str(body.id), "execution_authorized": False}
+                if isinstance(body, ReviewTools):
+                    return await tool_controls(upstream, headers, actor, body)
                 if isinstance(body, ApplyCompaction):
                     return await apply_compaction(upstream, headers, actor, body)
                 if isinstance(body, Launch):

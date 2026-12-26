@@ -1,0 +1,181 @@
+"""Scoped review of saved sandbox inputs, worker capacity and durable requests."""
+from hashlib import sha256
+from typing import Literal
+from uuid import UUID
+
+from fastapi import HTTPException
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt
+
+from aai_deliverables import run_summary
+from graph_routing import canonical
+from offline_api import rpc
+
+
+Capability = Literal["text_stats", "sha256", "line_diff"]
+
+
+class ReviewTools(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workspace_id: UUID
+    id: UUID
+    version: StrictInt = Field(ge=1, le=16)
+    operation: Literal["review_tools"]
+
+
+class QueueTools(ReviewTools):
+    operation: Literal["queue_tools"]
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    confirmed: StrictBool
+
+
+class StopTools(ReviewTools):
+    operation: Literal["stop_tools"]
+    request_id: UUID
+    request_version: StrictInt = Field(ge=1, le=16)
+    confirmed: StrictBool
+
+
+class PermitTool(ReviewTools):
+    operation: Literal["tool_permission"]
+    capability: Capability
+    enabled: StrictBool
+    confirmed: StrictBool
+
+
+class Pool(BaseModel, extra="forbid"):
+    ready_workers: StrictInt = Field(ge=0)
+    busy_workers: StrictInt = Field(ge=0)
+    observed_at: AwareDatetime
+
+
+class Snapshot(BaseModel, extra="forbid"):
+    id: UUID
+    actor_id: UUID
+    workspace_id: UUID
+    version: StrictInt
+    owner: StrictBool
+    workers: Pool
+    permissions: dict[Capability, AwareDatetime]
+    request: dict | None
+
+
+class Permission(BaseModel, extra="forbid"):
+    capability: Capability
+    expires_at: AwareDatetime
+    enabled: StrictBool
+
+
+def review_contract(actor, command, intake):
+    from objective_intake import ToolOutput
+    from tool_registry import CAPABILITIES
+
+    operations = []
+    names = set()
+    for d in intake.deliverables:
+        tool = d.operation
+        eligible = isinstance(tool, ToolOutput) and not d.when and CAPABILITIES[tool.tool].agent_grant
+        if eligible:
+            names.add(tool.tool)
+        operations.append({
+            "id": d.id, "required": d.required, "after": d.after,
+            "operation": tool.model_dump() if eligible else None,
+        })
+    payload = [str(command.workspace_id), str(actor), str(command.id), command.version, operations]
+    return sha256(canonical(payload).encode()).hexdigest(), operations, names
+
+
+async def tool_controls(upstream, headers, actor, command):
+    from objective_intake import Intake, project, tool_run_blocker
+
+    scope = {"p_workspace": str(command.workspace_id), "p_id": str(command.id), "p_version": command.version}
+    row = await rpc(upstream, headers, "objective_intake", {
+        **scope, "p_version": None, "p_operation": "read", "p_data": None, "p_request": None,
+    }, dict)
+    view = project(row, actor=actor, workspace=command.workspace_id, objective_id=command.id)
+    if (view.get("state") not in ("ready_for_planning", "clarification_required") or view.get("execution")
+            or type(view.get("version")) is not int or view["version"] != command.version or not view.get("intake")):
+        raise HTTPException(409, "Read the current objective first")
+    intake = Intake.model_validate(view["intake"])
+    blocker = tool_run_blocker(intake)
+    digest, steps, names = review_contract(actor, command, intake)
+
+    async def observe():
+        snapshot = await rpc(upstream, headers, "objective_tool_review", scope, Snapshot)
+        if ((snapshot.workspace_id, str(snapshot.actor_id), snapshot.id, snapshot.version)
+                != (command.workspace_id, str(actor), command.id, command.version)):
+            raise HTTPException(502, "Tool review scope changed")
+        request = snapshot.request
+        summary = None
+        cancellable = False
+        if request is not None:
+            identity = UUID(request["id"])
+            summary = run_summary(request, command.workspace_id, actor, command.id, identity)
+            revision = request.get("objective_version")
+            if revision is not None and revision > command.version:
+                raise HTTPException(409, "Review the latest objective version")
+            cancellable = bool(revision and (request["status"] == "pending" or
+                               request.get("job_state") in ("running", "queued")
+                               and request.get("cancel_requested") is False))
+        return snapshot, summary, cancellable
+
+    try:
+        snapshot, summary, cancellable = await observe()
+        if command.operation != "review_tools" and not command.confirmed:
+            raise HTTPException(400, "Confirm the reviewed operation")
+        receipt = None
+        if isinstance(command, QueueTools):
+            if (blocker or command.digest != digest or view["state"] != "ready_for_planning"
+                    or snapshot.request and snapshot.request["id"] != str(command.id)):
+                raise HTTPException(409, "Review the saved operations again")
+            submitted = await rpc(upstream, headers, "submit_reviewed_aai_execution", {
+                **scope, "p_objective_id": str(command.id), "p_config": {},
+            }, dict)
+            run_summary(submitted, command.workspace_id, actor, command.id, command.id)
+            if submitted.get("objective_version") != command.version:
+                raise HTTPException(502, "Unconfirmed run revision")
+            receipt = "Run request recorded. Check the current worker outcome below."
+        elif isinstance(command, StopTools):
+            if (not cancellable or snapshot.request["id"] != str(command.request_id)
+                    or snapshot.request["objective_version"] != command.request_version):
+                raise HTTPException(409, "Check the current request before cancellation")
+            state = await rpc(upstream, headers, "cancel_objective_tool_run", {
+                **scope, "p_request": str(command.request_id), "p_version": command.request_version,
+            }, str)
+            if state not in {"CANCELLED", "ALREADY_CANCELLED", "ALREADY_FAILED", "CANCEL_REQUESTED",
+                             "SUCCEEDED", "FAILED", "RECONCILIATION_REQUIRED"}:
+                raise HTTPException(409, "Read the current cancellation state")
+            receipt = "Cancellation response · " + state.lower().replace("_", " ")
+        elif isinstance(command, PermitTool):
+            if not snapshot.owner or command.capability not in names:
+                raise HTTPException(403, "Workspace owner and saved capability required")
+            permission = await rpc(upstream, headers, "set_aai_sandbox_permission", {
+                "p_workspace": str(command.workspace_id), "p_capability": command.capability,
+                "p_enabled": command.enabled,
+            }, Permission)
+            if (permission.capability, permission.enabled) != (command.capability, command.enabled):
+                raise HTTPException(502, "Permission change unconfirmed")
+            receipt = ("Workspace permission granted until " + permission.expires_at.isoformat()
+                       if command.enabled else "Workspace permission revoked for future dispatches.")
+        if receipt:
+            snapshot, summary, cancellable = await observe()
+            if isinstance(command, QueueTools) and (not snapshot.request or snapshot.request["id"] != str(command.id)):
+                raise HTTPException(409, "Refresh the saved run")
+        pool = snapshot.workers
+        controls = {
+            "summary": summary or "No saved tool run.",
+            "capacity": f"{pool.ready_workers} ready · {pool.busy_workers} busy · {pool.observed_at.isoformat()}",
+            "steps": [canonical(step) for step in steps],
+            "permissions": [{"name": name, "active": name in snapshot.permissions,
+                             "label": name + (" · allowed until " + snapshot.permissions[name].isoformat()
+                                               if name in snapshot.permissions else " · permission required")}
+                            for name in sorted(names)],
+            "owner": snapshot.owner, "receipt": receipt, "blocker": blocker,
+        }
+        if not snapshot.request and not blocker and view["state"] == "ready_for_planning":
+            controls["digest"] = digest
+        if cancellable:
+            controls.update(request_id=snapshot.request["id"], request_version=snapshot.request["objective_version"])
+        # This is a refreshed intake view. No graph grant is returned.
+        return {**view, "tool_review": controls}
+    except (KeyError, ValueError, TypeError, AttributeError):
+        raise HTTPException(502, "Refresh the objective before any further action") from None
