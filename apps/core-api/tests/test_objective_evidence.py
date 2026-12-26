@@ -631,3 +631,47 @@ def test_retained_media_requires_explicit_coverage_for_each_output_and_domain():
     assert retained_media_coverage(Intake.model_validate(data)) == {"video", "audio"}
     data["deliverables"][0]["outcome"] = "Describe the retained video"
     assert retained_media_coverage(Intake.model_validate(data)) is None
+
+
+def test_complete_split_retries_overflow_without_changing_earlier_reviews():
+    from objective_planning import complete_evidence_groups, compaction_digest, retained_compaction
+
+    # Sequential packing takes three bins. Two required nodes can keep all
+    # sources, without delegating anything to the optional second node.
+    targets = ["work_1", "work_3"]
+    sources = [dict(kind="document", id=str(uuid4()), state="retained_exact_reference",
+                    encoded_bytes=size) for size in (400, 400, 250, 250)]
+    groups = complete_evidence_groups(sources, targets)
+    assert groups == [dict(assigned_to="work_1", positions=[1, 3], estimated_bytes=1050),
+                      dict(assigned_to="work_3", positions=[2, 4], estimated_bytes=1050)]
+    plan = dict(sources=sources, requirements=contract()["deliverables"], compaction=dict(
+        method="complete_local_groups_v1", groups=groups, omitted=[], requires_revision=True,
+        digest=compaction_digest(WORKSPACE, ROOT, 2, sources, groups)))
+    assert retained_compaction(WORKSPACE, ROOT, 2, plan)["groups"] == groups
+    # A valid earlier three-way split retains the same digest and positions.
+    original = complete_evidence_groups(sources, targets + ["work_4"])
+    assert [g["positions"] for g in original] == [[1], [2, 3], [4]]
+    plan["compaction"]["groups"][0]["positions"] = [1, 2]
+    plan["compaction"]["digest"] = compaction_digest(WORKSPACE, ROOT, 2, sources, groups)
+    with pytest.raises(ValueError):
+        retained_compaction(WORKSPACE, ROOT, 2, plan)
+
+
+def test_complete_split_can_use_all_required_destinations_but_never_drops_an_item():
+    from objective_planning import complete_evidence_groups
+
+    refs = [dict(kind="document", encoded_bytes=500) for _ in range(5)]
+    targets = ["work_1", "work_3", "work_4", "work_8", "work_11"]
+    assert not complete_evidence_groups(refs, targets[:-1])
+    assert [g["assigned_to"] for g in complete_evidence_groups(refs, targets)] == targets
+    for size in (851, None, True, 0):
+        assert not complete_evidence_groups([*refs[:-1], dict(kind="document", encoded_bytes=size)], targets)
+
+
+def test_split_search_respects_memory_caps_even_when_bytes_fit():
+    from objective_planning import complete_evidence_groups
+
+    sources = [dict(kind="memory", encoded_bytes=s) for s in (400, 400, 1, 1)]
+    result = complete_evidence_groups(sources, ["work_1", "work_3"])
+    assert [g["positions"] for g in result] == [[1, 3], [2, 4]]
+    assert not complete_evidence_groups(sources + sources[:1], ["work_1", "work_3"])

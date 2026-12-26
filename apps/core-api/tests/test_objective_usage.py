@@ -182,3 +182,40 @@ def test_invalid_trace_does_not_discard_resource_observation(evidence, invalid):
     assert "evidence_summary" not in result and "evidence_usage" not in result
     assert result["resource_observation"]["lease_ms"] == 800
     assert result["review_notes"][-1] == "Local evidence measurements unavailable."
+
+
+def test_split_then_excerpt_revisions_reach_only_their_reviewed_prompts(service):
+    from objective_planning import compaction_digest, complete_evidence_groups
+
+    api, proposal, _, _, trace, prior = service
+    original = [dict(kind="document", id=str(uuid4()), version="d"*64, digest="e"*64, ordinal=0,
+                     state="retained_exact_reference", characters=300, encoded_bytes=602) for _ in range(2)]
+    groups = complete_evidence_groups(original, ["work_1", "work_3"])
+    requirements = [dict(id=name, required=name != "extra") for name in ("overview", "first", "extra", "second")]
+    split = dict(method="complete_local_groups_v1", requires_revision=True, groups=groups, omitted=[],
+                 digest=compaction_digest(WORKSPACE, ROOT, 1, original, groups))
+    prior.append(dict(id=str(uuid4()), state="superseded", revision=1, intake_version=1, applied_version=2,
+                      plan=dict(compaction=split, sources=original, requirements=requirements)))
+    excerpt = dict(start=0, end=262, digest="b"*64)
+    assigned = [dict(src, assigned_to=g["assigned_to"], suggestion=excerpt) for src, g in zip(original, groups)]
+    stage = dict(method="utf8_prefix_review_v1", requires_revision=True,
+                 digest=compaction_digest(WORKSPACE, ROOT, 2, assigned))
+    prior.append(dict(id=str(uuid4()), state="superseded", revision=2, intake_version=2, applied_version=3,
+                      plan=dict(compaction=stage, sources=assigned)))
+    proposal.update(intake_version=3, revision=3)
+    proposal["plan"].update(context_digest="c"*64, sources=[
+        dict(src, assigned_to=g["assigned_to"], excerpt=excerpt) for src, g in zip(original, groups)])
+    trace.update(SCOPE, proposal_id=PROPOSAL, digest=proposal["digest"], intake_version=3,
+                 edits=[dict(proposal_id=p["id"], applied_version=p["applied_version"]) for p in prior],
+                 receipts=[dict(node=g["assigned_to"], positions=g["positions"], prompt=dict(
+                     state="settled", input_tokens=320, output_tokens=11, output_reserved=40)) for g in groups])
+    result = read(api)
+    assert "640 input and 22 output tokens settled" in result["evidence_summary"]
+    notes = " ".join(result["review_notes"])
+    assert "source assignments retained from plan 1" in notes and "reviewed excerpts retained from plan 2" in notes
+    trace["edits"].reverse()
+    assert "evidence_summary" not in read(api)
+    trace["edits"].reverse()
+    for src, receipt, target in zip(proposal["plan"]["sources"], trace["receipts"], ["work_3", "work_1"]):
+        src["assigned_to"] = receipt["node"] = target
+    assert "evidence_summary" not in read(api)

@@ -981,6 +981,55 @@ def _evidence_stages(observations, max_bytes, targets, strategy=None):
     return stages, omissions()
 
 
+def complete_evidence_groups(sources, targets):
+    """Keep existing reviewed splits stable. Retry only incomplete assignments."""
+    if not 2 <= len(sources) <= 12 or not 2 <= len(targets) <= 11:
+        return []
+    limit = 1050
+    # Do not reinterpret a previously complete v1 suggestion in plan history.
+    stages, omitted = _evidence_stages(sources, limit, targets[:4])
+    if not omitted:
+        return [stage["groups"][0] for stage in stages] if len(stages) > 1 else []
+
+    # At most twelve references. Try the fewest recipients first, skipping
+    # equivalent bins so a run of equally sized chunks needs no permutations.
+    kinds = [s["kind"] for s in sources]
+    if (not evidence_fits(kinds, len(targets)) or any(
+            type(s.get("encoded_bytes")) is not int or not 0 < s["encoded_bytes"] <= limit - 200
+            for s in sources)):
+        return []
+    sizes = [s["encoded_bytes"] + 200 for s in sources]
+    order = sorted(range(len(sources)), key=lambda i: -sizes[i])
+
+    def place(index, bins):
+        if index == len(order):
+            return True
+        item = order[index]
+        seen = set()
+        for group in bins:
+            used = sum(sizes[i] for i in group)
+            members = [kinds[i] for i in group]
+            key = (used, len(group), members.count("document"), members.count("memory"))
+            if key in seen or used + sizes[item] > limit or not evidence_fits([*members, kinds[item]]):
+                continue
+            seen.add(key)
+            group.append(item)
+            if place(index + 1, bins):
+                return True
+            group.pop()
+        return False
+
+    minimum = max(2, (sum(sizes) + limit - 1) // limit)
+    for count in range(minimum, min(len(targets), len(sources)) + 1):
+        bins = [[] for _ in range(count)]
+        if place(0, bins):
+            # Display and resolve references in original order within each output.
+            return [{"assigned_to": target, "positions": [i + 1 for i in sorted(group)],
+                     "estimated_bytes": sum(sizes[i] for i in group)}
+                    for target, group in zip(targets, sorted(bins, key=min))]
+    return []
+
+
 def compaction_digest(workspace, root, version, sources, *details):
     return sha256(canonical([str(workspace), str(root), version, sources, *details]).encode()).hexdigest()
 
@@ -994,9 +1043,8 @@ def retained_compaction(workspace, root, version, plan):
         raise ValueError("Invalid compaction scope")
     if record["method"] == "complete_local_groups_v1":
         targets = [f"work_{i}" for i, item in enumerate(plan["requirements"]) if i and item["required"] is True]
-        stages, omitted = _evidence_stages(sources, 1050, targets[:4])
-        groups = [stage["groups"][0] for stage in stages]
-        if (omitted or len(groups) < 2 or record["omitted"] != []
+        groups = complete_evidence_groups(sources, targets)
+        if (not groups or record["omitted"] != []
                 or canonical(groups) != canonical(record["groups"])
                 or any(s.get("excerpt") or s.get("assigned_to") for s in sources)):
             raise ValueError("Incomplete source grouping")
@@ -1324,10 +1372,8 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
         if (not grouped and len(source_observations) > 1 and all(
                 row.get("encoded_bytes") and row["state"] == "retained_exact_reference"
                 and not row.get("excerpt") for row in source_observations)):
-            targets = list(evidence_targets(intake, root))[:4]
-            stages, omitted = _evidence_stages(source_observations, 1050, targets)
-            if not omitted and len(stages) >= 2:
-                groups = [stage["groups"][0] for stage in stages]
+            groups = complete_evidence_groups(source_observations, list(evidence_targets(intake, root)))
+            if groups:
                 plan["compaction"] = {"method": "complete_local_groups_v1", "requires_revision": True,
                     "digest": compaction_digest(workspace, root, version, source_observations, groups),
                     "groups": groups, "omitted": [], "alternatives": ["sequential_review", "intermediate_synthesis"]}
