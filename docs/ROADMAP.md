@@ -44,6 +44,11 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Catalog response completion.** Private
+catalog reads now finish when a body read and cancellation coincide.
+A caller disconnect still stops discovery. See the
+[local test record](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--catalog-response-completion).
+
 **2026-12-27 · In Progress · Recovery results.** On the original objective,
 review can now show which steps succeeded in the first run and which came
 from its confirmed recovery draft. The combined view is read-only. See

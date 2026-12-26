@@ -35,8 +35,13 @@ async def run_catalog_operation(request: Request, operation: Callable[[], Awaita
     async def execute() -> T:
         return await operation()
 
+    stopping = False
+
     async def disconnected() -> None:
-        while True:
+        # A middleware receive can finish with an http.request message
+        # while handling cancellation. Never start another receive then:
+        # it may wait for the very response that is draining this watcher.
+        while not stopping:
             message = await request.receive()
             if message["type"] == "http.disconnect":
                 return
@@ -50,6 +55,7 @@ async def run_catalog_operation(request: Request, operation: Callable[[], Awaita
         watch.result()
         raise HTTPException(499, "PROVIDER_CANCELLED")
     finally:
+        stopping = True
         for task in (work, watch):
             if not task.done():
                 task.cancel()

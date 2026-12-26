@@ -2050,3 +2050,21 @@ own step artifacts. A partial outcome must keep its incomplete status.
   16 objective panel tests and desktop and panel TypeScript. The database
   and workers were simulated. Mobile builds and live two-run acceptance
   remain open. No migration or provider change is required.
+
+### PR #90 · Catalog response completion
+
+2026-12-27 · In Progress · S2-01, S2-07 · Phases 06 and 07.
+
+A completed catalog request must return even when the middleware finishes
+a body read during cancellation. The disconnect watcher now checks for
+shutdown before receiving again. On a real disconnect the route still
+cancels and drains discovery. Operator authorization, disabled adapters
+and strict-free inference eligibility are unchanged.
+
+The two new cancellation cases and the existing catalog routes passed.
+After the recovery changes in `b7d3f5c7` and this fix, the full Core API
+suite passed locally on Python 3.12 with 1,283 tests and 34 subtests,
+including the opt-in Chromium chat test. The suite reported 11 warnings.
+All 43 web objective tests passed across the panel and run and results
+routes. The tests used synthetic credentials and fixtures. No hosted
+database, live provider or production release was exercised.

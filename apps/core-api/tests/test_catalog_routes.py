@@ -104,3 +104,61 @@ def test_direct_global_switch_and_missing_key(provider, monkeypatch):
 def test_invalid_provider_envelope(provider):
     with client(lambda _: httpx.Response(200, json=None)) as core:
         assert core.get(path(provider), headers=HEADERS).status_code == 503
+
+
+def test_catalog_completion_stops_watcher_even_if_receive_consumes_cancellation():
+    import asyncio
+    from fastapi import Request
+    from catalog_routes import run_catalog_operation
+
+    async def exercise():
+        watching = asyncio.Event()
+        calls = []
+
+        async def receive():
+            calls.append("receive")
+            if len(calls) > 1:
+                return {"type": "http.disconnect"}
+            watching.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                # A completed body read can win against middleware cancellation.
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def discover():
+            await watching.wait()
+            return "ready"
+
+        async with asyncio.timeout(2):
+            assert await run_catalog_operation(Request({"type": "http"}, receive), discover) == "ready"
+        assert calls == ["receive"]
+
+    asyncio.run(exercise())
+
+
+def test_catalog_disconnect_cancels_and_drains_discovery():
+    import asyncio
+    from fastapi import HTTPException, Request
+    from catalog_routes import run_catalog_operation
+
+    async def exercise():
+        started, closed = asyncio.Event(), asyncio.Event()
+
+        async def receive():
+            await started.wait()
+            return {"type": "http.disconnect"}
+
+        async def discover():
+            try:
+                started.set()
+                await asyncio.Event().wait()
+            finally:
+                closed.set()
+
+        async with asyncio.timeout(2):
+            with pytest.raises(HTTPException) as error:
+                await run_catalog_operation(Request({"type": "http"}, receive), discover)
+        assert error.value.status_code == 499 and closed.is_set()
+
+    asyncio.run(exercise())
