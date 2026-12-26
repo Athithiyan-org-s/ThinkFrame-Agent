@@ -1084,3 +1084,18 @@ media, conditional inputs, missing clarification RPC contracts, durable
 compaction history and live acceptance open. See the
 [stack checklist](TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--scoped-evidence-planning-and-review)
 for verification scope and remaining dependencies.
+
+### PR #90 · Clarification receipts, shortlists and evidence coverage
+
+Items 8, 18 and 20–27 advance through versioned answer history, conversation
+candidate review and optional post-release notes. The original clarification
+receipt remains traceable when a deadline changes. Selecting a previous turn
+and attaching it as evidence are separate decisions. An unavailable turn can
+be removed. A new revision still needs plan review. Release notes remain
+advisory and cannot modify or authorize a graph.
+
+All five clients receive proposed group sizes and excerpt omissions through
+the existing review notes. These projections depend on visible, retained
+plan revisions. Executed multi-stage compaction, mixed media, conditional
+evidence and automatic replanning of unresolved work remain open. See the
+[implementation and verification record](TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--clarification-history-and-retained-answer-review).

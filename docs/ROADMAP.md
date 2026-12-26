@@ -37,6 +37,14 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-26 · In Progress · Clarification and evidence review.** PR #90
+preserves the original answer receipt across eligible edits. All five clients
+can review prior answers, shortlist retained conversation turns, attach them
+in a separate revision and record optional notes after release. Plan review
+shows proposed group sizes and excerpt omissions. These actions grant no
+execution authority. The two new migrations await database acceptance. See
+the [verification record](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--clarification-history-and-retained-answer-review).
+
 **2026-12-26 · In Progress · Local evidence review.** PR #90 restores
 thread references, citation receipts, capacity checks and node-specific
 evidence reads. All five clients can assign exact document chunks and

@@ -1689,3 +1689,71 @@ evidence, durable clarification and compaction RPCs, multi-host recovery,
 native builds and device tests, real Rust sandbox and GPU execution and
 authorized strict-free provider checks remain open. No new migration,
 hosted database change, deployment, provider call or merge was made.
+
+### PR #90 · Clarification history and retained answer review
+
+Starting at `0bfb87cf`, continue Batch 02 and AAI-02/03/04/06/07/08/09
+(S2-03, S3-04, S5-01/02/05/09 and S7-01–05). Read versioned answers
+through the existing caller-scoped intake, distinguish objective IDs from
+request IDs and make matching earlier answers reviewable on all five
+clients. Check stale, malformed and foreign responses, cancellation,
+scope changes and explicit submission. Reconcile the conversation
+candidate path with the metadata that SQL actually releases. Preserve the
+separate execution and strict-free review gates.
+
+Extend the same review path for Batch 02 source compaction. Reconstruct
+stage measurements from retained proposals in caller scope. Check proposal
+version, original positions and digests, preserve the reviewed plan, hide
+invalid suggestions and keep grouped estimates separate from measured usage.
+
+**Implementation evidence**
+
+- `e87e9936` reconstructs intake answers from scoped version receipts and
+  makes matching prior answers available for explicit local review.
+- `37e2b107` reconciles the AAI-01 turn contract with the SQL projection.
+  Comparison and ranking can use retained answer text only after permission,
+  current identity and strict-free settlement checks. Otherwise the review
+  uses metadata or reports missing evidence.
+- `f3dad4fa` adds caller-scoped candidate review in migration
+  `20261216016600_objective_candidate_review.sql`. Selection, correction
+  and withdrawal bind to a version, anchor and request. The ledger stores
+  references. Replanning prepares a draft from current references.
+- `bcf14d79` adds shortlists, removal and separate attachment as a new
+  revision in Next.js, Python compatibility, Tauri, SwiftUI and Compose.
+  Individual attachment stays available without the new review function.
+- `fc59fd20` adds optional work notes in all five clients and migration
+  `20261216016700_optional_release_clarifications.sql`. Each note needs
+  the current proposal, graph and release digest and an eligible unstarted
+  node. Notes confer no grant and leave the bound graph intact.
+- `ec4f81f9` preserves the origin of each unchanged answer carried by the
+  existing continuity trigger. The 32-event shortlist limit reserves enough
+  space to withdraw every active selection.
+- `baa06d9c` reconstructs proposed group sizes and omitted character counts
+  from visible plan revisions. Core verifies the original grouping, positions
+  and digest before displaying revision suggestions. Derived summaries stay
+  outside the reviewed plan. They measure proposed inputs only.
+
+**Local verification requested by the owner**
+
+Core passed 1,173 tests plus 34 subtests with the Chromium check enabled
+and 12 warnings. Web passed 372 tests with 16 skipped. Web TypeScript,
+the local Next.js production build (61 static pages), desktop TypeScript
+and Vite passed. Swift and Kotlin passed syntax parsing only. Go gateway
+tests and vet passed. Migration staging prepared 352 SQL sources for a
+local empty database and its three tests passed.
+
+Isolated PGlite checks exercised original intake and continuity functions,
+shortlist replay and conflicts, stale references, final withdrawal at event
+32, optional release eligibility, duplicate and stale requests, readback
+and erasure. The fixtures substitute surrounding authorization, job and
+routing dependencies. The full Supabase chain, pgTAP and live tenant
+isolation still require acceptance.
+
+**Open gates**
+
+AAI-01–09, Phases 04–21 and Batches 01–25 retain their prior completion
+statuses. Mixed and conditional evidence, automatic post-release replanning,
+executed compaction history, multi-host recovery, native builds and devices,
+real Rust sandbox and GPU runs and authorized strict-free Gemini checks
+remain open. No hosted migration, provider request, deployment or merge
+was performed.
