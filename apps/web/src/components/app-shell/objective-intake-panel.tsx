@@ -67,6 +67,29 @@ type Operation = { action: 'tool'; tool: string; input: string } |
   { action: 'media'; family: string; prompt: string; seed: number };
 type Output = { when?: {node: string; field: 'text' | 'kind'; op: 'exists' | 'contains'; value?: string}; hosted_model?: string; operation?: Operation; id: string; outcome: string; completion: string; required: boolean; after: string[] };
 
+function LocalTextDraft({ save, busy }: { save: (fields: Record<string, string>) => void; busy: boolean }) {
+  const [task, setTask] = useState('summary');
+  const [original, setOriginal] = useState('');
+  const [revised, setRevised] = useState('');
+  const diff = task === 'line_diff';
+  const remaining = diff ? 495 - original.length - revised.length : 512 - original.length;
+  return <details>
+    <summary>Local text tools</summary>
+    <fieldset disabled={busy}>
+      <legend>Save inputs for review</legend>
+      <label>Task<select value={task} onChange={event => setTask(event.target.value)}>
+        <option value="summary">Counts and SHA-256</option><option value="text_stats">Counts</option>
+        <option value="sha256">SHA-256</option><option value="line_diff">Compare lines</option>
+      </select></label>
+      <label>Original text<textarea value={original} maxLength={512} onChange={e => setOriginal(e.target.value)} /></label>
+      {diff && <label>Revised text<textarea value={revised} maxLength={495} onChange={e => setRevised(e.target.value)} /></label>}
+      <p>{remaining} characters left. Line endings use LF. Saving does not run tools.</p>
+      <button type="button" disabled={remaining < 0 || !original.trim() || (diff && !revised.trim())}
+        onClick={() => save(diff ? { task, original, revised } : { task, original })}>Save local text task</button>
+    </fieldset>
+  </details>;
+}
+
 export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
   workspace: string; origin?: string; draft?: string;
 }) {
@@ -226,6 +249,11 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
   return <details onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary>Plan an objective</summary>
     {expanded && workspace && <WorkerAvailability key={workspace} workspace={workspace} />}
+    {!id && <LocalTextDraft key={workspace} busy={busy} save={fields => {
+      const target = crypto.randomUUID();
+      setId(target);
+      void send('save_tool_draft', fields, target);
+    }} />}
     {draft && <button type="button" disabled={busy || !!id || draft.length > 2400}
       onClick={() => setInstructions(draft)}>Use current draft text only</button>}
     <label>Objective instructions<textarea maxLength={2400} value={instructions}

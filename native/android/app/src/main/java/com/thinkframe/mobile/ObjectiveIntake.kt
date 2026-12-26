@@ -154,6 +154,32 @@ private fun ToolReviewControls(review: JSONObject?, version: Int, enabled: Boole
 }
 
 @Composable
+private fun LocalTextDraft(enabled: Boolean, save: (JSONObject) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    var task by remember { mutableStateOf("summary") }
+    var original by remember { mutableStateOf("") }
+    var revised by remember { mutableStateOf("") }
+    Button({ open = !open }, enabled = enabled) { Text(if (open) "Hide text tools" else "Local text tools") }
+    if (!open) return
+    val diff = task == "line_diff"
+    val remaining = (if (diff) 495 - revised.length else 512) - original.length
+    for ((key, label) in listOf("summary" to "Counts and SHA-256", "text_stats" to "Counts",
+        "sha256" to "SHA-256", "line_diff" to "Compare lines")) {
+        Button({ task = key }, enabled = enabled && key != task) { Text(if (key == task) "Selected · $label" else label) }
+    }
+    OutlinedTextField(original, { if (it.length <= 512) original = it }, enabled = enabled, label = { Text("Original text") })
+    if (diff) OutlinedTextField(revised, { if (it.length <= 495) revised = it }, enabled = enabled, label = { Text("Revised text") })
+    Text("$remaining characters left. Line endings use LF. Saving does not run tools.")
+    Button({
+        val body = JSONObject().put("task", task).put("original", original)
+        if (diff) body.put("revised", revised)
+        save(body)
+    }, enabled = enabled && remaining >= 0 && original.isNotBlank() && (!diff || revised.isNotBlank())) {
+        Text("Save local text task")
+    }
+}
+
+@Composable
 fun ObjectiveIntake(api: NativeApi, workspace: String) {
     val scope = rememberCoroutineScope()
     var expanded by remember(api, workspace) { mutableStateOf(false) }
@@ -224,6 +250,12 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
     if (!expanded) return
     var hosted by remember { mutableStateOf(false) }
     Column {
+        if (id.isBlank()) androidx.compose.runtime.key(owner) {
+            LocalTextDraft(!pending) { fields ->
+                id = UUID.randomUUID().toString()
+                send("save_tool_draft", fields)
+            }
+        }
         Button({ hosted = !hosted }, enabled = !pending) { Text(if (hosted) "Consider Gemini for separate review" else "Local only · change") }
         OutlinedTextField(instructions, { if (it.length <= 2400) instructions = it },
             label = { Text("Objective instructions") }, enabled = !pending)

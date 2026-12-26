@@ -186,6 +186,43 @@ class TeamAllocator:
 
         return allocations
 
+    async def execute_parallel(
+        self,
+        step_allocations: dict[str, list[AgentIdentity]],
+        plan: StructuredPlan,
+        integrations: ExecutorIntegrations,
+        *, record=None,
+    ) -> list[ExecutionResult]:
+        """Drain independent steps and persist each result inside its agent slot."""
+        slots = {}
+        capacity = asyncio.Semaphore(max(1, min(4, getattr(integrations, "parallel_limit", 1))))
+        device = asyncio.Lock()
+        async def run(agent, step):
+            async with slots.setdefault(agent.agent_id, asyncio.Lock()), capacity:
+                if step.get("estimated_vram_mb", 0):
+                    async with device:
+                        result = await self._execute_step(agent, step, integrations)
+                else:
+                    result = await self._execute_step(agent, step, integrations)
+                if result.step_id != step["id"]:
+                    raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+                if record is not None:
+                    await record(result)
+                return result
+
+        tasks = []
+        for step_id, agents in step_allocations.items():
+            if agents:
+                step = next(s for s in plan.steps if s["id"] == step_id)
+                tasks.append(run(agents[0], step))
+
+        # Drain this wave before propagating cancellation or loss of ownership.
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+        return results
+
     async def execute_ready(self, pending, plan, allocations, record, join):
         """Release descendants by receipt, with one task per identity and one GPU slot."""
         scope = self._integrations

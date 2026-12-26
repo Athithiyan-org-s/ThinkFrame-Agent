@@ -671,6 +671,30 @@ function objectiveIntake(){
         });
     }
   }
+  const tools=document.createElement("details");root.append(tools);
+  text(tools,"Local text tools","summary");
+  const task=document.createElement("select");
+  for(const [key,title] of Object.entries({summary:"Counts and SHA-256",text_stats:"Counts",sha256:"SHA-256",line_diff:"Compare lines"}))
+    task.append(new Option(title,key));
+  text(tools,"Task","label").append(task);
+  const original=document.createElement("textarea"),revised=document.createElement("textarea");
+  original.maxLength=512;revised.maxLength=495;
+  text(tools,"Original text","label").append(original);
+  const revision=text(tools,"Revised text","label");revision.append(revised);revision.hidden=true;
+  task.onchange=()=>{revision.hidden=task.value!=="line_diff";};
+  text(tools,"512 characters or 495 combined for comparison. Line endings use LF. Saving does not run tools.");
+  const hint=text(tools,"");hint.setAttribute("role","status");
+  button(tools,"Save local text task",async()=>{
+    const diff=task.value==="line_diff";
+    if(id.value){hint.textContent="Clear the saved objective ID first.";return;}
+    if(!original.value.trim()||diff&&(!revised.value.trim()||original.value.length+revised.value.length>495)){
+      hint.textContent="Provide text within the character limit for both versions.";return;
+    }
+    hint.textContent="";
+    const target=uuid();id.value=target;
+    await request("save_tool_draft",{task:task.value,original:original.value,...(diff?{revised:revised.value}:{})},target);
+    if(id.value===target){original.value="";revised.value="";await refresh();}
+  });
   button(root,"Save objective",async()=>{
     if(id.value||!instructions.value.trim())throw Error();
     id.value=uuid();

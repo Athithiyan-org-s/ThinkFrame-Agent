@@ -355,6 +355,35 @@ private struct ToolReviewControls: View {
     }
 }
 
+private struct LocalTextDraft: View {
+    let save: ([String: Any]) -> Void
+    @State private var task = "summary"
+    @State private var original = ""
+    @State private var revised = ""
+
+    var body: some View {
+        let diff = task == "line_diff"
+        let remaining = (diff ? 495 - revised.unicodeScalars.count : 512) - original.unicodeScalars.count
+        DisclosureGroup("Local text tools") {
+            Picker("Task", selection: $task) {
+                Text("Counts and SHA-256").tag("summary")
+                Text("Counts").tag("text_stats")
+                Text("SHA-256").tag("sha256")
+                Text("Compare lines").tag("line_diff")
+            }
+            TextField("Original text", text: $original, axis: .vertical)
+            if diff { TextField("Revised text", text: $revised, axis: .vertical) }
+            Text("\(remaining) characters left. Line endings use LF. Saving does not run tools.")
+            Button("Save local text task") {
+                var values: [String: Any] = ["original": original, "task": task]
+                if diff { values["revised"] = revised }
+                save(values)
+            }.disabled(remaining < 0 || original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                       (diff && revised.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+        }.autocorrectionDisabled()
+    }
+}
+
 private struct EvidenceAssignments: View {
     let review: IntakeSnapshot.EvidenceReview
     let save: ([String]) -> Void
@@ -411,6 +440,12 @@ struct ObjectiveIntake: View {
 
     var body: some View {
         DisclosureGroup("Plan an objective") {
+            if id.isEmpty {
+                LocalTextDraft { fields in
+                    id = UUID().uuidString.lowercased()
+                    send("save_tool_draft", fields)
+                }
+            }
             Toggle("Consider strict-free Gemini for separate review", isOn: $hosted)
             TextField("Objective instructions", text: $instructions, axis: .vertical)
             TextField("Missing information to request, if known", text: $missing)

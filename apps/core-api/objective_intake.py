@@ -269,6 +269,36 @@ class Submit(Command):
     intake: Intake = Field(repr=False)
 
 
+class SaveToolDraft(Command):
+    """Expand text-only shortcuts into the same saved contract as advanced intake."""
+    operation: Literal["save_tool_draft"]
+    task: Literal["summary", "sha256", "text_stats", "line_diff"]
+    original: str = Field(min_length=1, max_length=512, repr=False)
+    revised: str | None = Field(default=None, min_length=1, max_length=512, repr=False)
+
+    def submission(self) -> Submit:
+        if (self.task == "line_diff") != (self.revised is not None):
+            raise ValueError("Only a comparison takes revised text")
+        source = self.original.replace("\r\n", "\n")
+        if self.revised is not None:
+            source += "\n--- revised ---\n" + self.revised.replace("\r\n", "\n")
+        if "\x00" in source or not self.original.strip() or self.revised is not None and not self.revised.strip():
+            raise ValueError("Provide nonempty text")
+        labels = {
+            "text_stats": ("Count text", "Return byte, character, line and word counts."),
+            "sha256": ("Calculate SHA-256", "Return the SHA-256 digest of the UTF-8 text."),
+            "line_diff": ("Compare text versions", "Count added, removed and unchanged lines."),
+        }
+        tasks = ("text_stats", "sha256") if self.task == "summary" else (self.task,)
+        outputs = [RequestedDeliverable(
+            id=name, outcome=labels[name][0], completion=labels[name][1],
+            operation=ToolOutput(action="tool", tool=name, input=source),
+        ) for name in tasks]
+        return Submit(workspace_id=self.workspace_id, id=self.id, operation="submit",
+                      intake=Intake(instructions=" ".join(item.completion for item in outputs),
+                                    surface="workflow", privacy="local_only", deliverables=outputs))
+
+
 class Revise(Command):
     operation: Literal["revise"]
     source_assignments: list[Key] | None = Field(default=None, min_length=1, max_length=12)
@@ -603,7 +633,7 @@ class PlanHistory(Command):
 
 
 OBJECTIVE_COMMAND = TypeAdapter(Annotated[
-    Submit | Revise | Read | Clarify | ClarifyReleased | ChooseReleaseNote | ClarifyCandidate |
+    SaveToolDraft | Submit | Revise | Read | Clarify | ClarifyReleased | ChooseReleaseNote | ClarifyCandidate |
     DiscoverCandidates | RankCandidates | RetrieveCandidates | CorrectCandidate |
     InvalidateCandidate | PreviewCandidate | CompareCandidates | DetectAmbiguity |
     GetClarificationHistory | ReplanCandidate | Propose | Review | Launch |
@@ -1561,6 +1591,8 @@ def install_objective_intake(app, credentials, authenticated_user, client):
                         raise HTTPException(413, "Objective request too large")
                     raw.extend(chunk)
             body = OBJECTIVE_COMMAND.validate_json(bytes(raw))
+            if isinstance(body, SaveToolDraft):
+                body = body.submission()
         except (ValueError, TimeoutError):
             raise HTTPException(400, "Invalid objective command") from None
         try:
