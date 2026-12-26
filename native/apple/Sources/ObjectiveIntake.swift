@@ -229,6 +229,7 @@ private struct IntakeSnapshot: Decodable {
         struct Activity: Decodable {
             let plan, summary, usage, timing: String
             let steps, events: [String]
+            let impact: [String]?
         }
         struct Output: Decodable, Identifiable {
             let id, plan, title, status, answer, digest: String
@@ -297,6 +298,10 @@ private struct ToolReviewControls: View {
                 Text(verbatim: review.summary)
                 if let activity = review.activity {
                     Text(verbatim: activity.summary)
+                    if let impact = activity.impact, !impact.isEmpty {
+                        Text("Dependency impact").font(.headline)
+                        ForEach(impact, id: \.self) { Text(verbatim: $0) }
+                    }
                     DisclosureGroup("Assignments and resource use") {
                         Text(verbatim: "Plan " + activity.plan)
                         Text(verbatim: activity.timing)

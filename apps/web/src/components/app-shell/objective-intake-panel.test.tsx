@@ -307,6 +307,8 @@ it('shows a linked recovery overview without publishing, requeuing or opening th
     .mockResolvedValueOnce(Response.json({ ...scope, proposals: [] }))
     .mockResolvedValueOnce(Response.json({ ...view, tool_review: {
       summary: 'Original run incomplete', capacity: 'Idle', owner: false, permissions: [], steps: [],
+      activity: { summary: 'Attempt 1', plan: id, timing: 'Done', usage: 'Local', steps: [], events: [],
+        impact: ['revised failed. Required · line_diff.'] },
       remaining: { draft, overview: 'Net change · +1 word\nline_diff · recovery run' },
     } }));
   vi.stubGlobal('fetch', fetcher);
@@ -315,6 +317,10 @@ it('shows a linked recovery overview without publishing, requeuing or opening th
   fireEvent.click(screen.getByText('Read objective and history'));
   fireEvent.click(await screen.findByText('Review inputs, permissions and run status'));
   const overview = await screen.findByRole('region', { name: 'Recovery overview', hidden: true });
+  expect(screen.getByText('Dependency impact')).toBeInTheDocument();
+  const execution = screen.getByRole('region', { name: 'Current execution', hidden: true });
+  expect(execution).toHaveTextContent('revised failed. Required · line_diff.');
+  expect(execution.querySelector('details')).not.toHaveTextContent('revised failed');
   expect(overview).toHaveTextContent('Net change · +1 word');
   expect(overview).toHaveTextContent('line_diff · recovery run');
   expect(overview.querySelectorAll('button')).toHaveLength(1);

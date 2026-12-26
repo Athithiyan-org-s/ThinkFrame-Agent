@@ -44,6 +44,12 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Dependency impact in run review.** All five
+clients can show which required and optional steps depend on an unsuccessful
+step or an unconfirmed dispatch. The report follows the current attempt's
+recorded dependencies and keeps recovery results separate. See the
+[local checks and limits](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--dependency-impact-in-run-review).
+
 **2026-12-27 · In Progress · Offline database replay.** All 370 staged
 sources loaded into disposable PostgreSQL 17.5 with local Supabase fixtures.
 The reviewed tool queue and bound dispatch checks passed through draft

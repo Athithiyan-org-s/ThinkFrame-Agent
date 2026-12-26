@@ -6,6 +6,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from aai_deliverables import result_text
 from main import create_app
 from objective_intake import SaveToolDraft
 
@@ -117,3 +118,12 @@ def test_review_revision_and_refuse_disputed_publish(monkeypatch):
                        artifact_version=1, digest=final["digest"], confirmed=True)
         assert api.post(PATH, json=command).status_code == 502
         assert calls[-1] == "objective_tool_review"
+
+
+def test_single_word_and_line_counts_in_original_and_recovered_results():
+    assert result_text("text_stats", dict(words=1, lines=1, characters=1, bytes=1)) == (
+        "1 word · 1 character · 1 line · 1 UTF-8 byte")
+    assert result_text("line_diff", dict(added=1, removed=1, unchanged=0)) == (
+        "1 line added · 1 removed · 0 unchanged")
+    assert result_text("text_stats", dict(words=0, lines=2, characters=2, bytes=2)) == (
+        "0 words · 2 characters · 2 lines · 2 UTF-8 bytes")

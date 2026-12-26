@@ -2262,7 +2262,10 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             content += '<h3>Sandbox run</h3><p>' + e(review['summary']) + '</p><p>' + e(review['capacity']) + '</p>'
             if review.get('activity'):
                 activity = record(review['activity'])
-                content += '<p>' + e(activity['summary']) + '</p><details><summary>Assignments and resource use</summary>'
+                content += '<p>' + e(activity['summary']) + '</p>'
+                if activity.get('impact'):
+                    content += '<h4>Dependency impact</h4>' + listing([e(line) for line in activity['impact']])
+                content += '<details><summary>Assignments and resource use</summary>'
                 content += '<p>Plan ' + e(activity['plan']) + '</p><p>' + e(activity['timing']) + '</p><p>' + e(activity['usage']) + '</p>'
                 content += listing([e(step) for step in activity['steps']]) + '<h4>Queue history</h4>'
                 content += listing([e(event) for event in activity['events']]) + '</details>'

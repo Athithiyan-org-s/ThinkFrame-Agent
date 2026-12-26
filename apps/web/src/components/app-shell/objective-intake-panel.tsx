@@ -22,7 +22,7 @@ type Intake = {
   tool_review?: {
     run_id?: string; live?: boolean;
     remaining?: { plan: string; digest: string; draft?: string; overview?: string; steps?: string[] };
-    activity?: { plan: string; summary: string; usage: string; timing: string; steps: string[]; events: string[] };
+    activity?: { plan: string; summary: string; usage: string; timing: string; impact?: string[]; steps: string[]; events: string[] };
     results?: { id: string; plan: string; title: string; status: string; answer: string; digest: string;
       version: number; publishable: boolean; receipt: string | null }[];
     capacity: string; summary: string; timeline?: string[]; receipt?: string; blocker?: string; steps: string[];
@@ -802,6 +802,10 @@ function ToolRunReview({ review, version, send, openDraft }: {
     <p role="status">{review.summary}</p>
     {review.activity && <section aria-label="Current execution">
       <p>{review.activity.summary}</p>
+      {!!review.activity.impact?.length && <>
+        <h4>Dependency impact</h4>
+        <ul>{review.activity.impact.map(line => <li key={line}>{line}</li>)}</ul>
+      </>}
       <details>
         <summary>Assignments and resource use</summary>
         <p>Plan <code>{review.activity.plan}</code></p>

@@ -23,6 +23,39 @@ class Step(BaseModel, extra="forbid"):
     vram_mb: Measure | None
 
 
+def dependency_impact(steps: list[Step]) -> list[str]:
+    """Trace unresolved paths in validated plan order. Never infer a failed dispatch."""
+    roots: dict[str, set[str]] = {}
+    reasons: dict[str, str] = {}
+    for step in steps:
+        upstream = {root for parent in step.after for root in roots[parent]}
+        if step.status == "completed":
+            roots[step.id] = set()
+        elif upstream:
+            # A skipped descendant does not create a second failure. Multiple
+            # paths through the same prerequisite count only once.
+            roots[step.id] = upstream
+        elif step.status or step.marked:
+            reasons[step.id] = {"failed": "failed", "skipped": "was skipped",
+                                None: "has an unconfirmed dispatch"}[step.status]
+            roots[step.id] = {step.id}
+        else:
+            roots[step.id] = set()
+
+    messages = []
+    for root, reason in reasons.items():
+        affected = [s for s in steps if s.id != root and root in roots[s.id]]
+        if not affected:
+            continue
+        parts = [f"{root} {reason}."]
+        for required, label in ((True, "Required"), (False, "Optional")):
+            names = [s.id for s in affected if s.required == required]
+            if names:
+                parts.append(label + " · " + ", ".join(names) + ".")
+        messages.append(" ".join(parts))
+    return messages
+
+
 class Transition(BaseModel, extra="forbid"):
     state: Literal["queued", "running", "succeeded", "failed", "cancelled", "reconciliation_required"]
     attempt: StrictInt = Field(ge=0, le=5)
@@ -117,5 +150,6 @@ class Activity(BaseModel, extra="forbid"):
             "timing": f"Started {self.started_at.isoformat()} · " + (
                 f"finished {self.finished_at.isoformat()}" if self.finished_at else f"deadline {self.deadline.isoformat()}"),
             "steps": lines,
+            "impact": dependency_impact(self.steps),
             "events": [f"{e.at.isoformat()} · attempt {e.attempt} · {e.state.replace('_', ' ')}" for e in self.events],
         }

@@ -101,6 +101,8 @@ def review(records):
     controls = value["tool_review"]
     assert len(controls["results"]) == 4 and not controls["results"][0]["publishable"]
     assert all(item["plan"] == records[ROOT][1]["activity"]["plan_id"] for item in controls["results"])
+    priority = "Required" if records[ROOT][0]["intake"]["deliverables"][-1]["required"] else "Optional"
+    assert controls["activity"]["impact"] == [f"revised failed. {priority} · line_diff."]
     assert controls["remaining"]["draft"] == CHILD and "digest" not in controls
     return controls["remaining"]["overview"]
 

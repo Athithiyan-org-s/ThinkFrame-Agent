@@ -302,6 +302,10 @@ function objectiveIntake(){
         if(review.activity){
           const activity=review.activity;
           text(tools,activity.summary);
+          if(activity.impact?.length){
+            text(tools,"Dependency impact","h4");
+            for(const line of activity.impact)text(tools,line);
+          }
           const log=document.createElement("details");
           tools.append(log);
           log.open=!!wasOpen;

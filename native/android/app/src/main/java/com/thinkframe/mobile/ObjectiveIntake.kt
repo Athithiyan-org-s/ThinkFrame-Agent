@@ -91,6 +91,10 @@ private fun ToolReviewControls(review: JSONObject?, version: Int, enabled: Boole
     review.optJSONObject("activity")?.let { activity ->
         var expanded by remember(review) { mutableStateOf(false) }
         Text(activity.getString("summary"))
+        activity.optJSONArray("impact")?.takeIf { it.length() > 0 }?.let { impact ->
+            Text("Dependency impact")
+            for (i in 0 until impact.length()) Text(impact.getString(i))
+        }
         TextButton({ expanded = !expanded }) { Text(if (expanded) "Hide activity" else "Assignments and resource use") }
         if (expanded) {
             Text("Plan " + activity.getString("plan"))

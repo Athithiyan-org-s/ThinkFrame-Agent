@@ -233,16 +233,21 @@ async def dashboard_run(upstream, headers, actor, command):
     return run_summary(row, command.workspace_id, actor, command.objective_id, command.objective_id)
 
 
+def counted_unit(value: int, plural: str, *, signed: bool = False) -> str:
+    unit = plural[:-1] if abs(value) == 1 else plural
+    return f"{value:+d} {unit}" if signed else f"{value} {unit}"
+
+
 def result_text(tool, data):
     """Format only typed sandbox output. Never interpret a result as markup or instructions."""
     from tool_registry import valid_tool_result
     if tool not in {"text_stats", "line_diff", "sha256"} or not valid_tool_result(tool, data):
         raise ValueError("Unexpected sandbox result")
     if tool == "text_stats":
-        return (f"{data['words']} words · {data['characters']} characters · "
-                f"{data['lines']} lines · {data['bytes']} UTF-8 bytes")
+        return " · ".join(counted_unit(data[key], "UTF-8 bytes" if key == "bytes" else key)
+                          for key in ("words", "characters", "lines", "bytes"))
     if tool == "line_diff":
-        return (f"{data['added']} lines added · {data['removed']} removed · "
+        return (f"{counted_unit(data['added'], 'lines')} added · {data['removed']} removed · "
                 f"{data['unchanged']} unchanged")
     return "SHA-256 · " + data["sha256"]
 
@@ -268,8 +273,7 @@ def revision_delta(operations, parts):
     differences = []
     for key in ("words", "characters", "lines", "bytes"):
         change = last[key] - first[key]
-        unit = key[:-1] if abs(change) == 1 else key
-        differences.append(f"{change:+d} {unit}")
+        differences.append(counted_unit(change, key, signed=True))
     return "Net change · " + " · ".join(differences)
 
 

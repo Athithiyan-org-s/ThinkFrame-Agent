@@ -2095,3 +2095,35 @@ The dispatch test supplies a synthetic Rust result. Actual sandbox execution,
 the full Supabase policy suite, target history reconciliation and native builds
 remain separate checks. No target snapshot was refreshed or migration applied
 to a hosted database.
+
+## PR #90 · Dependency impact in run review
+
+2026-12-27 · In Progress · S5-01, S5-05, S7-01–04 · AAI-03–09
+
+The goal was to explain indirect blockers without exposing inputs or
+initiating a retry. After validating the attempt, Core API follows dependency
+edges in plan order. A shared prerequisite appears once for each affected
+step even when two paths meet again. A dispatch without an outcome stays
+unconfirmed. The summary separates required from optional work and appears
+in Next.js, Python web, Tauri, SwiftUI and Compose. Older responses without
+the field remain readable. Count labels also handle singular results in
+both the original and combined views.
+
+Local integration used the staged PostgreSQL sequence from `f440193f`.
+A temporary adapter sent Python worker RPC arguments to local SQL functions
+by name. Synthetic framed tool replies exercised a successful revision
+report, an invalid input, a partial run and a run interrupted before the
+first write. A simulated caller confirmed workspace publication in a rolled
+back transaction. For both recoverable cases a separately confirmed draft
+finished the remaining work and the original review showed all three steps
+with three tool writes across the two attempts. The objective evidence usage
+transaction passed separately. No live Rust socket, provider or hosted
+database was involved.
+
+The final local Core API suite passed 1,289 tests and 34 subtests, including
+the Chromium chat check, with 11 warnings. All 43 web objective tests passed.
+TypeScript checks covered the objective panel and desktop project. An isolated
+desktop DOM check with simulated Tauri IPC rendered escaped text and cleared
+the impact summary on refresh. SwiftUI and Compose changes received source
+review only. Native build and device acceptance, real sandbox execution,
+GPU workloads, multi-host recovery and rollout remain open.
