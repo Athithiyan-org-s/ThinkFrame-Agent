@@ -227,7 +227,7 @@ async def review_candidates(upstream, headers, actor, body):
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
         raise HTTPException(502, "Candidate receipt unavailable. Read the current review history") from None
     if body.operation == "retrieve_candidates":
-        return candidate_response(actor, body, anchor_turn_id=bound, **history)
+        return candidate_response(actor, body, anchor_turn_id=bound, can_select=result.get("can_select") is True, **history)
     return await _candidate_draft(upstream, headers, actor, body, bound, history["selected_candidates"])
 
 

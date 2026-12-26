@@ -37,6 +37,8 @@ declare
   ref jsonb;
   snapshot jsonb;
   events jsonb;
+  remaining integer;
+  active integer;
   scope jsonb;
 begin
   if a is null or private.job_actor_allowed(p_workspace,a) is not true
@@ -56,6 +58,14 @@ begin
   scope:=jsonb_build_object('actor_id',a,'workspace_id',p_workspace,'id',p_id,
      'intake_version',p_version,'anchor_turn_id',anchor,'execution_authorized',false);
 
+  -- A selection consumes one receipt and must leave room for its withdrawal.
+  -- Superseded intake versions count toward storage but no longer need a withdrawal.
+  select 32-count(*),count(*) filter(where h.intake_version=p_version
+    and h.clarification_type in ('candidate_selection','candidate_correction')
+    and not exists(select from private.objective_clarification_history x
+                   where x.objective_id=p_id and x.replaces=h.id))
+    into remaining,active from private.objective_clarification_history h
+    where h.objective_id=p_id and h.review_request is not null;
   if p_action='read' then
     snapshot:=public.objective_turn_choices(p_workspace,p_id,p_version);
     select coalesce(jsonb_agg(jsonb_build_object('candidate_id',h.id,'candidate_turn_id',h.candidate_turn_id,
@@ -66,7 +76,7 @@ begin
       into events from private.objective_clarification_history h
       where h.objective_id=p_id and h.actor_id=a and h.workspace_id=p_workspace
         and h.intake_version=p_version and h.review_request is not null and h.anchor_turn_id=anchor;
-    return scope||jsonb_build_object('events',events);
+    return scope||jsonb_build_object('events',events,'can_select',remaining>=active+2);
   end if;
 
   if p_action is null or p_action not in ('candidate_selection','candidate_correction','candidate_invalidation')
@@ -85,8 +95,8 @@ begin
       raise exception 'Review identity already bound' using errcode='23505';
     end if;
   else
-    if (select count(*) from private.objective_clarification_history
-        where objective_id=p_id and review_request is not null)>=32 then
+    if remaining<1 or (p_action='candidate_selection' and remaining<active+2)
+       or (p_action='candidate_correction' and remaining<active+1) then
       raise exception 'Review limit reached' using errcode='23505';
     end if;
     if p_previous is not null then

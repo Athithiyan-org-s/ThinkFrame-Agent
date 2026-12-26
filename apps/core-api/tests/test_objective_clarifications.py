@@ -26,6 +26,7 @@ def service(monkeypatch):
     prior = dict(intake=deepcopy(intake), previous_version=2,
                  clarifications=[dict(previous_version=1, answers=dict(style="Table", size="Short"),
                                       request_id=FIRST, received_at=STAMP)])
+    intake.update(ceilings={"local_output_tokens": 400})
     row = dict(COMMAND, actor_id=ACTOR, state="clarification_required", intake=intake, version=4,
                answers=dict(size="Long"), intake_history=[prior],
                clarifications=[dict(previous_version=3, request_id=SECOND, received_at=STAMP, answers=dict(size="Long"))])
@@ -275,7 +276,7 @@ def test_candidate_history_rejects_double_correction(conversation):
 def test_shortlist_read_exposes_only_current_turn_metadata_and_revision_for_review(conversation):
     api, row, calls, turns = conversation
     selected = event(turns[1])
-    row["_review"] = receipt(events=[selected])
+    row["_review"] = receipt(events=[selected], can_select=True)
     response = api.post(PATH, json=dict(COMMAND, operation="read"))
     assert response.status_code == 200 and "other notes" not in response.text
     result = response.json()
@@ -284,9 +285,11 @@ def test_shortlist_read_exposes_only_current_turn_metadata_and_revision_for_revi
     assert result["shortlist_options"][0]["selection"] == selected["candidate_id"]
     assert "selection" not in result["shortlist_options"][1]
     assert calls[-1][1]["p_action"] == "read"
+    row["_review"]["can_select"] = False
     selected["available"] = False
     result = api.post(PATH, json=dict(COMMAND, operation="read")).json()
     assert "shortlist_revision" not in result
+    assert len(result["shortlist_options"]) == 1 and "limit" in result["shortlist_notice"]
     assert result["shortlist_options"][0]["label"].startswith("Remove unavailable answer")
 
 
@@ -352,3 +355,30 @@ def test_invalid_release_note_never_reaches_sql(released, change):
     api, _, calls = released
     assert api.post(PATH, json={**RELEASE, **change}).status_code == 400
     assert not calls
+
+
+def test_deadline_change_retains_verbatim_answers_without_new_receipts(service):
+    api, row, *_ = service
+    row["intake"].pop("ceilings")
+    row["intake"]["deadline"] = "2099-01-01T00:00:00Z"
+    row["intake"]["missing_inputs"][1]["question"] = "New length?"
+    row["answers"]["style"] = "Table"
+    row["state"] = "ready_for_planning"
+    result = api.post(PATH, json=HISTORY).json()
+    current, earlier = result["clarification_history"]
+    assert earlier["active_keys"] == ["style"] and earlier["version"] == 2
+    assert current["active_keys"] == ["size"]
+    row["answers"]["style"] = "Changed without a receipt"
+    assert api.post(PATH, json=HISTORY).status_code == 502
+
+
+def test_later_revision_suggests_original_version_after_carry(service):
+    api, row, *_ = service
+    previous = deepcopy(row["intake_history"][0]["intake"])
+    previous["deadline"] = "2099-01-01T00:00:00Z"
+    row["intake_history"].append(dict(previous_version=3, intake=previous, clarifications=[]))
+    row["answers"] = {}
+    row["clarifications"] = []
+    result = api.post(PATH, json=dict(COMMAND, operation="read")).json()
+    assert result["previous_answers"]["style"] == {"version": 2, "answer": "Table"}
+    assert result["previous_answers"]["size"] == {"version": 2, "answer": "Short"}

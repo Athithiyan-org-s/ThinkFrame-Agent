@@ -890,7 +890,7 @@ def tool_run_blocker(intake: Intake) -> str | None:
     return None
 
 
-def clarification_events(row):
+def clarification_chain(row):
     """Reconstruct the receipt chain retained by objective_intake, newest first."""
     history = row.get("intake_history", [])
     if not isinstance(history, list) or len(history) > 6:
@@ -898,13 +898,23 @@ def clarification_events(row):
     result = []
     version = 1
     seen = set()
+    prior_scope = None
+    prior_questions = {}
+    origins = {}
     for revision, snapshot in enumerate([*history, row]):
         contract = Intake.model_validate(snapshot["intake"])
         questions = {q.id: q.question for q in contract.missing_inputs}
         receipts = snapshot.get("clarifications", [])
         if not isinstance(receipts, list) or len(receipts) > 8:
             raise ValueError("Invalid clarification count")
-        answered = {}
+        # Migration 07700 carries matching answers on a deadline or question
+        # edit. The receipt stays on its original revision and is never copied.
+        prior_origins = origins
+        scope = {k: v for k, v in snapshot["intake"].items() if k not in ("deadline", "missing_inputs")}
+        origins = {key: event for key, event in prior_origins.items()
+                   if scope == prior_scope and prior_questions[key] == questions.get(key)
+                   and key not in ("source_evidence", "objective_conflict")}
+        prior_scope, prior_questions = scope, questions
         for receipt in receipts:
             command = Clarify.model_validate({
                 "operation": "clarify", "workspace_id": row["workspace_id"], "id": row["id"],
@@ -912,23 +922,26 @@ def clarification_events(row):
                 "answers": receipt["answers"],
             })
             if (command.version != version or command.request_id in seen
-                    or not command.answers.keys() <= questions.keys() or answered.keys() & command.answers.keys()
+                    or not command.answers.keys() <= questions.keys() or origins.keys() & command.answers.keys()
                     or any(not text.strip() for text in command.answers.values())):
                 raise ValueError("Inconsistent clarification receipt")
             seen.add(command.request_id)
-            answered.update(command.answers)
             if datetime.fromisoformat(receipt["received_at"]).utcoffset() is None:
                 raise ValueError("Missing clarification timestamp")
             result.append({"revision_index": revision, "request_id": str(command.request_id), "previous_version": version,
                            "version": version + 1, "created_at": receipt["received_at"],
                            "answers": command.answers, "questions": {k: questions[k] for k in command.answers},
                            "current": snapshot is row})
+            origins.update(dict.fromkeys(command.answers, result[-1]))
             version += 1
         expected = snapshot["version" if snapshot is row else "previous_version"]
+        answered = {key: event["answers"][key] for key, event in origins.items()}
         if type(expected) is not int or expected != version or (snapshot is row and answered != row.get("answers", {})):
             raise ValueError("Incomplete clarification history")
         version += 1
-    return result[::-1]
+    for event in result:
+        event["active_keys"] = [key for key in event["answers"] if origins.get(key) is event]
+    return result[::-1], prior_origins
 
 
 def previous_answers(row, intake):
@@ -939,7 +952,7 @@ def previous_answers(row, intake):
     try:
         if type(row["version"]) is not int or not 1 < row["version"] < 15:
             return {}
-        events = clarification_events(row)
+        _, prior_origins = clarification_chain(row)
         prior = row["intake_history"][-1]
         old = Intake.model_validate(prior["intake"])
         # Assignment-only revisions preserve the source identity, but answers
@@ -950,9 +963,8 @@ def previous_answers(row, intake):
             return {}
         pending = {q.id: q.question for q in intake.missing_inputs
                    if q.id not in {"source_evidence", "objective_conflict"} and q.id not in row["answers"]}
-        return {key: {"version": event["version"], "answer": answer}
-                for event in events if event["revision_index"] == len(row["intake_history"]) - 1
-                for key, answer in event["answers"].items() if pending.get(key) == event["questions"][key]}
+        return {key: {"version": event["version"], "answer": event["answers"][key]}
+                for key, event in prior_origins.items() if pending.get(key) == event["questions"][key]}
     except (ValueError, KeyError, TypeError, AttributeError, IndexError):
         # Never hide a successful revision if old receipts cannot be replayed.
         return {}
@@ -1126,14 +1138,13 @@ async def attach_shortlist(view, upstream, headers, body, actor, turns):
             label = "Remove from shortlist" if current else "Remove unavailable answer"
             options.append({"label": f"{label} · {key}", "anchor": anchor, "turn": key,
                             "selection": item["candidate_id"], "digest": item["reference"]["digest"]})
-        if len(result["clarification_history"]) < 32:
+        if result["can_select"]:
             for key, item in turns.items():
                 if key not in selected and key not in attached:
                     options.append({"label": f"Shortlist answer · {item['created_at']} · {key}",
                                     "anchor": anchor, "turn": key, "digest": item["reference"]["digest"]})
         else:
-            view["shortlist_notice"] = "Review history is full. Attach individual references through a new revision."
-            options = []
+            view["shortlist_notice"] = "Selection limit reached. You can still withdraw selections or attach answers."
         view["shortlist_options"] = options
         if selected and all(s["available"] and turns.get(k, {}).get("reference") == s["reference"]
                             for k, s in selected.items()):
@@ -1300,7 +1311,7 @@ async def get_clarification_history(upstream, headers, actor, workspace, body):
             or not view.get("intake") or view.get("state") not in ("ready_for_planning", "clarification_required", "admitted")):
         raise HTTPException(409, "Read the current objective before reviewing answers")
     try:
-        history = clarification_events(row)
+        history, _ = clarification_chain(row)
     except (ValueError, KeyError, TypeError, AttributeError, IndexError):
         raise HTTPException(502, "Clarification receipts unavailable") from None
     return {"id": str(body.id), "workspace_id": str(workspace), "actor_id": str(actor),
