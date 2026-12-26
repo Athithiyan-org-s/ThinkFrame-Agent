@@ -246,7 +246,7 @@ def result_text(tool, data):
     return "SHA-256 · " + data["sha256"]
 
 
-def tool_results(rows, activity, version):
+def tool_results(rows, activity, version, *, releasable=False):
     """Pair each published or draft answer with the linked results from this attempt only."""
     visible = {item.id: item for item in rows if item.plan_id == activity.plan_id
                and item.objective_version == activity.version and item.status in {"draft", "published"}}
@@ -255,9 +255,15 @@ def tool_results(rows, activity, version):
     finals = []
     for item in visible.values():
         if item.artifact_kind == "final":
+            if not releasable:
+                continue
             finals.append(item)
             continue
         step = steps[item.step_id]
+        # A running job may advance between the activity and artifact reads.
+        # Wait for the matching outcome on the next read.
+        if not releasable and step.status is None:
+            continue
         content = item.content
         if (item.step_id in parts or item.step_id != item.deliverable_id
                 or content.get("step_id") != item.step_id or content.get("required") is not step.required
@@ -271,7 +277,7 @@ def tool_results(rows, activity, version):
     def display(item, answer, allowed):
         return {"id": str(item.id), "plan": str(item.plan_id), "title": item.title, "answer": answer,
                 "digest": item.content_digest, "version": item.version, "status": item.status,
-                "publishable": allowed and item.status == "draft" and item.objective_version == version,
+                "publishable": releasable and allowed and item.status == "draft" and item.objective_version == version,
                 "receipt": item.publication_receipt_digest}
 
     outputs, lines = [], []
@@ -301,11 +307,12 @@ def tool_results(rows, activity, version):
 
 
 async def reviewed_results(upstream, headers, actor, command, snapshot):
-    if (not snapshot.activity or not snapshot.request or snapshot.request.get("job_state") != "succeeded"
-            or snapshot.request.get("execution_status") != "executed"):
+    if not snapshot.activity or not snapshot.request or not any(s.status for s in snapshot.activity.steps):
         return []
+    releasable = (snapshot.request.get("job_state") == "succeeded"
+                  and snapshot.request.get("execution_status") == "executed")
     rows = await read_artifacts(upstream, headers, actor, command.workspace_id, command.id, command.version)
-    return tool_results(rows, snapshot.activity, command.version)
+    return tool_results(rows, snapshot.activity, command.version, releasable=releasable)
 
 
 async def publish_reviewed_result(upstream, headers, actor, command, snapshot):

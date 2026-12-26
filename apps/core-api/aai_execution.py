@@ -1003,6 +1003,7 @@ class AAIExecutionEngine:
 
             seen_receipts = set()
             evidence = {}
+            drafts = {}
             joins = {}
             steps = {step["id"]: step for step in plan.steps}
             async def persist(result):
@@ -1010,7 +1011,7 @@ class AAIExecutionEngine:
                 if key in evidence:
                     raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
                 receipt_id = await self._record_step(
-                    plan, steps[key], allocations.get(key, []), result, seen_receipts
+                    plan, steps[key], allocations.get(key, []), result, seen_receipts, drafts
                 )
                 evidence[key] = {"step_id": key, "receipt_id": receipt_id, "success": result.success}
 
@@ -1033,7 +1034,7 @@ class AAIExecutionEngine:
             evaluation["recorded_steps"] = len(evidence)
             evaluation["join_receipts"] = joins
 
-            saved = await self._synthesize_artifacts(plan, results, objective_version, evidence)
+            saved = await self._synthesize_artifacts(plan, results, objective_version, evidence, drafts)
             evaluation["artifacts_saved"] = saved
 
         finally:
@@ -1052,7 +1053,7 @@ class AAIExecutionEngine:
             "success": evaluation["complete"] and saved,
         }
 
-    async def _record_step(self, plan, step, agents, result, seen):
+    async def _record_step(self, plan, step, agents, result, seen, drafts):
         status = result.status.value
         try:
             receipt = await self._integrations.record_execution_step(
@@ -1074,10 +1075,15 @@ class AAIExecutionEngine:
                 or receipt.get("status") != status
                 or not _claim_receipt(receipt.get("step_id"), seen)):
             raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+        if getattr(self._integrations, "atomic_artifacts", False) or "artifact" in receipt:
+            draft = receipt.get("artifact")
+            if not _draft_receipt(draft, seen):
+                raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+            drafts[result.step_id] = draft
         return receipt["step_id"]
 
     async def _synthesize_artifacts(
-        self, plan: StructuredPlan, results: list, objective_version: int | None, evidence: dict
+        self, plan: StructuredPlan, results: list, objective_version: int | None, evidence: dict, drafts: dict
     ) -> bool:
         """Persist deliverable-associated artifacts from actual execution
         results: one intermediate artifact per executed step (tied to its
@@ -1092,7 +1098,7 @@ class AAIExecutionEngine:
         objective_id = plan.objective_id
         revision = {"objective_version": objective_version} if objective_version is not None else {}
         steps_by_id = {str(s.get("id")): s for s in plan.steps}
-        artifacts = set()
+        artifacts = {UUID(item["artifact_id"]) for item in drafts.values()}
         succeeded = 0
         deliverable_outcomes = []
         for result in results:
@@ -1118,6 +1124,11 @@ class AAIExecutionEngine:
                 "success": bool(result.success),
                 "step_status": result.status.value,
             })
+            if result.step_id in drafts:
+                draft = drafts[result.step_id]
+                deliverable_outcomes[-1].update(artifact_id=draft["artifact_id"], digest=draft["content_digest"])
+                continue
+            # Older unbound integration profiles still use a separate ledger call.
             try:
                 receipt = await self._integrations.record_deliverable_artifact(
                     plan_id=plan.plan_id,

@@ -236,6 +236,8 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
             check_deadline()
 
         class OwnedIntegrations(ExecutorIntegrations):
+            atomic_artifacts = True
+
             async def capability_fence(self, plan, resource, token, acquire):
                 if acquire:
                     await check_ownership()
