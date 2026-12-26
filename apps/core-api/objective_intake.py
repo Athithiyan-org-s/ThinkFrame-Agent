@@ -15,7 +15,7 @@ from knowledge_context import authorize_workspace
 from local_run_contracts import local_database
 from objective_assessment import EXTRACTION_KINDS, extraction_domains, followup_reference, interpretation_constraint, validate_interpretation, assess_objective, explicit_requirement_conflict, missing_objective_details
 from objective_candidates import candidate_scope, read_candidates, review_candidates, turn_choices
-from objective_planning import evidence_targets, finalize_direct_route, propose_intake, retained_compaction
+from objective_planning import conditional_evidence_safe, evidence_targets, finalize_direct_route, propose_intake, retained_compaction
 from offline_api import Bearer, rpc
 
 Key = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
@@ -206,8 +206,8 @@ class Intake(Strict):
     @model_validator(mode="after")
     def validate_scope(self):
         if any(s.assigned_to for s in self.sources):
-            if (self.interpretation_only or any(item.operation or item.hosted_model or item.when
-                                                for item in self.deliverables)
+            if (self.interpretation_only or any(item.operation or item.hosted_model for item in self.deliverables)
+                    or not conditional_evidence_safe([item.model_dump() for item in self.deliverables])
                     or any(not s.assigned_to or s.kind not in ("document", "memory")
                            or int(s.assigned_to[5:]) >= len(self.deliverables)
                            or not self.deliverables[int(s.assigned_to[5:])].required for s in self.sources)):

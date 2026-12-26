@@ -182,13 +182,24 @@ def reviewed_operations(plan, intake, maximum, knowledge_ready, tools_ready, fam
     return validate_plan({"version": 1, "tasks": nodes})
 
 
+def conditional_evidence_safe(items):
+    """Every required specialist needs a path to a sink even if all optional work skips."""
+    if not any(item.get("when") for item in items):
+        return True
+    used = {parent for item in items for parent in item["after"]}
+    needed = {parent for item in items if item["required"] for parent in item["after"]}
+    return all(not item["required"] or item["id"] not in used or item["id"] in needed
+               for item in items[1:])
+
+
 def evidence_targets(intake: "Intake", root: UUID):
     """Offer only structurally possible destinations. No execution grant or inference."""
     items = intake.deliverables
     if (not intake.sources or not items or not items[0].required or intake.interpretation_only
             or any(s.kind not in ("document", "memory") or s.kind == "document" and s.ordinal is None
                    for s in intake.sources)
-            or any(d.operation or d.hosted_model or d.when or knowledge_query(d.outcome) for d in items)
+            or any(d.operation or d.hosted_model or knowledge_query(d.outcome) for d in items)
+            or not conditional_evidence_safe([item.model_dump() for item in items])
             or any(DIRECT.search(text) for text in [intake.instructions, *intake.constraints])):
         return {}
     targets = {f"work_{i}": f"{d.id} · {d.outcome}" for i, d in enumerate(items) if i and d.required}
@@ -686,7 +697,8 @@ def operation_contracts(plan):
     if any(source.get("assigned_to") for source in sources):
         if (not graph or plan.get("context_digest") != plan.get("prompt_digest")
                 or not plan.get("context_digest") or len(plan["tasks"]) != len(graph["tasks"]) + 1
-                or any(node["action"] != "local" or node.get("when") for node in graph["tasks"])):
+                or any(node["action"] != "local" for node in graph["tasks"])
+                or not conditional_evidence_safe(plan["requirements"])):
             raise ValueError("Missing isolated local evidence graph")
         destinations = {node["id"] for index, node in enumerate(graph["tasks"][:-1], 1)
                         if plan["requirements"][index]["required"]}
@@ -704,6 +716,7 @@ def operation_contracts(plan):
         raise ValueError("Missing graph coverage")
     media = {r["node"]: r for r in plan["resource_projection"]["media"]}
     previous = {}
+    aliases = {item["id"]: f"work_{i}" for i, item in enumerate(declarations)}
     for index, node in enumerate(definitions[:-1], 1):
         item = declarations[index]
         kind = node["action"]
@@ -711,6 +724,11 @@ def operation_contracts(plan):
         if (node["id"] != f"work_{index}" or task.get("operation_id") != node["id"] or task["action"] != kind
                 or item["required"] and any(not previous[parent] for parent in node["after"])):
             raise ValueError("Incompatible graph assignment")
+        condition = item.get("when")
+        expected = {**condition, "node": aliases[condition["node"]]} if condition else None
+        if (node.get("when") != expected or condition and (item["required"] or condition["node"] not in item["after"])
+                or node["after"] != [aliases[key] for key in item["after"] if key != declarations[0]["id"]]):
+            raise ValueError("Reviewed dependency or condition changed")
         previous[node["id"]] = item["required"]
         if kind in ("knowledge", "tool"):
             tool = node["tool"]
@@ -1347,6 +1365,7 @@ async def finalize_direct_route(upstream, headers, actor, body, intake_schema):
         # The coordinator digest deliberately excludes assigned sources. Bind
         # the reviewed node, revision, chunk and citation independently.
         if (not grouped or not binding["plan"].get("route_graph")
+                or binding["plan"].get("requirements") != [item.model_dump() for item in intake.deliverables]
                 or len(reviewed) != len(intake.sources)
                 or any(row.get(key) != value
                        for row, source in zip(reviewed, intake.sources, strict=True)

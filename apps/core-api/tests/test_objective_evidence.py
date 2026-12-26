@@ -220,7 +220,8 @@ def test_unchanged_assignments_do_not_consume_a_revision(service):
     assert response.status_code == 400 and not calls
 
 
-def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypatch):
+@pytest.mark.parametrize("conditional", [False, True])
+def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypatch, conditional):
     from datetime import datetime
     from types import SimpleNamespace
     from uuid import UUID
@@ -231,6 +232,9 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
     from objective_intake import Intake
 
     data = contract()
+    if conditional:
+        data["deliverables"][2].update(after=["first"], when=dict(node="first", field="text", op="contains", value="detail"))
+        data["deliverables"][3].update(after=["first"])
     for source, node in zip(data["sources"], ["work_1", "work_3"], strict=True):
         source["assigned_to"] = node
     worker = dict(alias="worker", revision="v2", state="available", free_slots=1, fresh=True, hold=False,
@@ -298,6 +302,16 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
             assert CONTENT not in json.dumps(plan, default=str)
             assert plan["context_digest"] == sha256(measured[0].encode()).hexdigest()
             from copy import deepcopy
+            if conditional:
+                assert plan["route_graph"]["tasks"][1]["when"]["node"] == "work_1"
+                assert plan["route_graph"]["tasks"][-1]["after"] == ["work_2", "work_3"]
+                for key in ("when", "after"):
+                    changed = deepcopy(plan)
+                    changed["route_graph"]["tasks"][1].pop("when")
+                    if key == "after":
+                        changed["route_graph"]["tasks"][1]["after"] = []
+                    with pytest.raises(ValueError, match="condition changed"):
+                        planning.operation_contracts(changed)
             for index in (0, 2, -1):
                 changed = deepcopy(plan)
                 changed["tasks"][index]["inputs"]["exact_sources"] = [DOC]
@@ -424,3 +438,22 @@ def test_rejected_compaction_replay_even_with_recomputed_digest(positions):
                   digest=compaction_digest(WORKSPACE, ROOT, 2, sources, groups))
     with pytest.raises(ValueError, match="Incomplete source grouping"):
         retained_compaction(WORKSPACE, ROOT, 2, dict(sources=sources, requirements=data["deliverables"], compaction=record))
+
+
+def test_conditional_assignment_requires_a_surviving_synthesis_path(service):
+    api, intake, _, _, calls = service
+    intake.pop("conversation_anchor")
+    intake.update(contract())
+    items = intake["deliverables"]
+    items[2].update(after=["first"], when=dict(node="first", field="kind", op="exists"))
+    assert "evidence_review" not in api.post(PATH, json=dict(REQUEST, operation="read")).json()
+    cmd = dict(REQUEST, operation="revise", intake=intake, version=2, request_id=str(uuid4()),
+               source_assignments=["work_3", "work_1"])
+    calls.clear()
+    assert api.post(PATH, json=cmd).status_code == 400 and not calls
+    items[3]["after"] = ["first"]
+    result = api.post(PATH, json=cmd)
+    assert result.status_code == 200
+    assert result.json()["intake"]["deliverables"][2]["when"] == items[2]["when"]
+    assert [t["id"] for t in result.json()["evidence_review"]["targets"]] == ["work_1", "work_3"]
+    assert not result.json()["execution_authorized"]
