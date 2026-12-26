@@ -44,6 +44,11 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Recovery results.** On the original objective,
+review can now show which steps succeeded in the first run and which came
+from its confirmed recovery draft. The combined view is read-only. See
+[scope and checks](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--recovery-results).
+
 **2026-12-26 · In Progress · Local revision reports.** Five clients can save
 a two-version report for review. The worker waits for both count receipts
 before comparing lines. Review checks the linked evidence before showing

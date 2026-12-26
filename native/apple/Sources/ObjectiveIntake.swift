@@ -247,6 +247,7 @@ private struct IntakeSnapshot: Decodable {
         let request_version: Int?
         struct Remaining: Decodable {
             let draft: UUID?
+            let overview: String?
             let plan, digest: String
             let steps: [String]?
         }
@@ -342,6 +343,9 @@ private struct ToolReviewControls: View {
                 if let offer = review.remaining {
                     if let target = offer.draft {
                         Text(verbatim: "Recovery draft " + target.uuidString).textSelection(.enabled)
+                        if let overview = offer.overview {
+                            Text(verbatim: overview).textSelection(.enabled)
+                        }
                         Button("Open recovery draft") { openDraft(target) }
                     } else if let steps = offer.steps {
                         DisclosureGroup("Review unsent work") {

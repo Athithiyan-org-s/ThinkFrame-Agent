@@ -2025,3 +2025,28 @@ precede the comparison, and disputed evidence must block publication.
   tests simulate RPCs and framed sandbox I/O. Python 3.13, live database and
   Rust worker integration, mobile builds and device acceptance remain open.
   No release or batch status advances from these checks.
+
+### PR #90 · Recovery results
+
+2026-12-27 · In Progress · S5-01, S5-05, S7-01–04.
+AAI-05–09, Phases 10, 11, 13, 14, 15 and 20.
+
+The goal is to review a recovered objective without resending completed
+steps. Only the first revision of the linked recovery draft can contribute
+results. It must contain exactly the previously unsent steps with the
+retained prerequisites removed. Both final records must reference their
+own step artifacts. A partial outcome must keep its incomplete status.
+
+- Core checks caller, workspace, objective, plan, attempt, dispatch history
+  and artifact links. A separate read has a four-second limit. If the
+  draft has changed or its results cannot be confirmed, the original
+  plan and its artifacts remain available for review.
+- Next.js, Tauri, SwiftUI, Compose and Python compatibility show the
+  recovery status on the original sandbox review. The combined answer
+  identifies both plans, counts each original step once and labels the
+  source of each outcome. A complete revision report can show net changes.
+  This creates no publishable artifact and grants no authority to rerun.
+- Local checks passed for 19 recovery cases, the compatibility form,
+  16 objective panel tests and desktop and panel TypeScript. The database
+  and workers were simulated. Mobile builds and live two-run acceptance
+  remain open. No migration or provider change is required.

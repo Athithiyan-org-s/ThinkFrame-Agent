@@ -1,12 +1,14 @@
 """Scoped review of saved sandbox inputs, worker capacity and durable requests."""
+import asyncio
 from hashlib import sha256
 from typing import Literal
 from uuid import UUID
 
+import httpx
 from fastapi import HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
-from aai_deliverables import publish_reviewed_result, reviewed_results, run_summary
+from aai_deliverables import publish_reviewed_result, result_text, reviewed_results, revision_delta, run_summary
 from graph_routing import canonical
 from offline_api import rpc
 
@@ -123,6 +125,18 @@ class Remaining(BaseModel, extra="forbid"):
     draft: UUID | None = None
     intake: dict | None = Field(default=None, repr=False)
 
+    def expected_intake(self, command, snapshot, original):
+        retained = set(snapshot.recovery.retained)
+        residual = [item.model_copy(update={"after": [key for key in item.after if key not in retained]})
+                    for item in original.deliverables if item.id not in retained]
+        if (not residual or original.privacy != "local_only"
+                or any(step.marked != (step.id in retained) or not step.status for step in snapshot.activity.steps)):
+            raise ValueError("Unexpected recovery steps")
+        return original.model_copy(update={
+            "instructions": f"Complete the remaining local tool outputs from objective {command.id}.",
+            "deliverables": residual,
+        })
+
     def review(self, command, snapshot, original):
         from objective_intake import Intake, tool_run_blocker
 
@@ -135,14 +149,9 @@ class Remaining(BaseModel, extra="forbid"):
                 raise ValueError("Invalid recovery link")
             return {**scope, "draft": str(self.draft)}
         proposed = Intake.model_validate(self.intake)
-        retained = set(snapshot.recovery.retained)
-        residual = [item.model_copy(update={"after": [key for key in item.after if key not in retained]})
-                    for item in original.deliverables if item.id not in retained]
-        if (not residual or proposed.privacy != "local_only" or tool_run_blocker(proposed)
-                or proposed != original.model_copy(update={"instructions": proposed.instructions, "deliverables": residual})
-                or any(step.marked != (step.id in retained) or not step.status for step in snapshot.activity.steps)):
+        if proposed != self.expected_intake(command, snapshot, original) or tool_run_blocker(proposed):
             raise ValueError("Unexpected recovery steps")
-        return {**scope, "steps": [canonical(d.model_dump(mode="json")) for d in residual]}
+        return {**scope, "steps": [canonical(d.model_dump(mode="json")) for d in proposed.deliverables]}
 
 
 class Snapshot(BaseModel, extra="forbid"):
@@ -221,6 +230,90 @@ def review_contract(actor, command, intake):
     return sha256(canonical(payload).encode()).hexdigest(), operations, names
 
 
+async def read_snapshot(upstream, headers, actor, command, steps):
+    scope = {"p_workspace": str(command.workspace_id), "p_id": str(command.id), "p_version": command.version}
+    snapshot = await rpc(upstream, headers, "objective_tool_review", scope, Snapshot)
+    if ((snapshot.workspace_id, str(snapshot.actor_id), snapshot.id, snapshot.version)
+            != (command.workspace_id, str(actor), command.id, command.version)):
+        raise HTTPException(502, "Tool review scope changed")
+    snapshot.check_evidence(steps)
+    return snapshot
+
+
+async def recovery_overview(upstream, headers, actor, command, intake, steps, snapshot, results):
+    """Read one linked draft. Never follow another link or grant execution or publication."""
+    from objective_intake import Intake, read_objective
+
+    offer = snapshot.remaining
+    child = ReviewTools(workspace_id=command.workspace_id, id=offer.draft, version=1, operation="review_tools")
+    saved = await read_objective(upstream, headers, actor, child.workspace_id, child.id)
+    if not saved or saved.version != 1 or saved.state != "ready_for_planning":
+        raise ValueError("Recovery draft changed")
+    expected = offer.expected_intake(command, snapshot, intake)
+    if Intake.model_validate(saved.intake) != expected:
+        raise ValueError("Changed recovery contract")
+    _, pending, _ = review_contract(actor, child, expected)
+    current = await read_snapshot(upstream, headers, actor, child, pending)
+    if current.remaining:
+        raise ValueError("Unexpected successor")
+    request = current.request
+    if request is None:
+        if current.activity or current.recovery:
+            raise ValueError("Missing recovery request")
+        return "Recovery draft saved. No run requested."
+    summary = run_summary(request, child.workspace_id, actor, child.id, UUID(request["id"]))
+    if request.get("objective_version") != 1:
+        raise ValueError("Wrong recovery revision")
+    if request.get("job_state") != "succeeded" or request.get("execution_status") != "executed":
+        return "Recovery status · " + summary
+    if (not current.activity or current.activity.plan_id == snapshot.activity.plan_id
+            or current.activity.job_id == snapshot.activity.job_id or request.get("cancel_requested") is not False
+            or not results.linked or snapshot.request.get("cancel_requested") is not False):
+        raise ValueError("Unconfirmed recovery")
+    current.activity.describe(request, child.version, pending)
+    if current.recovery:
+        current.recovery.describe(request, child.version, expected)
+    recovered = await reviewed_results(upstream, headers, actor, child, current, pending)
+    return combined_outcomes(steps, pending, snapshot, results, current, recovered)
+
+
+def combined_outcomes(steps, pending, snapshot, results, current, recovered):
+    """Only the unsent portion can be filled by the second plan."""
+    retained = set(snapshot.recovery.retained)
+    parts = {key: results.linked[key] for key in retained}
+    if (recovered.linked.keys() != {s["id"] for s in pending}
+            or set(parts).intersection(recovered.linked)
+            or {a.id for a in results.linked.values()}.intersection(a.id for a in recovered.linked.values())):
+        raise ValueError("Recovery references changed")
+    parts.update(recovered.linked)
+    completed = {key for key, artifact in parts.items() if artifact.content["success"]}
+    required = {item["id"] for item in steps if item["required"]}
+    complete = len(completed) == len(steps)
+    if current.request.get("execution_success") is not complete:
+        raise ValueError("Recovery status disagrees with saved results")
+    if complete:
+        heading = "All steps confirmed across two runs."
+    elif required <= completed:
+        heading = "Required work complete. Some optional steps remain incomplete."
+    else:
+        heading = "Required work remains incomplete."
+    lines = [heading + " This view is read-only.",
+             f"{len(completed)} of {len(steps)} steps complete · {len(required & completed)} of {len(required)} required",
+             f"Original plan · {snapshot.activity.plan_id}", f"Recovery plan · {current.activity.plan_id}"]
+    if complete:
+        delta = revision_delta(steps, parts)
+        if delta:
+            lines.append(delta)
+    for step in steps:
+        key = step["id"]
+        source = "original run" if key in retained else "recovery run"
+        content = parts[key].content
+        answer = (result_text(step["operation"]["tool"], content["result"])
+                  if key in completed else content["step_status"])
+        lines.append(f"{key} · {source} · {answer}")
+    return "\n".join(lines)
+
+
 async def tool_controls(upstream, headers, actor, command):
     from objective_intake import Intake, project, tool_run_blocker
 
@@ -245,11 +338,7 @@ async def tool_controls(upstream, headers, actor, command):
         return None
 
     async def observe():
-        snapshot = await rpc(upstream, headers, "objective_tool_review", scope, Snapshot)
-        if ((snapshot.workspace_id, str(snapshot.actor_id), snapshot.id, snapshot.version)
-                != (command.workspace_id, str(actor), command.id, command.version)):
-            raise HTTPException(502, "Tool review scope changed")
-        snapshot.check_evidence(steps)
+        snapshot = await read_snapshot(upstream, headers, actor, command, steps)
         request = snapshot.request
         summary = None
         cancellable = False
@@ -355,7 +444,15 @@ async def tool_controls(upstream, headers, actor, command):
         if snapshot.activity:
             controls["activity"] = activity
             try:
-                controls["results"] = await reviewed_results(upstream, headers, actor, command, snapshot, steps)
+                results = await reviewed_results(upstream, headers, actor, command, snapshot, steps)
+                controls["results"] = results.outputs
+                if command.operation == "review_tools" and remaining and remaining.get("draft"):
+                    try:
+                        async with asyncio.timeout(4):
+                            remaining["overview"] = await recovery_overview(
+                                upstream, headers, actor, command, intake, steps, snapshot, results)
+                    except (TimeoutError, httpx.HTTPError, HTTPException, KeyError, ValueError, TypeError, AttributeError):
+                        remaining["overview"] = "Combined results unavailable. Review the recovery draft separately."
             except (HTTPException, KeyError, ValueError, TypeError, AttributeError):
                 controls["summary"] += " · saved results unavailable, refresh before publishing"
             if isinstance(command, PublishToolResult) and not any(

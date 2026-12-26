@@ -1,0 +1,189 @@
+"""Read-only review of an original objective and one separately confirmed successor."""
+import asyncio
+import json
+from copy import deepcopy
+from uuid import uuid4
+
+import httpx
+import pytest
+
+from objective_intake import SaveToolDraft, stored_intake
+from objective_tools import ReviewTools, tool_controls
+
+ACTOR, SPACE, ROOT, CHILD = [str(uuid4()) for _ in range(4)]
+NOW = "2026-12-27T00:00:00Z"
+SCOPE = dict(actor_id=ACTOR, workspace_id=SPACE)
+RESULTS = {
+    "original": dict(bytes=3, characters=3, lines=2, words=2),
+    "revised": dict(bytes=5, characters=5, lines=1, words=3),
+    "line_diff": dict(removed=2, added=1, unchanged=0),
+}
+
+
+def run_records(identity, intake, statuses):
+    plan, job = str(uuid4()), str(uuid4())
+    original = identity == ROOT
+    version = 3 if original else 1
+    objective = dict(SCOPE, id=identity, version=version, cancelled_at=None, state="ready_for_planning", intake=intake)
+    request = dict(SCOPE, objective_id=identity, id=identity, job_id=job, attempt=1, objective_version=version,
+                   status="dispatched", job_state="succeeded", execution_status="executed",
+                   execution_success=not original, cancel_requested=False)
+    activity = dict(plan_id=plan, job_id=job, attempt=1, version=version, width=2, started_at=NOW,
+                    deadline="2026-12-27T00:05:00Z", finished_at="2026-12-27T00:01:00Z", steps=[], events=[])
+    snapshot = dict(SCOPE, id=identity, version=version, request=request, activity=activity, owner=False,
+                    workers=dict(ready_workers=0, busy_workers=0, observed_at=NOW), permissions={}, timeline=[])
+    if original:
+        snapshot.update(remaining=dict(plan=plan, draft=CHILD, digest="a"*64),
+                        recovery=dict(version=version, retained=["original"], actions={"revised": "availability"},
+                                      blocked={"line_diff": ["revised"]}))
+    base = dict(SCOPE, objective_id=identity, plan_id=plan, title="Private draft", version=1,
+                status="draft", created_at=NOW)
+    artifacts, links = [], []
+    for i, (item, status) in enumerate(zip(intake["deliverables"], statuses, strict=True)):
+        key, tool = item["id"], item["operation"]["tool"]
+        completed = status == "completed"
+        activity["steps"].append(dict(id=key, after=item["after"], required=True, retry=False, marked=completed,
+            agent=f"agent_{plan[:8]}_{i}", tool=tool, status=status, duration_ms=i, tokens=0, vram_mb=0))
+        if completed:
+            snapshot["timeline"].append(dict(step=key, capability=tool, marked_at=NOW, outcome=status, duration_ms=i))
+        outcome = dict(required=True, success=completed, step_status=status)
+        artifact = dict(base, artifact_kind="intermediate", id=str(uuid4()), content_digest=str(i)*64,
+                        step_id=key, deliverable_id=key, content=dict(outcome, step_id=key, objective_version=version,
+                            result=deepcopy(RESULTS[key]) if completed else None))
+        artifacts.append(artifact)
+        links.append(dict(outcome, deliverable_id=key, artifact_id=artifact["id"], digest=artifact["content_digest"]))
+    done = len(snapshot["timeline"])
+    snapshot.update(dispatch_markers=done, recorded_steps=done)
+    artifacts.append(dict(base, id=str(uuid4()), content_digest="f"*64, artifact_kind="final", content=dict(
+        plan_id=plan, objective_id=identity, objective_version=version, deliverable_outcomes=links,
+        steps_total=len(links), steps_succeeded=done, step_artifacts_saved=True, execution_complete=done == len(links))))
+    return objective, snapshot, artifacts
+
+
+@pytest.fixture
+def records():
+    draft = SaveToolDraft(workspace_id=SPACE, id=ROOT, operation="save_tool_draft",
+                          task="revision_report", original="a\nb", revised="b c d")
+    first = stored_intake(draft.submission().intake)
+    next_intake = deepcopy(first)
+    next_intake["instructions"] = f"Complete the remaining local tool outputs from objective {ROOT}."
+    next_intake["deliverables"].pop(0)
+    next_intake["deliverables"][-1]["after"] = ["revised"]
+    return {ROOT: run_records(ROOT, first, ["completed", "failed", "skipped"]),
+            CHILD: run_records(CHILD, next_intake, ["completed", "completed"])}
+
+
+def review(records):
+    def respond(req):
+        assert req.headers["authorization"] == "Bearer fixture"
+        name = req.url.path.split("/")[-1]
+        if name == "workspace_members":
+            return httpx.Response(200, json=[dict(workspace_id=SPACE, user_id=ACTOR, status="active", role="member")])
+        params = json.loads(req.content)
+        assert params["p_workspace"] == SPACE
+        if name == "objective_intake":
+            assert params["p_operation"] == "read"
+            value = records[params["p_id"]][0]
+        elif name == "objective_tool_review":
+            value = records[params["p_id"]][1]
+        else:
+            assert name == "read_deliverable_artifacts"
+            value = records[params["p_objective_id"]][2]
+        return httpx.Response(200, json=value)
+
+    async def call():
+        async with httpx.AsyncClient(base_url="https://example.test", transport=httpx.MockTransport(respond)) as client:
+            command = ReviewTools(id=ROOT, workspace_id=SPACE, version=3, operation="review_tools")
+            return await tool_controls(client, {"authorization": "Bearer fixture"}, ACTOR, command)
+
+    value = asyncio.run(call())
+    assert value["execution_authorized"] is False
+    controls = value["tool_review"]
+    assert len(controls["results"]) == 4 and not controls["results"][0]["publishable"]
+    assert all(item["plan"] == records[ROOT][1]["activity"]["plan_id"] for item in controls["results"])
+    assert controls["remaining"]["draft"] == CHILD and "digest" not in controls
+    return controls["remaining"]["overview"]
+
+
+def test_reconstruct_confirmed_results_in_original_order(records):
+    answer = review(records)
+    assert "Net change · +1 word · +2 characters · -1 line · +2 bytes" in answer
+    assert answer.index("original · original run") < answer.index("revised · recovery run") < answer.index("line_diff · recovery run")
+    assert "b c d" not in answer and "Private draft" not in answer
+    for _, snapshot, _ in records.values():
+        assert snapshot["activity"]["plan_id"] in answer
+
+
+@pytest.mark.parametrize("case", [
+    "edited", "new_version", "foreign", "wrong_snapshot", "wrong_request", "wrong_attempt", "foreign_artifact",
+    "missing_final", "mismatched_link", "line_totals", "dispatch", "cancelled", "recursive", "duplicate", "marked",
+])
+def test_unconfirmed_successor_keeps_original_history(records, case):
+    saved, snapshot, artifacts = records[CHILD]
+    if case == "edited":
+        saved["intake"]["deliverables"][0]["operation"]["input"] = "different"
+    elif case == "new_version":
+        saved["version"] = 2
+    elif case == "foreign":
+        saved["actor_id"] = str(uuid4())
+    elif case == "wrong_snapshot":
+        snapshot["workspace_id"] = str(uuid4())
+    elif case == "wrong_request":
+        snapshot["request"]["objective_id"] = ROOT
+    elif case == "wrong_attempt":
+        snapshot["activity"]["attempt"] = 2
+    elif case == "foreign_artifact":
+        artifacts[0]["objective_id"] = ROOT
+    elif case == "missing_final":
+        artifacts.pop()
+    elif case == "mismatched_link":
+        artifacts[0]["content_digest"] = "a"*64
+    elif case == "line_totals":
+        artifacts[1]["content"]["result"]["removed"] = 1
+    elif case == "dispatch":
+        snapshot["timeline"][0]["duration_ms"] = 9
+    elif case == "cancelled":
+        saved["cancelled_at"] = NOW
+    elif case == "recursive":
+        snapshot["remaining"] = records[ROOT][1]["remaining"]
+    elif case == "duplicate":
+        artifacts[0]["id"] = artifacts[-1]["content"]["deliverable_outcomes"][0]["artifact_id"] = records[ROOT][2][0]["id"]
+    elif case == "marked":
+        root = records[ROOT][1]
+        root["activity"]["steps"][1]["marked"] = True
+        root["timeline"].append(dict(step="revised", capability="text_stats", marked_at=NOW, outcome="failed", duration_ms=1))
+        root.update(dispatch_markers=2, recorded_steps=2)
+    assert review(records).startswith("Combined results unavailable")
+
+
+def test_draft_and_running_status_are_separate_from_completion(records):
+    snapshot = records[CHILD][1]
+    snapshot.update(request=None, activity=None, timeline=[], dispatch_markers=0, recorded_steps=0)
+    records[CHILD][2].clear()
+    assert "No run requested" in review(records)
+    snapshot["request"] = dict(SCOPE, objective_id=CHILD, id=CHILD, objective_version=1, status="dispatched",
+                               job_id=str(uuid4()), job_state="running", cancel_requested=False)
+    assert "running" in review(records)
+
+
+@pytest.mark.parametrize("required", [True, False])
+def test_partial_recovery_does_not_infer_missing_results(records, required):
+    root, child = records[ROOT][0]["intake"], records[CHILD][0]["intake"]
+    for intake in (root, child):
+        intake["deliverables"][-1]["required"] = required
+    for _, snapshot, artifacts in records.values():
+        snapshot["activity"]["steps"][-1]["required"] = required
+        artifacts[-2]["content"]["required"] = required
+        artifacts[-1]["content"]["deliverable_outcomes"][-1]["required"] = required
+    _, snapshot, artifacts = records[CHILD]
+    snapshot["request"]["execution_success"] = False
+    snapshot["activity"]["steps"][-1]["status"] = "failed"
+    snapshot["timeline"][-1]["outcome"] = "failed"
+    artifacts[-2]["content"].update(success=False, step_status="failed", result=None)
+    final = artifacts[-1]["content"]
+    final.update(execution_complete=False, steps_succeeded=1)
+    final["deliverable_outcomes"][-1].update(success=False, step_status="failed")
+    answer = review(records)
+    assert "2 of 3 steps complete" in answer and "Net change" not in answer
+    assert "line_diff · recovery run · failed" in answer
+    assert ("Required work remains incomplete." if required else "Required work complete.") in answer

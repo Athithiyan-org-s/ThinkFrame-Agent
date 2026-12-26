@@ -343,6 +343,7 @@ function objectiveIntake(){
         const offer=review.remaining;
         if(offer?.draft){
           text(tools,"Recovery draft "+offer.draft);
+          if(typeof offer.overview==="string")text(tools,offer.overview,"pre");
           button(tools,"Open recovery draft",async()=>{
             if(!sameObjective())return;
             id.value=offer.draft;view.replaceChildren();await refresh();

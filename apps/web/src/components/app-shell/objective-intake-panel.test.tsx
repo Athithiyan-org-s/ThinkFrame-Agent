@@ -295,3 +295,30 @@ it('saves both revision inputs for review without dispatching a tool', async () 
     task: 'revision_report', original: 'Before', revised: 'After',
   });
 });
+
+it('shows a linked recovery overview without publishing, requeuing or opening the draft', async () => {
+  const id = '22222222-2222-4222-8222-222222222222';
+  const draft = '33333333-3333-4333-8333-333333333333';
+  const scope = { workspace_id: workspace, id, execution_authorized: false };
+  const view = { ...scope, state: 'ready_for_planning', version: 1, answers: {},
+    intake: { instructions: 'Compare', missing_inputs: [] } };
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json(view))
+    .mockResolvedValueOnce(Response.json({ ...scope, proposals: [] }))
+    .mockResolvedValueOnce(Response.json({ ...view, tool_review: {
+      summary: 'Original run incomplete', capacity: 'Idle', owner: false, permissions: [], steps: [],
+      remaining: { draft, overview: 'Net change · +1 word\nline_diff · recovery run' },
+    } }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<ObjectiveIntakePanel workspace={workspace} />);
+  change(screen.getByLabelText('Saved objective ID'), id);
+  fireEvent.click(screen.getByText('Read objective and history'));
+  fireEvent.click(await screen.findByText('Review inputs, permissions and run status'));
+  const overview = await screen.findByRole('region', { name: 'Recovery overview', hidden: true });
+  expect(overview).toHaveTextContent('Net change · +1 word');
+  expect(overview).toHaveTextContent('line_diff · recovery run');
+  expect(overview.querySelectorAll('button')).toHaveLength(1);
+  expect(screen.getByText('Open recovery draft')).toBeEnabled();
+  expect(fetcher.mock.calls.map(([, request]) => JSON.parse(request.body).operation))
+    .toEqual(['read', 'plans', 'review_tools']);
+});

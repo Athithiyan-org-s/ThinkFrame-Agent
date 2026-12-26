@@ -57,6 +57,16 @@ def web(monkeypatch):
         body = json.loads(request.content) if request.content else {}
         calls.append((method, path, params, body))
         assert request.headers['authorization'] == 'Bearer test-access'
+        if path == '/v1/intelligence/objectives':
+            assert body['id'] == RUN and body['workspace_id'] == WORKSPACE
+            scope = dict(id=RUN, workspace_id=WORKSPACE, actor_id=USER, execution_authorized=False)
+            if body['operation'] == 'plans':
+                return httpx.Response(200, json=dict(scope, proposals=[]))
+            assert body['operation'] == 'review_tools' and body['version'] == 1
+            review = dict(summary='Incomplete', capacity='Idle', steps=[], permissions=[], owner=False,
+                          remaining=dict(draft=NEW_RUN, overview='Recovery run · <b>example</b>'))
+            return httpx.Response(200, json=dict(scope, state='ready_for_planning', version=1,
+                                               intake=dict(instructions='Compare'), tool_review=review))
         if path == '/v1/aai/availability':
             assert body == {'workspace_id': WORKSPACE}
             return httpx.Response(200, json={'workspace_id': WORKSPACE, 'actor_id': FOREIGN if state['foreign_result'] else USER,
@@ -329,3 +339,13 @@ def test_worker_status_does_not_submit_an_objective(web):
         assert 'value="revision_report"' in response.text
         assert ('Worker status unavailable' in response.text) is foreign
     assert [path for method, path, *_ in calls if method == 'POST'] == ['/v1/aai/availability'] * 2
+
+
+def test_linked_recovery_overview_is_escaped_and_read_only(web):
+    client, calls, _ = web
+    login(client)
+    response = post(client, BASE + '/intelligence/objectives', op='review_tools', id=RUN, version='1')
+    assert response.status_code == 200
+    assert 'Recovery run · &lt;b&gt;example&lt;/b&gt;' in response.text and '<b>example</b>' not in response.text
+    assert 'Open recovery draft' in response.text and NEW_RUN in response.text
+    assert [body['operation'] for method, _, _, body in calls if method == 'POST'] == ['review_tools', 'plans']

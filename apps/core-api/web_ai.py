@@ -2270,6 +2270,8 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 offer = record(review['remaining'])
                 if offer.get('draft'):
                     content += '<p>Recovery draft <code>' + e(offer['draft']) + '</code></p>'
+                    if offer.get('overview'):
+                        content += '<pre>' + e(offer['overview']) + '</pre>'
                     content += action(request, path, hidden('op', 'read') + hidden('id', offer['draft']), 'Open recovery draft')
                 else:
                     content += '<h4>Unsent work</h4>' + ''.join('<pre>' + e(step) + '</pre>' for step in offer['steps'])

@@ -139,6 +139,9 @@ private fun ToolReviewControls(review: JSONObject?, version: Int, enabled: Boole
         if (offer.has("draft")) {
             val draft = offer.getString("draft")
             SelectionContainer { Text("Recovery draft $draft") }
+            if (!offer.isNull("overview")) {
+                SelectionContainer { Text(offer.getString("overview")) }
+            }
             Button({ openDraft(draft) }, enabled = enabled) { Text("Open recovery draft") }
         } else {
             Text("Unsent work · completed outputs stay on the original objective")

@@ -1,4 +1,5 @@
 """Caller-scoped reads and receipt checks for the durable AAI artifact ledger."""
+from dataclasses import dataclass
 from hashlib import sha256
 from typing import Literal
 from uuid import UUID
@@ -272,6 +273,14 @@ def revision_delta(operations, parts):
     return "Net change · " + " · ".join(differences)
 
 
+@dataclass(frozen=True)
+class ReviewedResults:
+    outputs: list[dict]
+    # Only intermediates covered by the validated final. Never serialize
+    # their raw content as part of a recovery review.
+    linked: dict[str, Artifact]
+
+
 def tool_results(rows, activity, version, *, releasable=False, operations=()):
     """Pair each published or draft answer with the linked results from this attempt only."""
     visible = {item.id: item for item in rows if item.plan_id == activity.plan_id
@@ -333,12 +342,12 @@ def tool_results(rows, activity, version, *, releasable=False, operations=()):
         else:
             heading = "Required work is incomplete."
         outputs.insert(0, display(finals[0], "\n".join([heading, *lines]), required_done))
-    return outputs
+    return ReviewedResults(outputs, parts if finals else {})
 
 
 async def reviewed_results(upstream, headers, actor, command, snapshot, operations):
     if not snapshot.activity or not snapshot.request or not any(s.status for s in snapshot.activity.steps):
-        return []
+        return ReviewedResults([], {})
     releasable = (snapshot.request.get("job_state") == "succeeded"
                   and snapshot.request.get("execution_status") == "executed")
     rows = await read_artifacts(upstream, headers, actor, command.workspace_id, command.id, command.version)
@@ -346,7 +355,7 @@ async def reviewed_results(upstream, headers, actor, command, snapshot, operatio
 
 
 async def publish_reviewed_result(upstream, headers, actor, command, snapshot, operations):
-    items = await reviewed_results(upstream, headers, actor, command, snapshot, operations)
+    items = (await reviewed_results(upstream, headers, actor, command, snapshot, operations)).outputs
     item = next((entry for entry in items if entry["id"] == str(command.artifact_id)), None)
     if (not item or not command.confirmed or not snapshot.activity or snapshot.activity.version != command.version
             or item["plan"] != str(command.plan_id) or item["version"] != command.artifact_version

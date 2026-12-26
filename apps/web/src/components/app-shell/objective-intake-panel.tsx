@@ -21,7 +21,7 @@ type Intake = {
   tool_run_blocker?: string | null;
   tool_review?: {
     run_id?: string; live?: boolean;
-    remaining?: { plan: string; digest: string; draft?: string; steps?: string[] };
+    remaining?: { plan: string; digest: string; draft?: string; overview?: string; steps?: string[] };
     activity?: { plan: string; summary: string; usage: string; timing: string; steps: string[]; events: string[] };
     results?: { id: string; plan: string; title: string; status: string; answer: string; digest: string;
       version: number; publishable: boolean; receipt: string | null }[];
@@ -812,9 +812,11 @@ function ToolRunReview({ review, version, send, openDraft }: {
         <ol>{review.activity.events.map((event, i) => <li key={i}>{event}</li>)}</ol>
       </details>
     </section>}
-    {offer && (offer.draft ? <p>Recovery draft <code>{offer.draft}</code>
+    {offer && (offer.draft ? <section aria-label="Recovery overview">
+      <p>Recovery draft <code>{offer.draft}</code></p>
+      {offer.overview && <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{offer.overview}</p>}
       <button type="button" onClick={() => offer.draft && openDraft(offer.draft)}>Open recovery draft</button>
-    </p> : <details>
+    </section> : <details>
       <summary>Review unsent work</summary>
       <p>Completed outputs stay on this objective. Saving a draft starts no work.</p>
       {offer.steps?.map(step => <pre key={step} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{step}</pre>)}
