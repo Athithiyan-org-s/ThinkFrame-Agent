@@ -19,6 +19,7 @@ from objective_planning import (
     assigned_evidence_fits, conditional_evidence_safe, evidence_targets, finalize_direct_route,
     propose_intake, retained_compaction,
 )
+from objective_usage import attach_usage
 from offline_api import Bearer, rpc
 
 Key = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
@@ -713,31 +714,7 @@ async def planning_command(upstream, headers, actor, body):
             raise HTTPException(409, "Proposal identity already bound")
     result = await rpc(upstream, headers, "objective_plan_review", params, dict)
     history = scoped_plan(result, actor, body)
-    if any(p.get("state") == "accepted" for p in history.get("proposals", [])):
-        try:
-            usage = await rpc(upstream, headers, "objective_retained_usage", scope, dict)
-            if usage and (usage["id"], usage["workspace_id"], usage["actor_id"]) != (
-                    str(body.id), str(body.workspace_id), str(actor)):
-                raise ValueError("Usage scope changed")
-            for proposal in history["proposals"]:
-                if proposal["id"] != usage.get("proposal_id") or not proposal.get("plan"):
-                    continue
-                notes = proposal["review_notes"]
-                notes.append(f"Retained result JSON {usage['result_json_bytes']} bytes · specialist results "
-                             f"{usage['specialist_json_bytes']} bytes · media {usage['media_bytes']} bytes · "
-                             f"checkpoints {usage['checkpoint_bytes']} bytes · caption revisions {usage['caption_revision_bytes']} bytes")
-                if usage["media_reserved_bytes"] is not None:
-                    notes.append(f"Media ledger reserves {usage['media_reserved_bytes']} of {usage['media_limit_bytes']} bytes. "
-                                 "Reservations overlap retained bytes.")
-                elapsed = usage["recorded_worker_ms"]
-                notes.append(f"Open compute holds {usage['open_holds']} including speech {usage['open_speech_holds']} · "
-                             f"timed attempts {usage['timed_attempts']} of {usage['known_attempts']} retained · "
-                             + (f"{elapsed} ms recorded worker time" if elapsed is not None else "worker time unknown")
-                             + " · physical CPU time and GPU utilization unavailable")
-        except (KeyError, TypeError, ValueError, HTTPException):
-            for proposal in history.get("proposals", []):
-                if proposal.get("state") == "accepted" and proposal.get("plan"):
-                    proposal["review_notes"].append("Resource observations unavailable.")
+    await attach_usage(history["proposals"], upstream, headers, scope, actor)
     candidates = [p for p in history.get("proposals", []) if (p.get("plan") or {}).get("interpretation_only")
                   and p.get("state") == "accepted"]
     if candidates:
