@@ -230,14 +230,12 @@ async def tool_controls(upstream, headers, actor, command):
                                request.get("job_state") in ("running", "queued")
                                and request.get("cancel_requested") is False))
         activity = snapshot.activity.describe(request, command.version, steps) if snapshot.activity else None
-        if snapshot.recovery:
-            snapshot.recovery.describe(request, command.version, intake)
-        if snapshot.remaining:
-            snapshot.remaining.review(command, snapshot, intake)
-        return snapshot, summary, cancellable, activity
+        recovery = snapshot.recovery.describe(request, command.version, intake) if snapshot.recovery else None
+        remaining = snapshot.remaining.review(command, snapshot, intake) if snapshot.remaining else None
+        return snapshot, summary, cancellable, activity, recovery, remaining
 
     try:
-        snapshot, summary, cancellable, activity = await observe()
+        snapshot, summary, cancellable, activity, recovery, remaining = await observe()
         if command.operation != "review_tools" and not command.confirmed:
             raise HTTPException(400, "Confirm the reviewed operation")
         receipt = None
@@ -288,9 +286,11 @@ async def tool_controls(upstream, headers, actor, command):
             receipt = ("Workspace permission granted until " + permission.expires_at.isoformat()
                        if command.enabled else "Workspace permission revoked for future dispatches.")
         if receipt:
-            snapshot, summary, cancellable, activity = await observe()
+            snapshot, summary, cancellable, activity, recovery, remaining = await observe()
             if isinstance(command, QueueTools) and (not snapshot.request or snapshot.request["id"] != str(command.id)):
                 raise HTTPException(409, "Refresh the saved run")
+        if isinstance(command, PublishToolResult) and (not activity or activity["plan"] != str(command.plan_id)):
+            raise HTTPException(409, "Read the original plan to recover the publication receipt")
         if isinstance(command, SaveRemaining) and snapshot.remaining != saved:
             raise HTTPException(409, "Read the original objective to recover the draft ID")
         pool = snapshot.workers
@@ -309,8 +309,8 @@ async def tool_controls(upstream, headers, actor, command):
             controls["run_id"] = snapshot.request["id"]
             controls["live"] = (snapshot.request["status"] == "pending" or
                                 snapshot.request.get("job_state") in ("queued", "running"))
-        if snapshot.remaining:
-            controls["remaining"] = snapshot.remaining.review(command, snapshot, intake)
+        if remaining:
+            controls["remaining"] = remaining
         if snapshot.recorded_steps > snapshot.dispatch_markers:
             raise ValueError("Inconsistent sandbox receipts")
         if snapshot.timeline is not None:
@@ -342,8 +342,8 @@ async def tool_controls(upstream, headers, actor, command):
                 for item in controls.get("results", [])
             ):
                 raise HTTPException(409, "Refresh to confirm publication")
-        if snapshot.recovery:
-            controls["summary"] += " · " + snapshot.recovery.describe(snapshot.request, command.version, intake)
+        if recovery:
+            controls["summary"] += " · " + recovery
         elif snapshot.request and snapshot.request.get("execution_success") is False:
             controls["summary"] += " · no confirmed recovery proposal"
         if not snapshot.request and not admission_blocker and view["state"] == "ready_for_planning":

@@ -252,7 +252,8 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 if (isinstance(receipt, dict) and receipt.get("state") == "recorded"
                         and receipt.get("plan_id") == kwargs.get("plan_id")
                         and receipt.get("step_id_str") == kwargs.get("step_id")
-                        and receipt.get("artifact", {}).get("status") == "draft"):
+                        and isinstance(receipt.get("artifact"), dict)
+                        and receipt["artifact"].get("status") == "draft"):
                     async with capacity_changed:
                         active_slots.discard(kwargs["step_id"])
                         capacity_changed.notify_all()
