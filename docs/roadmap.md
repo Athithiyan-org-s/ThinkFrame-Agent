@@ -37,6 +37,14 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-26 · In Progress · Reviewed evidence revisions.** PR #90 lets
+all five clients save a verified text excerpt or source split as a new
+intake version. History links the proposal and edit. Local evidence groups
+can include retained media observations and coexist with optional branches
+when required results still reach synthesis. Both migrations await full
+database acceptance. See the
+[verification record](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--conditional-evidence-and-reviewed-compaction-revisions).
+
 **2026-12-26 · In Progress · Clarification and evidence review.** PR #90
 preserves the original answer receipt across eligible edits. All five clients
 can review prior answers, shortlist retained conversation turns, attach them

@@ -1757,3 +1757,77 @@ executed compaction history, multi-host recovery, native builds and devices,
 real Rust sandbox and GPU runs and authorized strict-free Gemini checks
 remain open. No hosted migration, provider request, deployment or merge
 was performed.
+
+### PR #90 · Conditional evidence and reviewed compaction revisions
+
+From `17110d3d`, reconcile the AAI-01 admission contracts and advance
+AAI-02–09 in Batch 02 (S2-03, S3-04, S5-01/02/05/09 and S7-01–05).
+Allow optional predicates alongside isolated local evidence only if
+required outputs can reach synthesis when the optional path is skipped.
+Verify predicate identity, source isolation and SQL admission. Turn
+retained compaction advice into an explicit versioned edit in all five
+clients. Reject stale measurements, protect original source identity and
+instructions, and keep execution and hosted transfer separately authorized.
+
+Follow the retained extraction boundary in migrations 09600, 09700 and
+10100. Extend this PR's new 16800 group validation to allow exact retained
+image, audio and video observations alongside text. Verify that fresh
+processing, stale or foreign releases, restricted media and wrong output
+assignments remain unavailable. Keep raw uploads outside the text graph.
+
+**Implementation evidence**
+
+- `50dd1e5d` reconciles the Python validator and migration
+  `20261216016800_conditional_evidence_groups.sql` with the released
+  predicate mapping in 09900. Each required specialist that feeds optional
+  work must also reach synthesis through required work. Optional, root and
+  synthesis nodes receive no assigned private sources.
+- `9f814c57` implements `apply_compaction` in Core and migration
+  `20261216016900_objective_compaction_revision.sql`. Core checks the
+  latest measurements and reconstructs the proposed edit. SQL locks the
+  intake, compares every position, rejects newer plans and links the
+  proposal to the normal revision receipt. Replay cannot consume a second
+  revision. History identifies the saved version. Execution needs a new
+  proposal and separate authorization.
+- `5ce383b2` exposes the reviewed edit in Next.js, Python compatibility,
+  Tauri, SwiftUI and Compose. Confirmation sends only identities, version,
+  digest and consent. The web panel uses separate revision keys for
+  assignment, local routing, execution and results.
+- `c076b1eb` extends 16800 and Core to resolve retained image, audio and
+  sampled video evidence through the existing catalog and local context
+  checks. Assignment metadata stays separate from release identity.
+  Proposal and launch review check current media policy. Raw uploads,
+  new media generation and hosted transfer remain outside this flow.
+- `16e5806c` bounds each proposed group to six references, including at
+  most four document chunks and two memories. A manual assignment beyond
+  those limits fails before a revision is written.
+
+**Local verification requested by the owner**
+
+Core passed 1,194 tests and 34 subtests with the Chromium check enabled
+and 12 warnings. The 56 evidence tests include authority, conditional
+branches, source changes, retained media, grouping limits and idempotency.
+Web passed 375 tests with 16 skipped, including confirmation, cancellation,
+stale version and edited draft cases. Web TypeScript and the local Next.js
+production build passed with 61 pages and existing warnings. Desktop
+TypeScript and Vite passed. Swift and Kotlin passed syntax parsing only.
+Go gateway tests and vet passed. Offline staging prepared 354 migrations
+and all three staging tests passed.
+
+Local PGlite runs submitted actual Core proposals to the staged planning
+attempt, graph validation, coverage and review functions. The conditional
+mixed proposal was accepted for review. The group proposal produced the
+expected versioned edit. Additional fixtures covered prefix edits, replay,
+stale references, request conflict, isolation, cancellation and erasure.
+These runs substituted surrounding membership, entitlement, storage or
+media dependencies. They do not establish full Supabase or RLS acceptance.
+
+**Open gates**
+
+Keep the current AAI-01–09, Phase 04–21 and Batch 01–25 statuses.
+Fresh media operations, general conditional reassignment, automatic
+post-release replanning, executed multi-stage compaction with measured
+usage, multi-host recovery and full migration and pgTAP acceptance remain
+open. Native builds and device checks, real Rust isolation, GPU execution
+and authorized strict-free Gemini acceptance also remain open. No hosted
+migration, deployment, provider request or merge was performed.

@@ -1099,3 +1099,19 @@ the existing review notes. These projections depend on visible, retained
 plan revisions. Executed multi-stage compaction, mixed media, conditional
 evidence and automatic replanning of unresolved work remain open. See the
 [implementation and verification record](TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--clarification-history-and-retained-answer-review).
+
+### PR #90 · Applying evidence revisions and protecting required paths
+
+Items 8, 12–18 and 20–27 advance through conditional local evidence
+assignment and explicit revision review. An optional branch can test a
+released result while every required specialist retains a path to
+synthesis even if that branch skips. Exact retained media observations
+can share a local group with document chunks and memories. The reviewed
+local operation still needs a fresh authorization and a measured fit.
+
+All five clients can save a proposed split or set of text excerpts against
+the latest plan. The receipt identifies the resulting intake version.
+History distinguishes an applied edit from executed compaction. The
+previous contract remains available within intake retention. See the
+[stack checklist](TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--conditional-evidence-and-reviewed-compaction-revisions)
+for commits, local checks and remaining acceptance gates.
