@@ -1418,3 +1418,88 @@ and Vite build passed. Next.js built with synthetic local settings and warnings.
 The native shells and device behavior, real database grants and recovery,
 GPU execution, authorized live Gemini acceptance and external release gates
 remain unverified. No SQL changes, hosted migration, merge or deployment.
+
+PR #90 continuation from 5afa646f (S2, S3, S5, S7, AAI-07–09).
+Plan and acceptance criteria — support read-only deliverable review from
+each retained objective across the five clients. Bind evidence to the
+caller, workspace, objective and plan. Distinguish saved steps, synthesis
+and verified publication receipts. Reject stale or out-of-scope data, avoid
+forwarding artifact contents through the native summary, and preserve
+explicit publication consent and the existing transport gates.
+
+### PR #90 · 2026-12-26 · In Progress
+
+S2, S3, S5 and S7 · AAI-02/04/07/08/09 · continuation from 2c9fee59.
+Pin a reviewed revision at submission and check it before dispatch and at
+every worker read. Reject forged, superseded, unversioned and cancelled
+work and lost leases. Preserve idempotency, existing capacity admission,
+private authorization and the one-job-per-objective constraint. Surface
+scoped run status on all five clients without exposing new write paths.
+Exercise changed behavior offline and keep hosted migrations and rollout gated.
+
+S1/S5 · offline staging follow-up. Reproduce the empty-database staging
+failure, address historical workspace and RPC signature mismatches only
+on recognized, unapplied sources, and test both staged replay and byte
+preservation of already-recorded migrations.
+
+S5 · AAI-03/04/05/06/07. Require durable, scoped predecessor evidence
+before dispatching a multi-input join. Check unavailable conditional work,
+duplicate inputs, resource totals and failed tool outcomes. A failed or
+unconfirmed join must never authorize descendants or replay tool effects.
+
+S5 · AAI-04/06/07. Bind durable capability reservations to the active job,
+worker, lease generation and validated plan. Require confirmed validation
+and acquisition before tool work. Reject conflicting owners and make stale
+reservations recoverable without letting late releases evict their successors.
+
+**Evidence on the existing integration branch.** The earlier delivery from
+`5afa646f` through `2c9fee59` added reviewed artifact and publication receipts
+(`a8058fe6`), read-only Go/gRPC ingress (`8a52889b`) and native plan-linked
+summaries (`2c9fee59`). That work was present at the fetched starting point.
+
+- `f5444bec` (S1-07, S2-03, S3-04, S5-01, S7-01–04) adds
+  `20261216016200_reviewed_aai_execution.sql`, the private Core request
+  contract and worker authorization. Next.js submits the reviewed revision.
+  Next.js, Python compatibility, Tauri, SwiftUI and Compose display scoped
+  status, including limited capability and unconfirmed outcomes.
+- `cd047791` (S1-07/08, S2-03) repairs offline staging for recognized
+  unapplied historical SQL. The original migration files are unchanged.
+- `9eaae638` (S5-02/05/09) validates graph and budget consistency,
+  suppresses conditional operations lacking released evidence, records
+  predecessor receipts before joins and blocks descendants on failed
+  or over-budget results. Tool exceptions stay out of saved drafts.
+- `c85dfaf8` (S2-03, S5-05/06/09) adds
+  `20261216016300_claimed_capability_fences.sql`. A worker must obtain a
+  matching validation receipt and a reservation for each capability before
+  dispatch. Only pre-dispatch contention is retryable at this boundary.
+  Release requires the same token, job, worker, generation and plan.
+
+**Local checks.** Core passed 1,028 tests and 34 subtests with the Chromium
+check enabled (12 warnings). Web passed 345 tests with 16 skipped, plus
+type checking and a production build with synthetic local settings and
+warnings. The Go gateway tests and vet passed. Desktop TypeScript and Vite
+passed. The changed Swift and Kotlin intake files parsed without errors.
+No native shell, signing, simulator or hardware acceptance is implied.
+
+Offline staging produced 348 distinct migration versions. Three staging
+regressions passed, including exact preservation of recorded sources.
+A disposable PGlite instance with fixture identity and workspace data
+replayed 31 selected historical files plus the two forward migrations
+against queue prerequisites. The SQL regression body covered stale
+revisions, replacement of expired legacy reservations, generation changes
+and late releases. A three-step worker exercise used 80 RPC calls through
+a local SQL adapter, simulated capacity and in-memory Rust tool frames.
+It produced three persisted step outcomes, one join, four drafts, an
+owner-visible successful run and the same publication receipt on replay.
+This did not exercise a real Rust socket, PostgREST, full Supabase replay
+or the pgTAP runner.
+
+**Pending.** Coordinate Core and worker upgrades with migrations 16200 then
+16300 after checking actual migration history. Legacy unversioned requests
+cannot authorize execution. Preserve the one-job-per-objective constraint.
+No hosted change was made. Batch 02 still needs mixed-source and conditional
+specialist release evidence, broader capability coverage and recovery
+acceptance. Real multi-host contention, native device journeys, GPU runs,
+authorized strict-free Gemini and the existing phase 04–21 gates remain
+open. This evidence advances the AAI-01–09 integration without changing
+batch 01–25 or sprint completion counts.

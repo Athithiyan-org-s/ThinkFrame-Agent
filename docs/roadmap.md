@@ -37,6 +37,16 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-26 · In Progress · PR #90.** Queued autonomous runs now use the
+reviewed objective revision through dispatch and worker authorization.
+All five clients can distinguish run state from publication evidence.
+Multi-input steps require recorded predecessor outcomes and a confirmed
+join. Capability reservations follow the durable job lease. The
+[stack checklist](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--2026-12-26--in-progress)
+records local verification and the two forward migrations. Batch 02
+still needs released evidence for mixed and conditional specialist work.
+Existing phase and release gates remain open.
+
 **2026-12-23 · In Progress · PR #90.** From `3a86cb29` through `0352361c`,
 Core startup, scoped worker planning receipts, dependency release, strict-free
 credential expiry checks and run-specific model handoff history advanced.
