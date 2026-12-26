@@ -48,6 +48,13 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
   workspace: string; origin?: string; draft?: string;
 }) {
   const [outputs, setOutputs] = useState<Output[]>([]);
+  const outputIssue = outputs.length && !outputs.some(item => item.required)
+    ? 'Choose at least one required output.'
+    : outputs.some(item => item.required && outputs.some(parent => !parent.required && item.after.includes(parent.id)))
+      ? 'A required output cannot depend on an optional output.'
+      : outputs.some(item => item.after.length > 8)
+        ? 'Choose at most eight dependencies per output.'
+        : '';
   const [limits, setLimits] = useState<Record<string, number>>({});
   const [deadline, setDeadline] = useState('');
   function updateOutput(index: number, patch: Partial<Output>) {
@@ -204,7 +211,13 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
       <option value="knowledge">Knowledge</option><option value="media">Media</option>
     </select></label>
     <label><input type="checkbox" checked={considerHosted} disabled={busy}
-      onChange={(event) => setConsiderHosted(event.target.checked)} />Include strict-free Gemini readiness</label>
+      onChange={(event) => {
+        setConsiderHosted(event.target.checked);
+        if (!event.target.checked) {
+          setOutputs(current => current.map(item => ({ ...item, hosted_model: undefined })));
+          setFollowupModel('');
+        }
+      }} />Include strict-free Gemini readiness</label>
     <details>
       <summary>Deliverables, dependencies and budget</summary>
       <fieldset disabled={busy || !!id}>
@@ -215,17 +228,17 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
             onChange={event => updateOutput(index, { outcome: event.target.value })} /></label>
           <label>Completion criteria<input maxLength={400} value={item.completion}
             onChange={event => updateOutput(index, { completion: event.target.value })} /></label>
-          {(index > 0 || outputs.length === 1) && <label>Separate operation<select value={
+          <label>Separate operation<select value={
             item.operation?.action === 'tool' ? item.operation.tool : item.operation?.family ?? ''
           } onChange={event => {
             const name = event.target.value;
-            updateOutput(index, { operation: !name ? undefined : tools.includes(name)
+            updateOutput(index, { hosted_model: undefined, operation: !name ? undefined : tools.includes(name)
               ? { action: 'tool', tool: name, input: '' }
               : { action: 'media', family: name, prompt: '', seed: 0 } });
           }}>
             <option value="">Automatic text or knowledge planning</option>
             {[...tools, ...(index ? generators : [])].map(name => <option key={name} value={name}>{label(name)}</option>)}
-          </select></label>}
+          </select></label>
           {index > 0 && considerHosted && !item.operation && <label>Optional strict-free specialist model
             <input value={item.hosted_model ?? ''} placeholder="models/…" maxLength={96}
               onChange={event => updateOutput(index, { hosted_model: event.target.value || undefined })} />
@@ -283,8 +296,11 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
           onChange={event => setDeadline(event.target.value)} /></label>
       </fieldset>
     </details>
-    <button type="button" disabled={busy || !!id || !instructions.trim() ||
-      outputs.some(item => !item.outcome.trim() || !item.completion.trim())} onClick={() => {
+    {!id && outputIssue && <p role="alert">{outputIssue}</p>}
+    <button type="button" disabled={busy || !!id || !instructions.trim() || !!outputIssue ||
+      outputs.some(item => !item.outcome.trim() || !item.completion.trim() ||
+        (item.operation?.action === 'tool' && !item.operation.input) ||
+        (item.operation?.action === 'media' && !item.operation.prompt.trim()))} onClick={() => {
       const target = crypto.randomUUID();
       setId(target);
       void send('submit', { intake: { instructions, surface, deliverables: outputs,
