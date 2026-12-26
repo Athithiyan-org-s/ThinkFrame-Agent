@@ -12,7 +12,8 @@ type Intake = {
   evidence_review?: EvidenceReview;
   previous_answers?: Record<string, { version: number; answer: string }>;
   id: string; state: string; version: number;
-  release_notes?: { key: string; digest: string; outcome: string; anchor: string; answer: string }[];
+  release_notes?: { key: string; digest: string; outcome: string; anchor: string; answer: string;
+    selected?: boolean; editable?: boolean; replay_id?: string; choice_version?: number }[];
   release_notice?: string;
   shortlist_options?: { label: string; turn: string; anchor: string; digest: string; selection?: string }[];
   shortlist_revision?: string; shortlist_notice?: string;
@@ -120,7 +121,7 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
     try {
       let result = await call(operation, extra);
       if (controller.signal.aborted) return;
-      if (['clarify_candidate', 'invalidate_candidate', 'clarify_released'].includes(operation)) {
+      if (['clarify_candidate', 'invalidate_candidate', 'clarify_released', 'choose_release_note'].includes(operation)) {
         result = await call('read');
       }
       if (controller.signal.aborted) return;
@@ -354,11 +355,20 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
       {open.release_notice && <p role="status">{open.release_notice}</p>}
       {!!open.release_notes?.length && <fieldset disabled={busy}>
         <legend>Optional work after release</legend>
-        <p>Notes are for review only. They do not change running work or authorize another step.</p>
+        <p>Save a note for review. You can attach it to an eligible local task before approving the exact prompt. Neither action starts work.</p>
         {open.release_notes.map(note => {
           const text = answers[note.key] ?? '';
           const bytes = new TextEncoder().encode(text).length;
-          return note.answer ? <p key={note.key}>{note.outcome} · {note.answer}</p> :
+          return note.answer ? <div key={note.key}>
+            <p>{note.outcome} · {note.answer}</p>
+            {note.selected && <p>Attached to the local prompt for {note.anchor}.</p>}
+            {note.editable && note.replay_id && note.choice_version !== undefined &&
+              <button type="button" onClick={() => void send('choose_release_note', {
+                version: open.version, request_id: crypto.randomUUID(), anchor: note.anchor,
+                replay_id: note.replay_id, released_digest: note.digest, choice_version: note.choice_version,
+                selected: !note.selected, confirmed: true,
+              })}>{note.selected ? 'Remove from local prompt' : 'Attach to local prompt'}</button>}
+          </div> :
             <div key={note.key}>
               <label>{note.outcome}<textarea value={text} maxLength={400}
                 onChange={event => setAnswers({ ...answers, [note.key]: event.target.value })} /></label>

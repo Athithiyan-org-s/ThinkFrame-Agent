@@ -234,9 +234,20 @@ function objectiveIntake(){
     view.append(fit,dispatch);
     const sameObjective=()=>current()&&fit.isConnected&&id.value.trim().toLowerCase()===result.id;
     if(result.release_notice)text(view,result.release_notice);
-    if(result.release_notes?.length)text(view,"Notes are for review only. They do not change running work or authorize another step.");
+    if(result.release_notes?.length)text(view,"Save a note for review. You can attach it to an eligible local task before approving the exact prompt. Neither action starts work.");
     for(const note of result.release_notes??[]){
-      if(note.answer){text(view,note.outcome+" · "+note.answer);continue;}
+      if(note.answer){
+        text(view,note.outcome+" · "+note.answer);
+        if(note.selected)text(view,"Attached to the local prompt for "+note.anchor+".");
+        if(note.editable)button(view,note.selected?"Remove from local prompt":"Attach to local prompt",async()=>{
+          if(!sameObjective())return;
+          await request("choose_release_note",{version:result.version,request_id:uuid(),anchor:note.anchor,
+            released_digest:note.digest,replay_id:note.replay_id,choice_version:note.choice_version,
+            selected:!note.selected,confirmed:true});
+          await refresh();
+        });
+        continue;
+      }
       const input=document.createElement("textarea");input.maxLength=400;
       text(view,note.outcome+" · 400 UTF-8 bytes maximum","label").append(input);
       button(view,"Save review note",async()=>{

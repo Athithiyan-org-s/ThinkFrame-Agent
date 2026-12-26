@@ -115,7 +115,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 val result = request(operation, values)
                 val proposed = if (result.has("proposals")) result else request("plans")
                 val launching = operation in setOf("launch", "launch_preview")
-                val reviewed = operation in setOf("clarify_candidate", "invalidate_candidate", "clarify_released")
+                val reviewed = operation in setOf("clarify_candidate", "invalidate_candidate", "clarify_released", "choose_release_note")
                 val retained = if (result.has("proposals") || launching || reviewed) request("read") else result
                 require(api.approvalIdentity() == actor)
                 currentCoroutineContext().ensureActive()
@@ -510,13 +510,23 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
             }
             if (retained.has("release_notice")) Text(retained.getString("release_notice"))
             val notes = retained.optJSONArray("release_notes").objects()
-            if (notes.isNotEmpty()) Text("Notes are for review only. They do not change running work or authorize another step.")
+            if (notes.isNotEmpty()) Text("Save a note for review. You can attach it to an eligible local task before approving the exact prompt. Neither action starts work.")
             for (note in notes) {
                 val key = note.getString("key")
                 val outcome = note.getString("outcome")
                 val saved = note.getString("answer")
-                if (saved.isNotEmpty()) Text("$outcome · $saved")
-                else {
+                if (saved.isNotEmpty()) {
+                    Text("$outcome · $saved")
+                    val attached = note.optBoolean("selected")
+                    if (attached) Text("Attached to the local prompt for " + note.getString("anchor") + ".")
+                    if (note.optBoolean("editable")) Button({
+                        send("choose_release_note", JSONObject().put("version", version)
+                            .put("request_id", UUID.randomUUID().toString()).put("anchor", note.getString("anchor"))
+                            .put("released_digest", note.getString("digest")).put("replay_id", note.getString("replay_id"))
+                            .put("choice_version", note.getInt("choice_version")).put("selected", !attached)
+                            .put("confirmed", true))
+                    }, enabled = !pending) { Text(if (attached) "Remove from local prompt" else "Attach to local prompt") }
+                } else {
                     val draft = answers[key].orEmpty()
                     OutlinedTextField(draft, { if (it.toByteArray().size <= 400) answers[key] = it },
                         label = { Text("$outcome · 400 UTF-8 bytes maximum") }, enabled = !pending)

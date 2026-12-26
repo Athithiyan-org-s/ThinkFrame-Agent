@@ -2094,6 +2094,13 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             if targets:
                 body["source_assignments"] = [values[key] for key in targets]
             body.update(request_id=uid(values['request_id']), version=integer(values['version'], 1, 16), intake=contract)
+        elif operation == 'choose_release_note':
+            exact(values, 'op', 'id', 'request_id', 'version', 'anchor', 'digest', 'replay_id', 'revision', 'choice')
+            if values['choice'] not in ('attach', 'remove'):
+                invalid()
+            body.update(request_id=uid(values['request_id']), version=integer(values['version'], 1, 16),
+                        replay_id=uid(values['replay_id']), anchor=values['anchor'], released_digest=values['digest'],
+                        choice_version=integer(values['revision'], 0, 7), selected=values['choice'] == 'attach', confirmed=True)
         elif operation == 'clarify_released':
             exact(values, 'op', 'id', 'request_id', 'version', 'anchor', 'digest', 'question_id', 'answer')
             if not values['answer'].strip() or len(values['answer'].encode()) > 400:
@@ -2188,7 +2195,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             launch = result
             result = await call({'workspace_id': workspace, 'id': identity, 'operation': 'read'})
             plans = await call({'workspace_id': workspace, 'id': identity, 'operation': 'plans'})
-        elif operation in ('clarify_candidate', 'invalidate_candidate', 'clarify_released'):
+        elif operation in ('clarify_candidate', 'invalidate_candidate', 'clarify_released', 'choose_release_note'):
             result = await call({'workspace_id': workspace, 'id': identity, 'operation': 'read'})
             plans = await call({'workspace_id': workspace, 'id': identity, 'operation': 'plans'})
         elif operation in ('propose', 'accept', 'reject'):
@@ -2346,10 +2353,20 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         if result.get("release_notice"):
             content += "<p>" + e(result["release_notice"]) + "</p>"
         if result.get("release_notes"):
-            content += "<p>Notes are for review only. They do not change running work or authorize another step.</p>"
+            content += "<p>Save a note for review. You can attach it to an eligible local task before approving the exact prompt. Neither action starts work.</p>"
             for note in rows(result["release_notes"], 11):
                 if note["answer"]:
                     content += "<p>" + e(note["outcome"]) + " · " + e(note["answer"]) + "</p>"
+                    if note.get("selected"):
+                        content += "<p>Attached to the local prompt for " + e(note["anchor"]) + ".</p>"
+                    if note.get("editable"):
+                        remove = note["selected"]
+                        content += action(request, path, fields_for("choose_release_note") + with_version
+                                          + hidden("request_id", str(uuid4())) + hidden("anchor", note["anchor"])
+                                          + hidden("digest", note["digest"]) + hidden("replay_id", note["replay_id"])
+                                          + hidden("revision", str(note["choice_version"]))
+                                          + hidden("choice", "remove" if remove else "attach"),
+                                          "Remove from local prompt" if remove else "Attach to local prompt")
                 else:
                     content += action(request, path, fields_for("clarify_released") + with_version
                                       + hidden("request_id", str(uuid4())) + hidden("anchor", note["anchor"])

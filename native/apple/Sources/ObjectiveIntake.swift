@@ -216,6 +216,9 @@ private struct IntakeSnapshot: Decodable {
     let reference_choices: [[String: String]]?
     struct ReleaseNote: Decodable, Identifiable {
         let key, digest, outcome, anchor, answer: String
+        let selected, editable: Bool?
+        let replay_id: String?
+        let choice_version: Int?
         var id: String { key }
     }
     let release_notes: [ReleaseNote]?
@@ -312,7 +315,7 @@ struct ObjectiveIntake: View {
                 Text(label(view.state ?? "unavailable") + " · revision " + String(version))
                 if let notice = view.release_notice { Text(notice) }
                 if let notes = view.release_notes, !notes.isEmpty {
-                    Text("Notes are for review only. They do not change running work or authorize another step.")
+                    Text("Save a note for review. You can attach it to an eligible local task before approving the exact prompt. Neither action starts work.")
                     ForEach(notes) { note in
                         if note.answer.isEmpty {
                             TextField(note.outcome, text: Binding(get: { answers[note.key] ?? "" },
@@ -324,7 +327,19 @@ struct ObjectiveIntake: View {
                                     "answers": [note.key: answers[note.key] ?? ""]])
                             }.disabled((answers[note.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                                        (answers[note.key]?.utf8.count ?? 0) > 400)
-                        } else { Text(verbatim: note.outcome + " · " + note.answer) }
+                        } else {
+                            Text(verbatim: note.outcome + " · " + note.answer)
+                            if note.selected == true { Text("Attached to the local prompt for " + note.anchor + ".") }
+                            if note.editable == true, let replay = note.replay_id,
+                               let revision = note.choice_version, let attached = note.selected {
+                                Button(attached ? "Remove from local prompt" : "Attach to local prompt") {
+                                    send("choose_release_note", ["request_id": UUID().uuidString.lowercased(),
+                                        "version": version, "replay_id": replay, "anchor": note.anchor,
+                                        "released_digest": note.digest, "choice_version": revision,
+                                        "selected": !attached, "confirmed": true])
+                                }.disabled(pending != nil)
+                            }
+                        }
                     }
                 }
                 if let job = view.execution {
@@ -945,7 +960,7 @@ struct ObjectiveIntake: View {
                 let history: IntakeSnapshot
                 let intake: IntakeSnapshot
                 let isLaunch = ["launch", "launch_preview"].contains(operation)
-                if isLaunch || ["clarify_candidate", "invalidate_candidate", "clarify_released"].contains(operation) {
+                if isLaunch || ["clarify_candidate", "invalidate_candidate", "clarify_released", "choose_release_note"].contains(operation) {
                     intake = try await request("read")
                     history = try await request("plans")
                 } else if result.proposals != nil {
