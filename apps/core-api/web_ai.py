@@ -2108,8 +2108,9 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             if targets:
                 body["source_assignments"] = [values[key] for key in targets]
             body.update(request_id=uid(values['request_id']), version=integer(values['version'], 1, 16), intake=contract)
-        elif operation in ('review_tools', 'queue_tools', 'stop_tools', 'tool_permission', 'publish_tool_result'):
+        elif operation in ('review_tools', 'queue_tools', 'stop_tools', 'tool_permission', 'publish_tool_result', 'save_remaining'):
             fields = {'review_tools': (), 'queue_tools': ('digest', 'confirm'),
+                      'save_remaining': ('plan_id', 'digest', 'confirm'),
                       'publish_tool_result': ('artifact_id', 'plan_id', 'artifact_version', 'digest', 'confirm'),
                       'stop_tools': ('request_id', 'request_version', 'confirm'),
                       'tool_permission': ('capability', 'enabled', 'confirm')}
@@ -2121,6 +2122,8 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 body['confirmed'] = True
             if operation == 'queue_tools':
                 body['digest'] = values['digest']
+            elif operation == 'save_remaining':
+                body.update(plan_id=uid(values['plan_id']), digest=values['digest'])
             elif operation == 'publish_tool_result':
                 body.update(artifact_id=uid(values['artifact_id']), plan_id=uid(values['plan_id']),
                             artifact_version=integer(values['artifact_version'], 1, 100), digest=values['digest'])
@@ -2262,6 +2265,16 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 content += '<p>Plan ' + e(activity['plan']) + '</p><p>' + e(activity['timing']) + '</p><p>' + e(activity['usage']) + '</p>'
                 content += listing([e(step) for step in activity['steps']]) + '<h4>Queue history</h4>'
                 content += listing([e(event) for event in activity['events']]) + '</details>'
+            if review.get('remaining'):
+                offer = record(review['remaining'])
+                if offer.get('draft'):
+                    content += '<p>Recovery draft <code>' + e(offer['draft']) + '</code></p>'
+                    content += action(request, path, hidden('op', 'read') + hidden('id', offer['draft']), 'Open recovery draft')
+                else:
+                    content += '<h4>Unsent work</h4>' + ''.join('<pre>' + e(step) + '</pre>' for step in offer['steps'])
+                    fields = (fields_for('save_remaining') + with_version + hidden('plan_id', offer['plan'])
+                              + hidden('digest', offer['digest']) + confirm('Save these steps separately without running them'))
+                    content += action(request, path, fields, 'Save recovery draft')
             for item in rows(review.get('results', []), 13):
                 content += '<article><h4>' + e(item['title']) + ' · ' + e(item['status']) + '</h4><pre>' + e(item['answer']) + '</pre>'
                 if item.get('receipt'):

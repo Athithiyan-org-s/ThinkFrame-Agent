@@ -79,7 +79,8 @@ private fun label(value: String) = value.replace('_', ' ')
 private data class ToolDecision(val label: String, val operation: String, val fields: JSONObject)
 
 @Composable
-private fun ToolReviewControls(review: JSONObject?, version: Int, enabled: Boolean, send: (String, JSONObject) -> Unit) {
+private fun ToolReviewControls(review: JSONObject?, version: Int, enabled: Boolean,
+    send: (String, JSONObject) -> Unit, openDraft: (String) -> Unit) {
     var decision by remember(review, version) { mutableStateOf<ToolDecision?>(null) }
     Button({ send("review_tools", JSONObject().put("version", version)) }, enabled = enabled) {
         Text(if (review == null) "Review sandbox run" else "Refresh sandbox run")
@@ -132,6 +133,21 @@ private fun ToolReviewControls(review: JSONObject?, version: Int, enabled: Boole
             Button({
                 decision = ToolDecision(action, "tool_permission", JSONObject().put("capability", tool).put("enabled", !active))
             }, enabled = enabled) { Text(action) }
+        }
+    }
+    review.optJSONObject("remaining")?.let { offer ->
+        if (offer.has("draft")) {
+            val draft = offer.getString("draft")
+            SelectionContainer { Text("Recovery draft $draft") }
+            Button({ openDraft(draft) }, enabled = enabled) { Text("Open recovery draft") }
+        } else {
+            Text("Unsent work · completed outputs stay on the original objective")
+            val steps = offer.getJSONArray("steps")
+            for (i in 0 until steps.length()) Text(steps.getString(i))
+            Button({
+                decision = ToolDecision("Save these steps separately without running them", "save_remaining",
+                    JSONObject().put("plan_id", offer.getString("plan")).put("digest", offer.getString("digest")))
+            }, enabled = enabled) { Text("Save recovery draft") }
         }
     }
     if (review.has("digest")) Button({
@@ -689,7 +705,14 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                     }
                 }
                 ToolReviewControls(review, version,
-                    !pending && revision == contract.toString(2) && answers.values.none { it.isNotEmpty() }, ::send)
+                    !pending && revision == contract.toString(2) && answers.values.none { it.isNotEmpty() }, ::send) { draftId ->
+                    id = draftId
+                    intake = null
+                    history = null
+                    launch = null
+                    answers.clear()
+                    send("read")
+                }
             }
             if (contract != null && state in setOf("ready_for_planning", "clarification_required")) {
                 retained.optJSONObject("evidence_review")?.let { review ->

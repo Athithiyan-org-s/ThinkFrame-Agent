@@ -340,6 +340,18 @@ function objectiveIntake(){
           if(review.owner)change((permission.active?"Revoke ":"Allow for one hour · ")+permission.name+
             " across this workspace","tool_permission",{capability:permission.name,enabled:!permission.active});
         }
+        const offer=review.remaining;
+        if(offer?.draft){
+          text(tools,"Recovery draft "+offer.draft);
+          button(tools,"Open recovery draft",async()=>{
+            if(!sameObjective())return;
+            id.value=offer.draft;view.replaceChildren();await refresh();
+          });
+        }else if(offer){
+          text(tools,"Unsent work · completed outputs stay on the original objective","h4");
+          for(const step of offer.steps)text(tools,step,"pre");
+          change("Save a separate draft without executing these steps","save_remaining",{plan_id:offer.plan,digest:offer.digest});
+        }
         if(review.digest)change("Authorize one tool run for revision "+result.version,"queue_tools",{digest:review.digest});
         if(review.request_id)change("Cancel tool run for revision "+review.request_version,"stop_tools",
           {request_id:review.request_id,request_version:review.request_version});

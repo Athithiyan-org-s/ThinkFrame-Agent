@@ -20,7 +20,7 @@ from objective_planning import (
     propose_intake, retained_compaction,
 )
 from objective_usage import attach_usage
-from objective_tools import PermitTool, PublishToolResult, QueueTools, ReviewTools, StopTools, tool_controls
+from objective_tools import PermitTool, PublishToolResult, QueueTools, ReviewTools, SaveRemaining, StopTools, tool_controls
 from offline_api import Bearer, rpc
 
 Key = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
@@ -637,7 +637,7 @@ OBJECTIVE_COMMAND = TypeAdapter(Annotated[
     DiscoverCandidates | RankCandidates | RetrieveCandidates | CorrectCandidate |
     InvalidateCandidate | PreviewCandidate | CompareCandidates | DetectAmbiguity |
     GetClarificationHistory | ReplanCandidate | Propose | Review | Launch |
-    ReviewTools | QueueTools | StopTools | PermitTool | PublishToolResult | SourceOptions | PlanHistory | ApplyCompaction, Field(discriminator="operation"),
+    ReviewTools | QueueTools | SaveRemaining | StopTools | PermitTool | PublishToolResult | SourceOptions | PlanHistory | ApplyCompaction, Field(discriminator="operation"),
 ])
 
 

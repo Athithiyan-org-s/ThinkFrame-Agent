@@ -245,6 +245,12 @@ private struct IntakeSnapshot: Decodable {
         let permissions: [Permission]
         let digest, request_id, receipt, blocker: String?
         let request_version: Int?
+        struct Remaining: Decodable {
+            let draft: UUID?
+            let plan, digest: String
+            let steps: [String]?
+        }
+        let remaining: Remaining?
         let run_id: UUID?
         let live: Bool?
     }
@@ -271,6 +277,7 @@ private struct ToolReviewControls: View {
     let review: IntakeSnapshot.ToolReview?
     let version: Int
     let submit: (String, [String: Any]) -> Void
+    let openDraft: (UUID) -> Void
 
     private struct Decision: Identifiable {
         let id = UUID()
@@ -329,6 +336,20 @@ private struct ToolReviewControls: View {
                         Button(label) {
                             decision = Decision(label: label, operation: "tool_permission",
                                 values: ["capability": permission.name, "enabled": !permission.active])
+                        }
+                    }
+                }
+                if let offer = review.remaining {
+                    if let target = offer.draft {
+                        Text(verbatim: "Recovery draft " + target.uuidString).textSelection(.enabled)
+                        Button("Open recovery draft") { openDraft(target) }
+                    } else if let steps = offer.steps {
+                        DisclosureGroup("Review unsent work") {
+                            ForEach(steps, id: \.self) { Text(verbatim: $0) }
+                            Button("Save recovery draft") {
+                                decision = Decision(label: "Save these steps separately without running them",
+                                    operation: "save_remaining", values: ["plan_id": offer.plan, "digest": offer.digest])
+                            }
                         }
                     }
                 }
@@ -483,7 +504,10 @@ struct ObjectiveIntake: View {
                         .id(run)
                         if sandboxStale { Text("Last known state shown. Resume to reconnect.") }
                     }
-                    ToolReviewControls(review: view.tool_review, version: version, submit: send)
+                    ToolReviewControls(review: view.tool_review, version: version, submit: send) { target in
+                        id = target.uuidString.lowercased()
+                        send("read")
+                    }
                         .id(view.id.uuidString + String(version))
                         .disabled(revisionText != retainedContract || answers.values.contains { !$0.isEmpty })
                 }

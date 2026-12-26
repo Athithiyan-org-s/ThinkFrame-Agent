@@ -21,6 +21,7 @@ type Intake = {
   tool_run_blocker?: string | null;
   tool_review?: {
     run_id?: string; live?: boolean;
+    remaining?: { plan: string; digest: string; draft?: string; steps?: string[] };
     activity?: { plan: string; summary: string; usage: string; timing: string; steps: string[]; events: string[] };
     results?: { id: string; plan: string; title: string; status: string; answer: string; digest: string;
       version: number; publishable: boolean; receipt: string | null }[];
@@ -669,7 +670,11 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
           {toolPause ? 'Resume sandbox updates' : 'Pause sandbox updates'}
         </button>}
         {runId && toolPause === 'error' && <p role="alert">Last known sandbox state shown. Refresh to reconnect.</p>}
-        {open.tool_review && <ToolRunReview review={open.tool_review} version={open.version} send={send} />}
+        {open.tool_review && <ToolRunReview review={open.tool_review} version={open.version} send={send} openDraft={target => {
+          if (pending.current || !uuid.test(target)) return;
+          setId(target); setView(undefined); setProposals([]); setEvaluations([]); setAnswers({});
+          void send('read', {}, target);
+        }} />}
       </fieldset>}
       <LocalRoute planning={busy} propose={() => void send('propose', {
         proposal_id: crypto.randomUUID(), version: open.version,
@@ -781,10 +786,12 @@ function ObjectiveResults({ workspace, objective, version }: { workspace: string
   </section>;
 }
 
-function ToolRunReview({ review, version, send }: {
+function ToolRunReview({ review, version, send, openDraft }: {
+  openDraft: (id: string) => void;
   review: NonNullable<Intake['tool_review']>; version: number;
   send: (operation: string, fields: Record<string, unknown>) => Promise<void>;
 }) {
+  const offer = review.remaining;
   function change(message: string, operation: string, fields: Record<string, unknown>) {
     if (window.confirm(message)) void send(operation, { ...fields, version, confirmed: true });
   }
@@ -803,6 +810,15 @@ function ToolRunReview({ review, version, send }: {
         <ol>{review.activity.events.map((event, i) => <li key={i}>{event}</li>)}</ol>
       </details>
     </section>}
+    {offer && (offer.draft ? <p>Recovery draft <code>{offer.draft}</code>
+      <button type="button" onClick={() => offer.draft && openDraft(offer.draft)}>Open recovery draft</button>
+    </p> : <details>
+      <summary>Review unsent work</summary>
+      <p>Completed outputs stay on this objective. Saving a draft starts no work.</p>
+      {offer.steps?.map(step => <pre key={step} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{step}</pre>)}
+      <button type="button" onClick={() => change('Save only these steps for separate review?', 'save_remaining',
+        { plan_id: offer.plan, digest: offer.digest })}>Save recovery draft</button>
+    </details>)}
     {review.results?.map(item => <article key={item.id} style={{ overflowWrap: 'anywhere' }}>
       <h4>{item.title} · {item.status}</h4>
       <p style={{ whiteSpace: 'pre-wrap' }}>{item.answer}</p>

@@ -28,6 +28,13 @@ class QueueTools(ReviewTools):
     confirmed: StrictBool
 
 
+class SaveRemaining(ReviewTools):
+    operation: Literal["save_remaining"]
+    plan_id: UUID
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    confirmed: StrictBool
+
+
 class PublishToolResult(ReviewTools):
     operation: Literal["publish_tool_result"]
     plan_id: UUID
@@ -112,7 +119,36 @@ class Dispatch(BaseModel, extra="forbid"):
         return f"{self.step} · {self.capability} · {status} · marked {self.marked_at.isoformat()}"
 
 
+class Remaining(BaseModel, extra="forbid"):
+    plan: UUID
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    draft: UUID | None = None
+    intake: dict | None = Field(default=None, repr=False)
+
+    def review(self, command, snapshot, original):
+        from objective_intake import Intake, tool_run_blocker
+
+        if (not snapshot.activity or self.plan != snapshot.activity.plan_id or not snapshot.recovery
+                or snapshot.activity.version != command.version or snapshot.recovery.version != command.version):
+            raise ValueError("Recovery belongs to another plan")
+        scope = {"plan": str(self.plan), "digest": self.digest}
+        if self.draft:
+            if self.draft == command.id or self.intake is not None:
+                raise ValueError("Invalid recovery link")
+            return {**scope, "draft": str(self.draft)}
+        proposed = Intake.model_validate(self.intake)
+        retained = set(snapshot.recovery.retained)
+        residual = [item.model_copy(update={"after": [key for key in item.after if key not in retained]})
+                    for item in original.deliverables if item.id not in retained]
+        if (not residual or proposed.privacy != "local_only" or tool_run_blocker(proposed)
+                or proposed != original.model_copy(update={"instructions": proposed.instructions, "deliverables": residual})
+                or any(step.marked != (step.id in retained) or not step.status for step in snapshot.activity.steps)):
+            raise ValueError("Unexpected recovery steps")
+        return {**scope, "steps": [canonical(d.model_dump(mode="json")) for d in residual]}
+
+
 class Snapshot(BaseModel, extra="forbid"):
+    remaining: Remaining | None = None
     activity: Activity | None = None
     timeline: list[Dispatch] | None = Field(default=None, max_length=12)
     recovery: Recovery | None = None
@@ -194,6 +230,10 @@ async def tool_controls(upstream, headers, actor, command):
                                request.get("job_state") in ("running", "queued")
                                and request.get("cancel_requested") is False))
         activity = snapshot.activity.describe(request, command.version, steps) if snapshot.activity else None
+        if snapshot.recovery:
+            snapshot.recovery.describe(request, command.version, intake)
+        if snapshot.remaining:
+            snapshot.remaining.review(command, snapshot, intake)
         return snapshot, summary, cancellable, activity
 
     try:
@@ -212,6 +252,16 @@ async def tool_controls(upstream, headers, actor, command):
             if submitted.get("objective_version") != command.version:
                 raise HTTPException(502, "Unconfirmed run revision")
             receipt = "Run request recorded. Check the current worker outcome below."
+        elif isinstance(command, SaveRemaining):
+            offer = snapshot.remaining
+            if not offer or (offer.plan, offer.digest) != (command.plan_id, command.digest):
+                raise HTTPException(409, "Review the remaining work again")
+            saved = await rpc(upstream, headers, "save_remaining_tool_work", {
+                **scope, "p_plan": str(offer.plan), "p_digest": offer.digest, "p_confirmed": True,
+            }, Remaining)
+            if not saved.draft or saved.plan != offer.plan or saved.digest != offer.digest or saved.intake is not None:
+                raise HTTPException(409, "Refresh the original objective to recover the draft ID")
+            receipt = "Saved remaining work for separate review. No tools have been queued."
         elif isinstance(command, PublishToolResult):
             proof = await publish_reviewed_result(upstream, headers, actor, command, snapshot)
             receipt = "Published in this workspace · " + proof
@@ -241,6 +291,8 @@ async def tool_controls(upstream, headers, actor, command):
             snapshot, summary, cancellable, activity = await observe()
             if isinstance(command, QueueTools) and (not snapshot.request or snapshot.request["id"] != str(command.id)):
                 raise HTTPException(409, "Refresh the saved run")
+        if isinstance(command, SaveRemaining) and snapshot.remaining != saved:
+            raise HTTPException(409, "Read the original objective to recover the draft ID")
         pool = snapshot.workers
         admission_blocker = queue_blocker(snapshot)
         controls = {
@@ -257,6 +309,8 @@ async def tool_controls(upstream, headers, actor, command):
             controls["run_id"] = snapshot.request["id"]
             controls["live"] = (snapshot.request["status"] == "pending" or
                                 snapshot.request.get("job_state") in ("queued", "running"))
+        if snapshot.remaining:
+            controls["remaining"] = snapshot.remaining.review(command, snapshot, intake)
         if snapshot.recorded_steps > snapshot.dispatch_markers:
             raise ValueError("Inconsistent sandbox receipts")
         if snapshot.timeline is not None:
