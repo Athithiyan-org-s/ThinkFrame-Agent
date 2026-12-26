@@ -3947,6 +3947,19 @@
             ],
             "title": "Objective Id"
           },
+          "objective_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 16.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Objective Version"
+          },
           "config": {
             "anyOf": [
               {

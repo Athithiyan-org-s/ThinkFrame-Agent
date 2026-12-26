@@ -1,13 +1,14 @@
 """Exercise the trusted worker's objective and planning RPC boundaries offline."""
 import asyncio
 import json
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
 import pytest
 
 from aai_pipeline import AAIOrchestrator, PlanPersistence, PlanReceiptError, PlanStatus, StructuredPlan
-from aai_worker import read_worker_objective
+from aai_worker import AAIRPC, read_worker_objective
 from autonomous_executor_integrations import ExecutorIntegrations
 from durable_worker import JobFailure
 
@@ -15,25 +16,34 @@ from durable_worker import JobFailure
 def read(changes):
     workspace, actor, objective = uuid4(), uuid4(), uuid4()
 
+    worker = uuid4()
+    job = SimpleNamespace(id=uuid4(), workspace_id=workspace, actor_id=actor, resource_id=objective, fence=1)
+
     def respond(request):
-        assert json.loads(request.content) == dict(p_workspace=str(workspace), p_actor=str(actor),
-                                                  p_objective_id=str(objective))
+        assert request.url.path == "/rest/v1/rpc/read_claimed_aai_objective"
+        assert json.loads(request.content) == dict(p_id=str(job.id), p_worker=str(worker), p_fence=1)
+        if changes is None:
+            return httpx.Response(200, content=b"null")
         row = dict(workspace_id=str(workspace), actor_id=str(actor), id=str(objective),
+                   job_id=str(job.id), worker_id=str(worker), fence=job.fence, objective_version=3,
                    version=3, intake={"instructions": "Count these words"}, cancelled_at=None)
         row.update(changes)
         return httpx.Response(200, json=row)
 
     async def run():
         async with httpx.AsyncClient(base_url="https://example.test", transport=httpx.MockTransport(respond)) as client:
-            return await read_worker_objective(client, {}, workspace, actor, objective)
+            return await read_worker_objective(AAIRPC(client, worker), job)
     return asyncio.run(run())
 
 
 def test_scoped_retained_objective():
     assert read({}).version == 3
+    assert read(None) is None
 
 
 @pytest.mark.parametrize("changed", [
+    {"job_id": str(uuid4())}, {"worker_id": str(uuid4())}, {"fence": True}, {"fence": 2},
+    {"objective_version": 1}, {"objective_version": None}, {"objective_version": 3.0},
     {"actor_id": None}, {"workspace_id": str(uuid4())}, {"id": str(uuid4())},
     {"version": True}, {"version": None}, {"cancelled_at": "2026-12-21T00:00:00Z"},
     {"intake": None}, {"intake": {"instructions": "    "}},

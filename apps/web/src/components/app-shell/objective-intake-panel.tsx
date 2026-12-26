@@ -485,7 +485,8 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
           }}>{operation === 'accept' ? 'Accept plan' : 'Reject plan'}</button>)}
       </details>)}
       {open.state === 'ready_for_planning' &&
-        <ObjectiveRun key={workspace + ':' + id} workspace={workspace} objective={id} />}
+        <ObjectiveRun key={workspace + ':' + id + ':' + open.version}
+          workspace={workspace} objective={id} version={open.version} />}
       <LocalRoute planning={busy} propose={() => void send('propose', {
         proposal_id: crypto.randomUUID(), version: open.version,
       })} key={workspace + ':' + id + ':' + open.version} workspace={workspace} objective={id} version={open.version} />
@@ -567,11 +568,10 @@ type RunState = {
   status: string;
   job_state?: string;
   cancel_requested?: boolean;
-  execution_status?: string;
-  execution_success?: boolean;
+  summary?: string;
 };
 
-function ObjectiveRun({ workspace, objective }: { workspace: string; objective: string }) {
+function ObjectiveRun({ workspace, objective, version }: { workspace: string; objective: string; version: number }) {
   const [run, setRun] = useState<RunState>();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -581,7 +581,7 @@ function ObjectiveRun({ workspace, objective }: { workspace: string; objective: 
   async function send(operation: 'read' | 'submit' | 'cancel') {
     if (active.current) return;
     if (operation === 'submit' && !window.confirm(
-      'Authorize one autonomous run for this saved objective using available agent tools?'
+      'Authorize one autonomous run for revision ' + version + ' using available agent tools?'
     )) return;
     const controller = new AbortController();
     active.current = controller;
@@ -591,7 +591,8 @@ function ObjectiveRun({ workspace, objective }: { workspace: string; objective: 
       const response = await fetch('/api/ai/objective-run', {
         method: 'POST', signal: controller.signal, cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workspace_id: workspace, operation, id: objective, objective_id: objective }),
+        body: JSON.stringify({ workspace_id: workspace, operation, id: objective, objective_id: objective,
+          objective_version: version }),
       });
       if (!response.ok) throw Error();
       const value: RunState = await response.json();
@@ -608,16 +609,15 @@ function ObjectiveRun({ workspace, objective }: { workspace: string; objective: 
   useEffect(() => () => { active.current?.abort(); }, []);
   const state = run?.job_state ?? run?.status;
   const running = ['pending', 'queued', 'running', 'dispatched', 'CANCEL_REQUESTED'].includes(state ?? '');
-  const label = state === 'succeeded'
-    ? run?.execution_status === 'limited' ? 'Capability unavailable'
-      : run?.execution_success === true ? 'Completed' : 'Review execution outcome'
-    : run?.cancel_requested && running ? 'Cancellation requested' : state;
+  const label = run?.summary ?? (state === 'CANCEL_REQUESTED' ? 'Cancellation requested'
+    : state === 'CANCELLED' || state === 'ALREADY_CANCELLED' ? 'Run cancelled'
+    : state ? 'Check run status to confirm the outcome.' : undefined);
   return <section aria-label="Autonomous execution" aria-busy={busy}>
     {!run && <button type="button" disabled={busy} onClick={() => void send('submit')}>Run objective once</button>}
     <button type="button" disabled={busy} onClick={() => void send('read')}>Check run status</button>
-    {running && !run?.cancel_requested && state !== 'CANCEL_REQUESTED' &&
+    {running && !failed && !run?.cancel_requested && state !== 'CANCEL_REQUESTED' &&
       <button type="button" disabled={busy} onClick={() => void send('cancel')}>Cancel run</button>}
-    {label && <p role="status">Autonomous run · {label}</p>}
+    {label && !failed && <p role="status">{label}</p>}
     {failed && <p role="alert">Run status unavailable. Check again before retrying.</p>}
   </section>;
 }

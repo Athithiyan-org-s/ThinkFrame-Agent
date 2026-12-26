@@ -20,7 +20,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import HTTPException, Response
-from aai_deliverables import DeliverableQuery, project, publish, read_artifacts
+from aai_deliverables import DeliverableQuery, dashboard_run, project, publish, read_artifacts, run_summary
 from local_run_contracts import local_database
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -1195,11 +1195,12 @@ def install_aai_execution_routes(
         operation: Literal["submit", "read", "cancel"]
         id: UUID | None = None
         objective_id: UUID | None = None
+        objective_version: int | None = Field(default=None, strict=True, ge=1, le=16)
         config: dict | None = None
         limit: int | None = Field(default=None, ge=1, le=50)
 
     @app.post("/v1/aai/execution-requests")
-    async def aai_execution_request(command: AAIExecutionRequestCommand, authorization: Bearer):
+    async def aai_execution_request(command: AAIExecutionRequestCommand, response: Response, authorization: Bearer):
         """Submit, read or cancel a durable AAI execution request.
 
         The actor derives from the authenticated server context inside the RPC;
@@ -1208,20 +1209,26 @@ def install_aai_execution_routes(
         the team_run durable job for an authorized pending request; this route
         never fabricates a job or execution receipt.
         """
+        from offline_api import rpc
+
+        response.headers["Cache-Control"] = "no-store"
         origin, headers = credentials(authorization)
+        if not local_database(origin):
+            raise HTTPException(404, "Private execution unavailable")
         try:
             workspace = UUID(command.workspace_id)
         except ValueError:
             raise HTTPException(400, "Invalid workspace identifier") from None
 
         if command.operation == "submit":
-            if command.id is None or command.objective_id is None:
-                raise HTTPException(400, "Request identity and objective are required")
-            name = "submit_aai_execution_request"
+            if command.id is None or command.objective_id is None or command.objective_version is None:
+                raise HTTPException(400, "Request identity and reviewed objective revision are required")
+            name = "submit_reviewed_aai_execution"
             payload = {
                 "p_id": str(command.id),
                 "p_workspace": str(workspace),
                 "p_objective_id": str(command.objective_id),
+                "p_version": command.objective_version,
                 "p_config": command.config if command.config is not None else {},
             }
         elif command.operation == "read":
@@ -1243,10 +1250,21 @@ def install_aai_execution_routes(
         try:
             async with asyncio.timeout(15), client(origin) as upstream:
                 actor = await authenticated_user(upstream, headers)
-                response = await upstream.post(
-                    "/rest/v1/rpc/" + name, headers=headers, json=payload
-                )
-                return await _aai_rpc_json(response)
+                if command.operation == "cancel":
+                    return await rpc(upstream, headers, name, payload, str)
+                if command.id is None:
+                    rows = await rpc(upstream, headers, name, payload, list[dict])
+                    for row in rows:
+                        run_summary(row, workspace, actor, UUID(str(row["objective_id"])), UUID(str(row["id"])))
+                    return rows
+                row = await rpc(upstream, headers, name, payload, dict | None)
+                if row is None:
+                    raise HTTPException(404, "Execution request not found")
+                objective = command.objective_id or UUID(str(row["objective_id"]))
+                summary = run_summary(row, workspace, actor, objective, command.id)
+                if command.operation == "submit" and row.get("objective_version") != command.objective_version:
+                    raise HTTPException(502, "Unconfirmed execution revision")
+                return {**row, "summary": summary}
         except HTTPException:
             raise
         except (TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError):
@@ -1276,7 +1294,8 @@ def install_aai_execution_routes(
                     return await publish(upstream, headers, command.workspace_id, rows, command)
                 if details:
                     return project(rows, details=True)
-                return {**command.model_dump(mode="json"), "actor_id": str(actor),
+                summary = await dashboard_run(upstream, headers, actor, command)
+                return {"run_summary": summary, **command.model_dump(mode="json"), "actor_id": str(actor),
                         "at_limit": len(rows) == 50, "items": project(rows)}
         except (TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError):
             raise HTTPException(503, "AAI artifacts unavailable") from None

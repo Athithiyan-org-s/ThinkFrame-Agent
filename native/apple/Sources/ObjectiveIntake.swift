@@ -10,11 +10,16 @@ private struct DeliverablePage: Decodable {
     let workspace_id, actor_id, objective_id: UUID
     let version: Int
     let at_limit: Bool
+    let run_summary: String?
     let items: [Item]
 
     func summary() throws -> String {
         guard items.count <= 50 else { throw APIError.invalidResponse }
         var lines: [String] = []
+        if let run_summary {
+            guard (1...128).contains(run_summary.count) else { throw APIError.invalidResponse }
+            lines.append(run_summary)
+        }
         if at_limit { lines.append("Only the latest 50 records were checked.") }
         if items.isEmpty { lines.append("No recent results to display.") }
         for item in items {

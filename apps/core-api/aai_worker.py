@@ -39,7 +39,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from worker_secret import worker_secret
-from durable_worker import DurableWorker, JobFailure, WorkerRPC, WorkerStore
+from durable_worker import DurableJob, DurableWorker, JobFailure, WorkerRPC, WorkerStore
 from objective_intake import ObjectiveRecord
 from aai_pipeline import AAIOrchestrator, PlanReceiptError
 from aai_execution import AAIExecutionEngine, ExecutionReceiptError
@@ -56,7 +56,7 @@ class AAIRPC(WorkerRPC):
     ``ExecutorIntegrations``, so no privileged RPC is forwarded to clients.
     """
 
-    _names = WorkerRPC._names | {"dispatch_aai_execution_requests", "aai_capacity_tick"}
+    _names = WorkerRPC._names | {"dispatch_aai_execution_requests", "aai_capacity_tick", "read_claimed_aai_objective"}
 
     def __init__(self, client, worker_id):
         super().__init__(client)
@@ -126,36 +126,19 @@ def connection() -> tuple[str, str]:
     return origin, key
 
 
-async def read_worker_objective(
-    client: httpx.AsyncClient,
-    headers: dict,
-    workspace: UUID,
-    actor: UUID,
-    objective_id: UUID,
-) -> ObjectiveRecord | None:
-    """Read a retained objective across the trusted service-role worker boundary.
-
-    Uses the dedicated ``read_objective_for_worker`` RPC, which is
-    service_role-gated and scope-explicit. Returns ``None`` when the objective
-    does not exist or is erased/expired; never fabricates an objective.
-    """
-    payload = {
-        "p_workspace": str(workspace),
-        "p_actor": str(actor),
-        "p_objective_id": str(objective_id),
-    }
-    response = await client.post(
-        "/rest/v1/rpc/read_objective_for_worker",
-        headers=headers,
-        json=payload,
-    )
-    response.raise_for_status()
-    row = response.json()
+async def read_worker_objective(rpc: AAIRPC, job: DurableJob) -> ObjectiveRecord | None:
+    """Read only the revision attached to this active lease and request."""
+    try:
+        row = json.loads(await rpc("read_claimed_aai_objective", WorkerStore.binding(job, rpc.worker_id)))
+    except (ValueError, TypeError, RecursionError):
+        raise JobFailure("AAI_OBJECTIVE_INVALID") from None
     if row is None:
         return None
-    if (not isinstance(row, dict) or
-            (row.get("id"), row.get("workspace_id"), row.get("actor_id")) !=
-            (str(objective_id), str(workspace), str(actor))):
+    if (not isinstance(row, dict) or type(row.get("fence")) is not int
+            or (row.get("job_id"), row.get("worker_id"), row.get("fence")) !=
+            (str(job.id), str(rpc.worker_id), job.fence)
+            or (row.get("id"), row.get("workspace_id"), row.get("actor_id")) !=
+            (str(job.resource_id), str(job.workspace_id), str(job.actor_id))):
         raise JobFailure("AAI_OBJECTIVE_SCOPE_MISMATCH")
     if "cancelled_at" not in row:
         raise JobFailure("AAI_OBJECTIVE_INVALID")
@@ -163,7 +146,9 @@ async def read_worker_objective(
         raise JobFailure("AAI_OBJECTIVE_CANCELLED")
     intake = row.get("intake")
     version = row.get("version")
-    if (type(version) is not int or version < 1 or not isinstance(intake, dict)
+    if (type(version) is not int or not 1 <= version <= 16
+            or type(row.get("objective_version")) is not int or row["objective_version"] != version
+            or not isinstance(intake, dict)
             or not isinstance(intake.get("instructions"), str)
             or not intake["instructions"].strip()):
         raise JobFailure("AAI_OBJECTIVE_INVALID")
@@ -192,15 +177,11 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
     registry = ToolRegistry()
 
     async def handler(job):
-        objective = await read_worker_objective(
-            client, headers, job.workspace_id, job.actor_id, job.resource_id
-        )
+        objective = await read_worker_objective(rpc, job)
         if objective is None:
             raise JobFailure("AAI_OBJECTIVE_NOT_FOUND")
         async def check_ownership():
-            current = await read_worker_objective(
-                client, headers, job.workspace_id, job.actor_id, job.resource_id
-            )
+            current = await read_worker_objective(rpc, job)
             if (current is None or current.version != objective.version
                     or current.id != objective.id or current.intake != objective.intake):
                 raise JobFailure("AAI_OBJECTIVE_CHANGED")
@@ -227,9 +208,7 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
         async def authorize_step(step, workspace):
             if workspace != job.workspace_id or approved_steps.get(step["id"]) != step:
                 raise PermissionError("AAI_TOOL_DENIED")
-            current = await read_worker_objective(
-                client, headers, workspace, job.actor_id, job.resource_id
-            )
+            current = await read_worker_objective(rpc, job)
             if (current is None or current.version != objective.version
                     or current.id != objective.id or current.intake != objective.intake):
                 raise PermissionError("AAI_OBJECTIVE_CHANGED")
@@ -307,6 +286,7 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
             # Authoritative validation failure; a retry cannot fix it.
             raise JobFailure("AAI_PLAN_VALIDATION_FAILED")
         if status == "limited":
+            await check_ownership()
             # Explicit capability-limitation outcome: not an error, and never a
             # fabricated executable plan.
             return bundle

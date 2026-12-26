@@ -147,7 +147,12 @@ def deliverable_review(value, workspace, actor, objective, version):
                 bad_core()
             label += " · receipt " + receipt
         items.append("<li>" + e(label) + "</li>")
-    limit = "<p>Only the latest 50 records were checked.</p>" if page["at_limit"] else ""
+    summary = page.get("run_summary")
+    if summary is not None and (not isinstance(summary, str) or not 1 <= len(summary) <= 128):
+        bad_core()
+    limit = "<p>" + e(summary) + "</p>" if summary else ""
+    if page["at_limit"]:
+        limit += "<p>Only the latest 50 records were checked.</p>"
     return limit + ("<ul>" + "".join(items) + "</ul>" if items else "<p>No recent results to display.</p>")
 
 

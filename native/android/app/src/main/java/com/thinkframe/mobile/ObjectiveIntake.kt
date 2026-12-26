@@ -27,6 +27,11 @@ private fun deliverableSummary(page: JSONObject, workspace: String, actor: Strin
     val items = page.getJSONArray("items")
     require(items.length() <= 50)
     val lines = mutableListOf<String>()
+    if (!page.isNull("run_summary")) {
+        val summary = page.get("run_summary") as String
+        require(summary.length in 1..128)
+        lines.add(summary)
+    }
     if (page.get("at_limit") as Boolean) lines.add("Only the latest 50 records were checked.")
     if (items.length() == 0) lines.add("No recent results to display.")
     for (item in items.objects()) {

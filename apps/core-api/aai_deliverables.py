@@ -133,3 +133,56 @@ async def publish(upstream, headers, workspace, rows, command):
             or receipt.get("receipt_digest") != item.expected_receipt()):
         raise HTTPException(409, "Unconfirmed publication")
     return {"outcome": outcome, "artifact_id": str(item.id), "receipt_digest": item.expected_receipt()}
+
+
+def run_summary(row, workspace, actor, objective_id, request_id):
+    """Describe one execution request without exporting config, tool output or errors."""
+    if row is None:
+        return None
+    if (not isinstance(row, dict) or
+            (row.get("workspace_id"), row.get("actor_id"), row.get("objective_id"), row.get("id")) !=
+            (str(workspace), str(actor), str(objective_id), str(request_id))):
+        raise HTTPException(502, "Unexpected execution request scope")
+    version = row.get("objective_version")
+    if version is not None and (type(version) is not int or not 1 <= version <= 16):
+        raise HTTPException(502, "Unexpected execution revision")
+    revision = f"revision {version}" if version else "revision unconfirmed"
+    status, state = row.get("status"), row.get("job_state")
+    if status not in ("pending", "dispatched", "cancelled", "failed"):
+        raise HTTPException(502, "Unexpected request state")
+    if status != "dispatched":
+        if state is not None or row.get("job_id") is not None:
+            raise HTTPException(502, "Unexpected request job")
+        label = status
+    else:
+        try:
+            if str(UUID(str(row.get("job_id")))) != row["job_id"]:
+                raise ValueError
+        except ValueError:
+            raise HTTPException(502, "Invalid execution job") from None
+        if state is not None and type(row.get("cancel_requested")) is not bool:
+            raise HTTPException(502, "Unconfirmed cancellation state")
+        if state is None:
+            label = "dispatched, outcome unknown"
+        elif state not in ("queued", "running", "succeeded", "failed", "cancelled", "reconciliation_required"):
+            raise HTTPException(502, "Unexpected job state")
+        elif state == "succeeded":
+            if row.get("execution_status") == "limited":
+                label = "capability unavailable"
+            elif version and row.get("execution_status") == "executed" and row.get("execution_success") is True:
+                label = "execution succeeded"
+            else:
+                label = "review execution outcome"
+        elif state in ("queued", "running") and row.get("cancel_requested") is True:
+            label = "cancellation requested"
+        else:
+            label = state.replace("_", " ")
+    return f"Autonomous run · {revision} · {label}"
+
+
+async def dashboard_run(upstream, headers, actor, command):
+    # The first-party Run once button uses the objective ID as its replay key.
+    row = await rpc(upstream, headers, "read_aai_execution_request", {
+        "p_workspace": str(command.workspace_id), "p_id": str(command.objective_id), "p_limit": 1,
+    }, dict | None)
+    return run_summary(row, command.workspace_id, actor, command.objective_id, command.objective_id)

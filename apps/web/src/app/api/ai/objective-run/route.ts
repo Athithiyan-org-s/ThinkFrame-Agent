@@ -16,6 +16,10 @@ export async function POST(request: Request) {
     const command = JSON.parse(body);
     if (command.operation !== 'permission' && (!['submit', 'read', 'cancel'].includes(command.operation) || typeof command.id !== 'string' || typeof command.workspace_id !== 'string' ||
         typeof command.objective_id !== 'string')) return unavailable(400);
+    // The dashboard deliberately uses a single request ID per saved objective.
+    if (command.operation !== 'permission' && command.id !== command.objective_id) return unavailable(400);
+    if (command.operation === 'submit' && (!Number.isSafeInteger(command.objective_version) ||
+        command.objective_version < 1 || command.objective_version > 16)) return unavailable(400);
     const supabase = await createSupabaseServerClient();
     const { data: { user }, error } = await supabase.auth.getUser();
     if (error || !user?.email_confirmed_at) return unavailable(401);
@@ -42,7 +46,8 @@ export async function POST(request: Request) {
       {
         method: 'POST', body: JSON.stringify({
           operation: command.operation, workspace_id: command.workspace_id, id: command.id,
-          ...(command.operation === 'submit' ? { objective_id: command.objective_id } : {}),
+          objective_id: command.objective_id,
+          ...(command.operation === 'submit' ? { objective_version: command.objective_version } : {}),
         }), redirect: 'error', cache: 'no-store',
         signal: AbortSignal.any([request.signal, AbortSignal.timeout(25000)]),
         headers: { Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' },
@@ -59,8 +64,11 @@ export async function POST(request: Request) {
     }
     if (!value || value.actor_id !== user.id || value.workspace_id !== command.workspace_id ||
         value.objective_id !== command.objective_id || value.id !== command.id) return unavailable(404);
-    const { status, job_state, cancel_requested, execution_status, execution_success } = value;
-    return Response.json({ status, job_state, cancel_requested, execution_status, execution_success }, { headers });
+    if (command.operation === 'submit' && value.objective_version !== command.objective_version)
+      return unavailable(409);
+    const { status, job_state, cancel_requested, summary } = value;
+    if (typeof summary !== 'string' || !summary || summary.length > 128) return unavailable(502);
+    return Response.json({ status, job_state, cancel_requested, summary }, { headers });
   } catch {
     return unavailable(503);
   }

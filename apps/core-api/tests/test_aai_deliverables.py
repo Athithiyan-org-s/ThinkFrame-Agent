@@ -50,6 +50,11 @@ def service(monkeypatch):
         if path == "objective_intake":
             assert command["p_id"] == OBJECTIVE and command["p_operation"] == "read"
             return httpx.Response(200, json=objective)
+        if path == "read_aai_execution_request":
+            assert command["p_id"] == OBJECTIVE and command["p_limit"] == 1
+            return httpx.Response(200, json=dict(workspace_id=WORKSPACE, actor_id=OWNER,
+                                  objective_id=OBJECTIVE, id=OBJECTIVE, objective_version=2, status="pending",
+                                  config={"output": "private"}))
         if path == "read_deliverable_artifacts":
             assert command["p_objective_id"] == OBJECTIVE and command["p_limit"] == 50
             return httpx.Response(200, json=rows)
@@ -63,6 +68,7 @@ def test_scoped_summary_and_review(service):
     api, rows, _, _, calls = service
     response = api.post(PATH, json=QUERY)
     assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    assert response.json()["run_summary"] == "Autonomous run · revision 2 · pending"
     assert response.json()["items"][0]["steps_succeeded"] == 0
     assert "private" not in response.text and '"content"' not in response.text
     details = api.post(ARTIFACTS, json=dict(QUERY, operation="read"))

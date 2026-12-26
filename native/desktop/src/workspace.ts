@@ -244,6 +244,10 @@ function objectiveIntake(){
             return line;
           });
           evidence.replaceChildren();
+          if(data.run_summary!=null){
+            if(typeof data.run_summary!=="string"||!data.run_summary||data.run_summary.length>128)throw Error();
+            text(evidence,data.run_summary);
+          }
           if(data.at_limit)text(evidence,"Only the latest 50 records were checked.");
           if(!lines.length)text(evidence,"No recent results to display.");
           for(const line of lines)text(evidence,line).style.overflowWrap="anywhere";
