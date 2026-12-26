@@ -27,9 +27,8 @@ REPAIRED_BLOBS = {
     "20261214028000_private_media_formats.sql": "4e6eba59f228a2f2559e58abe1c45b14c8069d81",
     "20261214029000_objective_aggregate_caps.sql": "960ca096b679873e89d1b92084b71b19e7904fb5",
 }
-# Delimiter repairs have no replacement migration body: retain all historical
-# statements and change only the identified function delimiters in an unapplied
-# offline copy. The complete original blob must match before touching bytes.
+# Apply each repair only to an unapplied offline copy. The complete
+# original blob must match before touching bytes.
 WORKSPACE_REPLAY_SOURCES = {
     "20261216011200_objective_specialist_registry_coverage.sql": "b29534db474f36d967649272b9e09887de037c6a",
     "20261216011300_objective_connector_authorization.sql": "3618d7d262cf345d91cc16d27b12b7b93b143fb8",
@@ -54,6 +53,53 @@ WORKSPACE_REPLAY_SOURCES = {
     "20261216014500_autonomous_execution_lifecycle.sql": "a3beb2cd6758b32b4ba88da9987416b5e8847cb1",
 }
 
+# PostgreSQL 17 reserves AUTHORIZATION. Match only the local declarations,
+# assignments and reads identified in these exact sources. Keep wire keys,
+# messages, function signatures and grant statements byte-identical.
+AUTHORIZATION_LOCAL = re.compile(rb"\bauthorization(?=:=|->|#>>| is null| text;| jsonb;|[,)])")
+PLPGSQL_SOURCES = {
+    "20261215000600_graph_media_authorization.sql": ("5873e03215cc5b658b03dce8c9da906a57a18c1b", 11),
+    "20261215000900_graph_model_authorization.sql": ("0296a43a1fb60abcc5ae6f6e917cd92f05bb3731", 4),
+    "20261215001000_caption_revisions.sql": ("247974aaa5fc29e5bc06a755112a4586f85fb1ca", 0),
+    "20261215001300_workspace_entitlements.sql": ("ec9bb1e4d1ee69a42f87540e9d90fc963ddd76b6", 0),
+    "20261215001400_longform_media_chunks.sql": ("8b2696bd176eecdcff5222d43e2b2947ab4d97d7", 5),
+    "20261215001700_video_intervals.sql": ("7f0d150b283649b26c14740952565e745bfae900", 5),
+    "20261215002100_caption_regeneration.sql": ("a2bd5425cdab3ca35d902840d84ff2185cfeb3a5", 0),
+    "20261215002200_managed_model_training.sql": ("262413c4eb56367737ab2ea0c29bf7bafc74484c", 0),
+    "20261215002600_longform_pcm_streaming.sql": ("e76386dc3278791ebca8a3dc11d43f7846b46a5b", 5),
+    "20261216004200_graph_neural_checkpoint_reuse.sql": ("e549ff1ee152b5fd3b55655983c83e3564341645", 15),
+    "20261216017400_evidence_release_chain.sql": ("76100c1937da3839680e005b0589024e3d80b369", 12),
+}
+
+# Group CASE so PL/pgSQL does not consume its THEN as the end of IF.
+CAPTION_MIME = b"is distinct from case format when 'srt' then 'application/x-subrip' else 'text/vtt' end"
+ORIGINAL_MIME = CAPTION_MIME.replace(b"case format", b"case original_format")
+MEDIA_CONTAINER = b"is distinct from case p_source->>'mime' when 'audio/wav' then 'wav' else 'aiff' end"
+RUNNING_JOB_OFFSET = b"case when exists(select 1 from private.durable_jobs where id=p_id and state='running') then 1 else 0 end"
+PLPGSQL_CONDITIONS = {
+    "20261215000900_graph_model_authorization.sql": (
+        b"case when node_action='gemini' then 35 else 30 end",
+        b"case when node->>'action'='gemini' then 35 else 30 end",
+    ),
+    "20261215001000_caption_revisions.sql": (ORIGINAL_MIME,),
+    "20261215001300_workspace_entitlements.sql": (
+        RUNNING_JOB_OFFSET,
+        b"case key\n"
+        b"      when 'daily_jobs' then 100000 when 'monthly_jobs' then 3100000 when 'member_daily_jobs' then 100000\n"
+        b"      when 'concurrent_jobs' then 128 when 'media_jobs_monthly' then 3100000\n"
+        b"      when 'local_input_tokens_monthly' then 9007199254740991 when 'local_output_tokens_monthly' then 9007199254740991\n"
+        b"      when 'gemini_tokens_monthly' then 9007199254740991 else 9007199254740991 end",
+    ),
+    "20261215001400_longform_media_chunks.sql": (MEDIA_CONTAINER,),
+    "20261215002100_caption_regeneration.sql": (CAPTION_MIME, ORIGINAL_MIME),
+    "20261215002200_managed_model_training.sql": (RUNNING_JOB_OFFSET,),
+    "20261215002600_longform_pcm_streaming.sql": (
+        MEDIA_CONTAINER, CAPTION_MIME, ORIGINAL_MIME,
+        b"case when p_manifest->>'container'='wav' then 44 else 54 end",
+        b"case when limits->'version'='2'::jsonb then 1048576 else 131072 end",
+    ),
+}
+
 HISTORICAL_SOURCE_PATCHES = {
     "20261214061000_specialist_prompt_dispatch.sql": (
         "2ebc3a5caedd4c1a1afd8d7502b96808a28475a0",
@@ -63,6 +109,44 @@ HISTORICAL_SOURCE_PATCHES = {
              b"set search_path='' as $$\ndeclare r private.local_ai_runs%rowtype; root uuid;"),
             (b"end\n$;\nrevoke all on function public.read_local_prompt_budget(uuid,uuid,bigint)",
              b"end\n$$;\nrevoke all on function public.read_local_prompt_budget(uuid,uuid,bigint)"),
+        ),
+    ),
+    "20261215002300_internal_invoice_adjustments.sql": (
+        "11f26ec9c90c367ceab076f09359b1cfdbfa055f",
+        "invoice-condition-v1",
+        (
+            (b"case when key='note' then 240 else 80 end", b"(case when key='note' then 240 else 80 end)"),
+        ),
+    ),
+    "20261216000100_neural_invocation_reconciliation.sql": (
+        "af03765d5d137ef2c92ac00410bd4209dfadc1c9",
+        "neural-reconciliation-wrapper-v1",
+        (
+            # Settlement already installed the private base. Replace only
+            # its public wrapper, retaining the explicit revoke/grant below.
+            (b"alter function public.neural_jobs(uuid,text,uuid,jsonb,text,integer,boolean)\n"
+             b"  rename to neural_jobs_before_invocation_reconciliation;\n"
+             b"alter function public.neural_jobs_before_invocation_reconciliation(uuid,text,uuid,jsonb,text,integer,boolean)\n"
+             b"  set schema private;\n"
+             b"alter function private.neural_jobs_before_invocation_reconciliation(uuid,text,uuid,jsonb,text,integer,boolean)\n"
+             b"  rename to neural_jobs_before_invocation_settlement;\n", b""),
+            (b"create function public.neural_jobs(", b"create or replace function public.neural_jobs("),
+        ),
+    ),
+    "20261216000500_graph_cancellation_revision_continuity.sql": (
+        "ea66a708d0e0cfcd20300f687cf89a00dec2ecb4",
+        "graph-revision-alias-v1",
+        (
+            (b'graph_revisions) revision', b'graph_revisions) as revisions(revision_json)'),
+            (b"revision->'plan'", b"revision_json->'plan'"),
+            (b"revision->>'graph_digest'", b"revision_json->>'graph_digest'"),
+        ),
+    ),
+    "20261216004900_neural_pretransfer_settlement.sql": (
+        "3a3b6376aa51bd07e7ee458a08141a4136569bce",
+        "neural-prevention-join-v1",
+        (
+            (b'stopped using (dispatch_id)', b'stopped on stopped.dispatch_id=h.dispatch_id'),
         ),
     ),
 }
@@ -418,6 +502,20 @@ def prepare_sources(migrations: Path, history: History | None, empty: bool,
             data = data.replace(original, replacement, 1)
         patched[name] = data
         source_repairs[name] = repair
+    for name, (expected, count) in PLPGSQL_SOURCES.items():
+        if name not in sources or git_blob(sources[name]) != expected:
+            raise ValueError(f"PL/pgSQL source changed: {name}")
+        if name.split("_", 1)[0] in recorded:
+            continue
+        data, changed = AUTHORIZATION_LOCAL.subn(b"reviewed_authorization", sources[name])
+        if changed != count:
+            raise ValueError(f"Unexpected authorization variable count: {name}")
+        for expression in PLPGSQL_CONDITIONS.get(name, ()):
+            if data.count(expression) != 1:
+                raise ValueError(f"PL/pgSQL condition changed: {name}")
+            data = data.replace(expression, expression.replace(b"case ", b"(case ", 1) + b")")
+        patched[name] = data
+        source_repairs[name] = "plpgsql-conditions-and-locals-v1"
     # Foreign keys must target the foundational relation before the first
     # affected migration runs. Never restage a recorded identity differently.
     for name, expected in WORKSPACE_REPLAY_SOURCES.items():

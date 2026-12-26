@@ -2068,3 +2068,30 @@ including the opt-in Chromium chat test. The suite reported 11 warnings.
 All 43 web objective tests passed across the panel and run and results
 routes. The tests used synthetic credentials and fixtures. No hosted
 database, live provider or production release was exercised.
+
+## PR #90 · Offline database replay
+
+2026-12-27 · In Progress · S2-03, S5-02, S5-05 · AAI-03–09
+
+The acceptance goal was to load the complete staged sequence and exercise
+reviewed tool admission and dispatch without changing source migrations or
+contacting a hosted project. The staging script now checks the original Git
+blob before repairing 15 additional offline copies. It groups conditional
+expressions, renames reserved local variables, disambiguates graph revisions
+and dispatch IDs, and replaces the public neural wrapper while preserving
+its existing private base and grants.
+
+Six staging tests passed, including a synthetic 16-row prefix, refusal of
+unrecognized SQL and preservation of applied files. A clean local replay
+loaded 370 files using PGlite with PostgreSQL 17.5 and vector. Local fixtures
+provided the Supabase roles, auth, storage, Vault tables and SHA-256 digest
+functions. The test environment omitted the Vault and pgcrypto extension
+installation statements. Both reviewed and bound AAI transaction bodies
+passed with the pgTAP reporting statements omitted. They cover missing owner
+permission, stale claims and capacity, changed input and outcome arguments,
+duplicate outcomes, atomic draft creation and the review projection.
+
+The dispatch test supplies a synthetic Rust result. Actual sandbox execution,
+the full Supabase policy suite, target history reconciliation and native builds
+remain separate checks. No target snapshot was refreshed or migration applied
+to a hosted database.

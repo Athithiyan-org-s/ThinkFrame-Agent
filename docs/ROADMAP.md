@@ -36,13 +36,18 @@ Cross-phase requirement: [ADR-009](architecture/adr/ADR-009-autonomous-adaptive-
 [Pending migration staging](DATABASE_MIGRATIONS.md#preparing-pending-migrations-for-an-existing-project)
 on PR #90 matches recorded versions, names and SQL digests before preparing
 the remaining sequence. The connected project matched 16 records and has
-354 pending sources. Rehearsal and production rollout remain open.
+354 pending sources at the last recorded check. Target rehearsal and production rollout remain open.
 
 ## MVP and final target
 
 Phases 01–10 establish the web and Python/Gemini core. Every named final-stack component is required in its assigned phase, not necessarily in the MVP. Preserve Phase 04/05 release gates and existing implementation evidence. Current source coverage and remaining work are recorded below.
 
 ## Integration status for Phases 04–21
+
+**2026-12-27 · In Progress · Offline database replay.** All 370 staged
+sources loaded into disposable PostgreSQL 17.5 with local Supabase fixtures.
+The reviewed tool queue and bound dispatch checks passed through draft
+creation. See [scope and remaining checks](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--offline-database-replay).
 
 **2026-12-27 · In Progress · Catalog response completion.** Private
 catalog reads now finish when a body read and cancellation coincide.

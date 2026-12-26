@@ -37,7 +37,8 @@ begin
 
     select id into strict workspace from public.workspaces where created_by=actor and kind='personal';
     insert into private.objective_intakes(id,workspace_id,actor_id,intake,clarification_ids,version,created_at,expires_at)
-    select item,workspace,actor,'{"instructions":"Count the words"}','{}',2,now(),now()+interval '1 hour'
+    select item,workspace,actor,jsonb_build_object('instructions','Count the words','deadline',now()+interval '30 minutes',
+        'deliverables','[{"id":"count","required":true,"operation":{"action":"tool","tool":"text_stats","input":"hello"}}]'::jsonb),'{}',2,now(),now()+interval '1 hour'
     from unnest(array[stale,target]) item;
     perform set_config('request.jwt.claim.sub',actor::text,true);
     perform set_config('request.jwt.claim.role','authenticated',true);
@@ -46,6 +47,14 @@ begin
         raise exception 'Accepted a superseded revision';
     exception when unique_violation then null;
     end;
+    begin
+        perform public.submit_reviewed_aai_execution(target,workspace,target,2,'{}');
+        raise exception 'Accepted tool without permission';
+    exception when unique_violation then
+        if sqlerrm <> 'Required permission unavailable' then raise; end if;
+    end;
+    insert into private.aai_sandbox_permissions(workspace_id,capability,granted_by,expires_at)
+    values (workspace,'text_stats',actor,now()+interval '1 hour');
     perform public.submit_reviewed_aai_execution(stale,workspace,stale,2,'{}');
     update private.objective_intakes set version=3 where id=stale;
     perform set_config('request.jwt.claim.role','service_role',true);
