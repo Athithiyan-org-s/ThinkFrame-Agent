@@ -67,3 +67,27 @@ it('clears a specialist selection when hosted readiness is removed', () => {
   fireEvent.click(hosted);
   expect(screen.getByLabelText('Optional strict-free specialist model')).toHaveValue('');
 });
+
+it('keeps status and history available without offering an unsupported run or stale publication', async () => {
+  const id = '22222222-2222-4222-8222-222222222222';
+  const current = { workspace_id: workspace, id, execution_authorized: false };
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json({ ...current, state: 'ready_for_planning', version: 3, answers: {},
+      intake: { instructions: 'Summarize this', missing_inputs: [] }, tool_run_blocker: 'Review local model fit.' }))
+    .mockResolvedValueOnce(Response.json({ ...current, proposals: [] }))
+    .mockResolvedValueOnce(Response.json([{ title: 'Synthesis', id: 'saved', plan_id: 'plan', version: 1,
+      status: 'draft', objective_version: 2, steps_total: 3, steps_succeeded: 2, steps_skipped: 1,
+      steps_failed: 0, required_total: 2, required_succeeded: 2, created_at: '2026-12-01T12:00:00Z' }]));
+  vi.stubGlobal('fetch', fetcher);
+  render(<ObjectiveIntakePanel workspace={workspace} />);
+  change(screen.getByLabelText('Saved objective ID'), id);
+  fireEvent.click(screen.getByText('Read objective and history'));
+  expect(await screen.findByText('Review local model fit.')).toBeInTheDocument();
+  expect(screen.queryByText('Run objective once')).not.toBeInTheDocument();
+  expect(screen.getByText('Check run status')).toBeEnabled();
+  fireEvent.click(screen.getByText('View autonomous results'));
+  expect(await screen.findByText(/Objective revision 2 · Historical result/)).toBeInTheDocument();
+  expect(screen.getByText(/2 of 2 required steps succeeded/)).toBeInTheDocument();
+  expect(screen.queryByText('Publish result')).not.toBeInTheDocument();
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});

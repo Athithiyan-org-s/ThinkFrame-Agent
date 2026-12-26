@@ -34,6 +34,7 @@ import os
 import re
 import signal
 from dataclasses import asdict
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
@@ -192,7 +193,7 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
     """
     from types import SimpleNamespace
     from uuid import uuid5
-    from objective_intake import ToolOutput
+    from objective_intake import Intake, ToolOutput, tool_run_blocker
     from tool_registry import CAPABILITIES, ToolRegistry, ToolRequest, ToolUnavailable
     from durable_worker import WorkerUnavailable
 
@@ -202,6 +203,19 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
         objective = await read_worker_objective(rpc, job)
         if objective is None:
             raise JobFailure("AAI_OBJECTIVE_NOT_FOUND")
+        # The submit check is advisory. A direct RPC caller or an older
+        # queued request must pass the same review on the claimed revision.
+        try:
+            contract = Intake.model_validate(objective.intake)
+        except ValueError:
+            raise JobFailure("AAI_OBJECTIVE_INVALID") from None
+        if tool_run_blocker(contract):
+            return {"status": "limited", "reason": "tool_review_required"}
+
+        def check_deadline():
+            if contract.deadline is not None and contract.deadline <= datetime.now(timezone.utc):
+                raise JobFailure("AAI_DEADLINE_EXPIRED")
+
         async def check_ownership():
             current = await read_worker_objective(rpc, job)
             if (current is None or current.version != objective.version
@@ -209,6 +223,7 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 raise JobFailure("AAI_OBJECTIVE_CHANGED")
             if not await store.heartbeat(job, worker_id, 30):
                 raise JobFailure("AAI_LEASE_LOST")
+            check_deadline()
 
         class OwnedIntegrations(ExecutorIntegrations):
             async def capability_fence(self, plan, resource, token, acquire):
@@ -235,7 +250,12 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 )
 
         integrations = OwnedIntegrations(client, headers, job.workspace_id, job.actor_id)
-        transient_failure = False
+        dispatched = False
+
+        def on_dispatch():
+            nonlocal dispatched
+            check_deadline()
+            dispatched = True
 
         from copy import deepcopy
         from mcp_tools import get_mcp_tool_definition, ToolStatus, AuthType
@@ -276,7 +296,6 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 raise PermissionError("AAI_LEASE_LOST")
 
         async def run_sandbox(step):
-            nonlocal transient_failure
             denied = SimpleNamespace(success=False, result=None, error="AAI_TOOL_DENIED")
             try:
                 operation = ToolOutput.model_validate(step["arguments"]["operation"])
@@ -290,14 +309,16 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                     ToolRequest(invocation_id=uuid5(job.id, step["id"]),
                                 workspace_id=job.workspace_id, name=operation.tool,
                                 input=operation.input),
-                    authorize=authorize,
+                    authorize=authorize, on_dispatch=on_dispatch,
                 )
                 return SimpleNamespace(success=reply.error is None and reply.data is not None,
                                        result=reply.data, error=reply.error)
             except (PermissionError, ValueError, KeyError, TypeError):
                 return denied
-            except (ToolUnavailable, TimeoutError, WorkerUnavailable, httpx.HTTPError):
-                transient_failure = True
+            except ToolUnavailable as exc:
+                error = "INVALID_INPUT" if str(exc) == "INVALID_INPUT" else "AAI_TOOL_UNAVAILABLE"
+                return SimpleNamespace(success=False, result=None, error=error)
+            except (TimeoutError, WorkerUnavailable, httpx.HTTPError):
                 return SimpleNamespace(success=False, result=None, error="AAI_TOOL_UNAVAILABLE")
 
         integrations.run_sandbox = run_sandbox
@@ -348,7 +369,13 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 code = "AAI_STEP_UNCONFIRMED"
             raise JobFailure(code) from None
         await check_ownership()
-        if transient_failure and all(s.get("source") == "rust" for s in bundle["plan"].steps):
+        # A lost reply or an unavailable sibling must not replay a wave
+        # that already crossed the sandbox write boundary.
+        outcomes = execution["results"]
+        if (not dispatched and any(r.error == "AAI_TOOL_UNAVAILABLE" for r in outcomes)
+                and all(r.error in ("AAI_TOOL_UNAVAILABLE", "DEPENDENCY_BLOCKED", "OPTIONAL_UNAVAILABLE")
+                        for r in outcomes)
+                and all(s.get("source") == "rust" for s in approved_steps.values())):
             raise JobFailure("AAI_TOOL_UNAVAILABLE", retryable=True)
         return {
             "status": "executed",

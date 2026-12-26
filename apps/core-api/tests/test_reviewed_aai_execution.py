@@ -32,6 +32,14 @@ def service(monkeypatch):
             return httpx.Response(200, json={"id": OWNER})
         calls.append(request.url.path)
         data = json.loads(request.content)
+        if request.url.path == "/rest/v1/rpc/objective_intake":
+            assert data["p_workspace"] == WORKSPACE and data["p_id"] == OBJECTIVE and data["p_operation"] == "read"
+            return httpx.Response(200, json=dict(id=OBJECTIVE, workspace_id=WORKSPACE, actor_id=OWNER,
+                cancelled_at=None, state="ready_for_planning", version=2, intake=dict(
+                    instructions="Count the words", surface="agent_studio", deliverables=[dict(
+                        id="count", outcome="Word count", completion="Count returned",
+                        operation=dict(action="tool", tool="text_stats", input="hello"))],
+                    **receipt.pop("scope_change", {}))))
         if request.url.path == "/rest/v1/rpc/read_aai_execution_request":
             assert data == {"p_workspace": WORKSPACE, "p_id": OBJECTIVE, "p_limit": None}
             return httpx.Response(200, json=RUN)
@@ -73,7 +81,7 @@ def test_no_unversioned_fallback_or_foreign_receipt(service, change):
     receipt.update(change)
     response = api.post(PATH, json=SUBMIT)
     assert response.status_code >= 400 and "private" not in response.text
-    assert calls == ["/rest/v1/rpc/submit_reviewed_aai_execution"]
+    assert calls == ["/rest/v1/rpc/objective_intake", "/rest/v1/rpc/submit_reviewed_aai_execution"]
 
 
 @pytest.mark.parametrize(("change", "expected"), [
@@ -97,3 +105,21 @@ def test_worker_success_is_distinct_from_execution_success(change, expected):
 def test_rejects_inconsistent_run_evidence(change):
     with pytest.raises(HTTPException):
         run_summary(dict(RUN, **change), WORKSPACE, OWNER, OBJECTIVE, OBJECTIVE)
+
+@pytest.mark.parametrize("scope", [
+    {"interpretation_only": True}, {"constraints": ["Keep private"]}, {"exclusions": ["No counts"]},
+    {"deadline": "2020-01-01T00:00:00Z"}, {"ceilings": {"cpu_millis": 1}},
+    {"ceilings": {"artifact_bytes": 16383}}, {"missing_inputs": [{"id": "extra", "question": "Which file?"}]},
+])
+def test_unhandled_review_requirements_never_consume_a_queue_slot(service, scope):
+    api, receipt, calls = service
+    receipt["scope_change"] = scope
+    response = api.post(PATH, json=SUBMIT)
+    assert response.status_code == 409
+    assert calls == ["/rest/v1/rpc/objective_intake"]
+
+
+def test_admission_accepts_exact_artifact_bound_and_future_deadline(service):
+    api, receipt, _ = service
+    receipt["scope_change"] = dict(ceilings={"artifact_bytes": 16384}, deadline="2099-01-01T00:00:00Z")
+    assert api.post(PATH, json=SUBMIT).status_code == 200

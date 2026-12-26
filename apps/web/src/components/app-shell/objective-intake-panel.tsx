@@ -6,6 +6,7 @@ type Source = { retrieval?: object; kind: string; id: string; version: string; d
 type Intake = {
   id: string; state: string; version: number;
   reference_choices?: {label: string; reference: string}[]; reference_notice?: string;
+  tool_run_blocker?: string | null;
   can_interpret?: boolean; can_continue_interpretation?: boolean;
   model_assessment?: { proposed_outputs?: object[]; state: string; model?: string };
   intake: { privacy?: string; continue_after_interpretation?: boolean; interpretation_only?: boolean; instructions: string; sources?: Source[]; missing_inputs: { id: string; question: string }[] } | null;
@@ -501,7 +502,7 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
           }}>{operation === 'accept' ? 'Accept plan' : 'Reject plan'}</button>)}
       </details>)}
       {open.state === 'ready_for_planning' &&
-        <ObjectiveRun key={workspace + ':' + id + ':' + open.version}
+        <ObjectiveRun blocker={open.tool_run_blocker} key={workspace + ':' + id + ':' + open.version}
           workspace={workspace} objective={id} version={open.version} />}
       <LocalRoute planning={busy} propose={() => void send('propose', {
         proposal_id: crypto.randomUUID(), version: open.version,
@@ -596,7 +597,9 @@ type RunState = {
   summary?: string;
 };
 
-function ObjectiveRun({ workspace, objective, version }: { workspace: string; objective: string; version: number }) {
+function ObjectiveRun({ workspace, objective, version, blocker }: {
+  workspace: string; objective: string; version: number; blocker?: string | null;
+}) {
   const [run, setRun] = useState<RunState>();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -638,7 +641,8 @@ function ObjectiveRun({ workspace, objective, version }: { workspace: string; ob
     : state === 'CANCELLED' || state === 'ALREADY_CANCELLED' ? 'Run cancelled'
     : state ? 'Check run status to confirm the outcome.' : undefined);
   return <section aria-label="Autonomous execution" aria-busy={busy}>
-    {!run && <button type="button" disabled={busy} onClick={() => void send('submit')}>Run objective once</button>}
+    {!run && (blocker ? <p>{blocker}</p> :
+      <button type="button" disabled={busy} onClick={() => void send('submit')}>Run objective once</button>)}
     <button type="button" disabled={busy} onClick={() => void send('read')}>Check run status</button>
     {running && !failed && !run?.cancel_requested && state !== 'CANCEL_REQUESTED' &&
       <button type="button" disabled={busy} onClick={() => void send('cancel')}>Cancel run</button>}

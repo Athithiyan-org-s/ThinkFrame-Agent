@@ -838,6 +838,33 @@ def review_notes(plan):
     return notes
 
 
+def tool_run_blocker(intake: Intake) -> str | None:
+    """Static requirements for a self-contained team_run, never a tool grant."""
+    from tool_registry import CAPABILITIES
+
+    if intake.interpretation_only or intake.continue_after_interpretation:
+        return "Review the interpretation before choosing any tools."
+    if not intake.deliverables:
+        return "Check local model fit for text, or specify the tools and inputs for a tool run."
+    if (intake.sources or intake.constraints or intake.exclusions or intake.missing_inputs
+            or intake.models or intake.conversation_anchor or any(d.hosted_model for d in intake.deliverables)):
+        return "Use plan review to include sources, model choices, clarifications or constraints."
+    required = [d for d in intake.deliverables if d.required]
+    if not required or any(not isinstance(d.operation, ToolOutput) or d.when
+                           or not CAPABILITIES[d.operation.tool].agent_grant for d in required):
+        return "A tool run needs an explicit supported sandbox operation for every required output."
+    if intake.deadline and intake.deadline <= datetime.now(timezone.utc):
+        return "The objective deadline has passed."
+    if intake.ceilings.cpu_millis is not None:
+        return "This sandbox cannot reserve a per-objective CPU time limit."
+    # Each hashed JSONB body, including the synthesis, is bounded by the
+    # artifact ledger. Do not promise a smaller budget based on an estimate.
+    limit = intake.ceilings.artifact_bytes
+    if limit is not None and limit < (len(intake.deliverables) + 1) * 8192:
+        return "The artifact limit cannot cover every step and the final summary."
+    return None
+
+
 def project(row, *, actor, workspace, objective_id):
     if (row.get("actor_id"), row.get("workspace_id"), row.get("id")) != (
         str(actor), str(workspace), str(objective_id)
@@ -852,6 +879,7 @@ def project(row, *, actor, workspace, objective_id):
         raise HTTPException(502, "Stored objective contract unavailable") from None
     assessment = assess_objective(intake.instructions)
     return {**row, "assessment": asdict(assessment),
+            "tool_run_blocker": tool_run_blocker(intake),
             "can_continue_interpretation": not intake.exclusions,
             "can_interpret": bool(not intake.interpretation_only and not intake.constraints
                                   and all(s.kind in {"document", "memory", "artifact", "conversation_turn", "released_evidence", *EXTRACTION_KINDS} for s in intake.sources)

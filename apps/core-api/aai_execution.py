@@ -1307,6 +1307,16 @@ def install_aai_execution_routes(
         try:
             async with asyncio.timeout(15), client(origin) as upstream:
                 actor = await authenticated_user(upstream, headers)
+                if command.operation == "submit":
+                    from objective_intake import Intake, read_objective, tool_run_blocker
+
+                    current = await read_objective(upstream, headers, actor, workspace, command.objective_id)
+                    if (not current or current.version != command.objective_version
+                            or current.state != "ready_for_planning" or not current.intake):
+                        raise HTTPException(409, "Review the current objective")
+                    blocker = tool_run_blocker(Intake.model_validate(current.intake))
+                    if blocker:
+                        raise HTTPException(409, blocker)
                 if command.operation == "cancel":
                     return await rpc(upstream, headers, name, payload, str)
                 if command.id is None:
