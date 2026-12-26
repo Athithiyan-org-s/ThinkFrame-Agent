@@ -37,6 +37,15 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-26 · In Progress · Adaptive execution.** PR #90 now reuses
+specialists across dependency waves and accounts for assigned capacity.
+Unavailable optional branches can be skipped while independent work
+continues. All five clients distinguish skipped and failed steps when the
+linked evidence supports it. Plain text AAI planning shares the existing
+local route review and requires separate execution confirmation. See the
+[delivery record](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--2026-12-26--adaptive-allocation-and-partial-evidence)
+for checks and remaining limits. No phase or batch was promoted.
+
 **2026-12-26 · In Progress · PR #90.** Queued autonomous runs now use the
 reviewed objective revision through dispatch and worker authorization.
 All five clients can distinguish run state from publication evidence.

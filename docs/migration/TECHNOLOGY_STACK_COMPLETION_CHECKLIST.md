@@ -1503,3 +1503,65 @@ acceptance. Real multi-host contention, native device journeys, GPU runs,
 authorized strict-free Gemini and the existing phase 04–21 gates remain
 open. This evidence advances the AAI-01–09 integration without changing
 batch 01–25 or sprint completion counts.
+
+### PR #90 · 2026-12-26 · Adaptive allocation and partial evidence
+
+Continuation from `90252964` (S2-03, S3-04, S5-01/02/05/09, S7-01–05,
+AAI-02–09). Reuse a specialist for sequential work with identical authority,
+bound parallel identities to available slots and preserve per-step budgets.
+Keep unsupported required work blocked. Allow independent reviewed work
+to proceed when optional branches cannot start. Never treat a draft
+as released evidence. Verify skipped, failed and successful outcomes
+against linked receipts before showing counts on the five clients.
+
+S2-01, S3-04 · Next.js intake follow-up. Preserve the first operation
+selector when adding outputs. Prevent hidden hosted selections and flag
+invalid optional dependency combinations before a save. Check the outgoing
+request in the rendered component, keeping server validation authoritative.
+
+S5-01, S2-03 · AAI-02/03. Replace the nonexistent simple_execution
+tool call in caller-scoped AAI planning with a measured local model
+preview. Require a retained, ready objective and reuse the exact existing
+review token and dispatch checks. Never execute a prompt, consume a
+provider quota or bypass proposal review from the planning call.
+
+**Branch evidence from `90252964`.** The starting tree matched the previous
+delivery, including the reviewed revision and capability fence migrations.
+No SQL, grants, gateway routes or deployment configuration changed here.
+
+- `a4b6b08b` groups steps by capability, backend and available parallel
+  slots. Sequential work reuses a specialist. Token budgets add across
+  assignments and device memory uses peak demand under the existing lock.
+- `35eb7b09` checks the retained contract before planning. Optional work
+  without a supported tool, an eligible grant or a released predicate
+  stays out of the dispatch set. Descendants cannot acquire a reservation
+  through an unavailable parent. Missing required capabilities remain
+  blocking. A partial run never reports full execution success.
+- `e5b3e66e` checks step status against linked artifact IDs, digests and
+  success flags before showing failure and skip counts on Next.js,
+  Python compatibility, Tauri, SwiftUI and Compose. Legacy evidence
+  retains its original success count without fabricated classifications.
+- `8e21c6ef` keeps the first operation editable in multi-output Next.js
+  intake, clears hidden specialist selections and validates mandatory
+  dependencies. Component tests inspect the submitted contract.
+- `74ffc6ef` shares measured route selection, active catalog validation
+  and caller-bound review tokens across the AAI text plan and local
+  model endpoints. The planning call neither reserves capacity nor
+  dispatches a job. Changed measurements and model recommendations
+  require new review. The durable worker still has no implicit model grant.
+
+**Local verification.** Python 3.12 with pinned dependencies passed 1,053
+Core tests and 34 subtests with the Chromium check enabled (12 warnings).
+The local review tests used fixture measurements and a mock transport.
+Web passed 358 tests with 16 skipped, TypeScript checking and a Next.js
+production build using synthetic local settings. Existing warnings remain.
+Go 1.26.12 gateway tests and vet passed. Tauri frontend TypeScript and
+Vite passed. The two edited native intake sources parsed without syntax
+errors. The Apple and Android builds and device journeys remain unverified.
+
+**Remaining gates.** A conditional operation still requires an authoritative
+released specialist outcome. Draft tool results cannot supply it. Continue
+Batch 02 mixed-source work, multi-host recovery and real sandbox, database,
+GPU and authorized strict-free Gemini acceptance. Prior migration history
+and phase 04–21 gates remain in effect. No batch 01–25, AAI or sprint
+completion status changed. No provider call, hosted migration or deployment.
