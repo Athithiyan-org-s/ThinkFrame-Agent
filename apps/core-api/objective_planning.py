@@ -15,7 +15,7 @@ from capability_policy import restriction_reason
 from graph_adaptation import canonical, validate_plan
 from local_agent import AgentPolicy, LocalGraph, Specialist
 from local_run_contracts import enabled
-from objective_assessment import EXTRACTION_KINDS, extraction_domains, DIRECT, revision_questions, grounded_interpretation, assess_objective, explicit_requirement_conflict, requirement_evidence
+from objective_assessment import MEDIA, EXTRACTION_KINDS, extraction_domains, DIRECT, revision_questions, grounded_interpretation, assess_objective, explicit_requirement_conflict, requirement_evidence
 from offline_api import rpc
 
 if TYPE_CHECKING:
@@ -192,11 +192,34 @@ def conditional_evidence_safe(items):
                for item in items[1:])
 
 
+def retained_media_coverage(intake):
+    """Only explicit analysis of an assigned, retained observation can use the text graph."""
+    assigned = {(s.assigned_to, s.kind.removesuffix("_extraction"))
+                for s in intake.sources if s.assigned_to and s.kind in EXTRACTION_KINDS}
+    if not assigned:
+        return set()
+    requested = [intake.instructions, *(d.outcome + " " + d.completion for d in intake.deliverables)]
+    if any(re.search(r"\b(generate|create|transcribe|render|extract|edit|convert|enhance|upload|publish|"
+                     r"draw|design|produce|record|synthesize|animate|compose|illustrate)\b", text, re.I)
+           for text in requested):
+        return None
+    covered = set()
+    for index, item in enumerate(intake.deliverables):
+        for domain, pattern in MEDIA.items():
+            if not re.search(pattern, item.outcome, re.I):
+                continue
+            if ((f"work_{index}", domain) not in assigned
+                    or not re.search(r"\b(retained|extraction|extracted|sampled)\b", item.outcome, re.I)):
+                return None
+            covered.add(domain)
+    return covered
+
+
 def evidence_targets(intake: "Intake", root: UUID):
     """Offer only structurally possible destinations. No execution grant or inference."""
     items = intake.deliverables
     if (not intake.sources or not items or not items[0].required or intake.interpretation_only
-            or any(s.kind not in ("document", "memory") or s.kind == "document" and s.ordinal is None
+            or any(s.kind not in {"document", "memory", *EXTRACTION_KINDS} or s.kind == "document" and s.ordinal is None
                    for s in intake.sources)
             or any(d.operation or d.hosted_model or knowledge_query(d.outcome) for d in items)
             or not conditional_evidence_safe([item.model_dump() for item in items])
@@ -374,7 +397,8 @@ async def inspect_sources(upstream, headers, workspace, actor, sources, root, ve
                            and memory.content_digest == source.digest)
                 status = "retained_exact_reference" if current else "reference_changed"
             elif source.kind in catalog_kinds:
-                if source.model_dump(mode="json", exclude_none=True) in catalog:
+                # Placement belongs to the intake. The catalog only binds the released reference.
+                if source.model_dump(mode="json", exclude_none=True, exclude={"assigned_to"}) in catalog:
                     status = "retained_exact_reference" if source.kind in {"artifact", *EXTRACTION_KINDS} else "storage_version_confirmed"
                 else:
                     status = "not_in_current_catalog"
@@ -1058,7 +1082,10 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
     hosted_nodes = {f"work_{index}": item["hosted_model"] for index, item in enumerate(plan["requirements"])
                     if item.get("hosted_model")}
     operations = {item["id"] for item in plan["requirements"] if item.get("operation") or item.get("hosted_model") or item.get("when")}
-    needs_runtime = NON_TEXT - extraction_domains(intake)
+    coverage = retained_media_coverage(intake)
+    if coverage is None:
+        blockers.append("review_retained_media_assignments")
+    needs_runtime = NON_TEXT - extraction_domains(intake) - (coverage or set())
     if (any(item["intent"] in needs_runtime for item in plan["assessment"]["deliverables"]) and not operations
             or any(needs_runtime.intersection(item["intents"]) for item in plan["obligations"]
                    if item["required"] and item["id"] not in operations)):
@@ -1097,6 +1124,8 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
                                   "policy_revision": capacity["execution_policy"]["revision"]})
         return plan
     grouped = any(source.assigned_to for source in intake.sources)
+    if grouped and any(s.kind in EXTRACTION_KINDS for s in intake.sources) and restriction_reason(capacity, "media"):
+        blockers.append("workspace_restricts_media")
     if grouped and restriction_reason(capacity, "knowledge"):
         blockers.append("workspace_restricts_knowledge")
     execution_plan, policy, route_graph = None, None, None
@@ -1405,8 +1434,10 @@ async def finalize_direct_route(upstream, headers, actor, body, intake_schema):
         raise HTTPException(409, "The exact approved input or deadline is unavailable")
     measured_prompt = prompt
     if intake.sources:
-        if any(s.retrieval for s in intake.sources):
+        if any(s.retrieval or s.kind in EXTRACTION_KINDS for s in intake.sources):
             citations = await inspect_sources(upstream, headers, body.workspace_id, actor, intake.sources, body.id, binding["intake_version"])
+            if any(item["kind"] in EXTRACTION_KINDS and item["state"] != "retained_exact_reference" for item in citations):
+                raise HTTPException(409, "Select a current retained extraction")
             if any(item.get("retrieval") and item["state"] != "retained_exact_reference" for item in citations):
                 raise HTTPException(409, "Select current retrieval evidence")
         if await measure_uploads(upstream, headers, body.workspace_id, actor, intake.sources) != binding["plan"].get("media_inputs", []):
@@ -1524,6 +1555,9 @@ async def require_current_proposal(upstream, headers, workspace, actor, plan, ca
     if (any(source.get("assigned_to") for source in plan.get("sources") or [])
             and restriction_reason(capacity, "agents", "knowledge")):
         raise HTTPException(409, "Workspace policy no longer allows local evidence assignments")
+    if (any(s.get("assigned_to") and s.get("kind") in EXTRACTION_KINDS for s in plan.get("sources") or [])
+            and restriction_reason(capacity, "media")):
+        raise HTTPException(409, "Workspace policy no longer allows retained media")
     await require_hosted_assignments(upstream, headers, workspace, actor, plan)
     media = (plan.get("resource_projection") or {}).get("media", [])
     if media:

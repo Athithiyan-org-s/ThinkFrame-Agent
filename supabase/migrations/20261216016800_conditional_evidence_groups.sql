@@ -1,6 +1,27 @@
 -- Optional local operations may branch from a released result. Private inputs
 -- stay on required specialists and must survive a skipped optional branch.
 begin;
+-- Keep the citation wrapper from 10200. Its inner grouping step strips only
+-- placement metadata, then resolves each complete reference through 09700.
+create or replace function private.objective_before_citation_receipts(p_workspace uuid,p_actor uuid,p_sources jsonb,p_prompt text)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare batch record;
+begin
+  if not exists(select from jsonb_array_elements(p_sources) s where s ? 'assigned_to') then
+    return private.objective_group_context(p_workspace,p_actor,p_sources,p_prompt);
+  end if;
+  if p_prompt is null or octet_length(p_prompt)>2000 or jsonb_array_length(p_sources)>12
+    or exists(select from jsonb_array_elements(p_sources) s where coalesce(s->>'kind','') not in ('document','memory','image_extraction','audio_extraction','video_extraction')
+      or coalesce(s->>'assigned_to','') !~ '^work_([1-9]|10|11)$') then
+    raise exception 'Review evidence groups' using errcode='22023'; end if;
+  for batch in select jsonb_agg(src-'assigned_to' order by idx) as refs
+    from jsonb_array_elements(p_sources) with ordinality f(src,idx) group by src->>'assigned_to' loop
+    perform private.objective_group_context(p_workspace,p_actor,batch.refs,'');
+  end loop;
+  return jsonb_build_object('input',p_prompt,'digest',encode(sha256(convert_to(p_prompt,'UTF8')),'hex'));
+end $$;
+revoke all on function private.objective_before_citation_receipts(uuid,uuid,jsonb,text) from public,anon,authenticated,service_role;
+
 create or replace function private.validate_intake_groups() returns trigger
 language plpgsql security definer set search_path='' as $$
 declare
@@ -47,7 +68,7 @@ begin
   end loop;
   for s in select value from jsonb_array_elements(i->'sources') loop
     if coalesce(s->>'assigned_to','') !~ '^work_([1-9]|10|11)$'
-      or coalesce(s->>'kind','') not in ('document','memory')
+      or coalesce(s->>'kind','') not in ('document','memory','image_extraction','audio_extraction','video_extraction')
       or items->(substring(s->>'assigned_to' from 6)::int)->'required' is distinct from 'true'::jsonb then
       raise exception 'Required evidence group missing' using errcode='42501';
     end if;

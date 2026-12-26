@@ -208,7 +208,7 @@ class Intake(Strict):
         if any(s.assigned_to for s in self.sources):
             if (self.interpretation_only or any(item.operation or item.hosted_model for item in self.deliverables)
                     or not conditional_evidence_safe([item.model_dump() for item in self.deliverables])
-                    or any(not s.assigned_to or s.kind not in ("document", "memory")
+                    or any(not s.assigned_to or s.kind not in {"document", "memory", *EXTRACTION_KINDS}
                            or int(s.assigned_to[5:]) >= len(self.deliverables)
                            or not self.deliverables[int(s.assigned_to[5:])].required for s in self.sources)):
                 raise ValueError("Assign each reviewed reference to one required local evidence node")
@@ -1092,7 +1092,7 @@ def project(row, *, actor, workspace, objective_id):
     targets = evidence_targets(intake, objective_id) if editable else {}
     review = {
         "targets": [{"id": key, "label": value} for key, value in targets.items()],
-        "sources": [{"label": f"{s.kind} · {s.id}" + (f" · chunk {s.ordinal}" if s.ordinal is not None else "")
+        "sources": [{"label": ("Sampled " if s.kind == "video_extraction" else "") + f"{s.kind} · {s.id}" + (f" · chunk {s.ordinal}" if s.ordinal is not None else "")
                      + f" · {s.digest[:12]}", "selected": s.assigned_to or ""} for s in intake.sources],
     } if targets else None
     return {**row, "assessment": asdict(assessment),
@@ -1101,6 +1101,7 @@ def project(row, *, actor, workspace, objective_id):
             "tool_run_blocker": tool_run_blocker(intake),
             "can_continue_interpretation": not intake.exclusions,
             "can_interpret": bool(not intake.interpretation_only and not intake.constraints
+                                  and not any(s.assigned_to for s in intake.sources)
                                   and all(s.kind in {"document", "memory", "artifact", "conversation_turn", "released_evidence", *EXTRACTION_KINDS} for s in intake.sources)
                                   and not intake.missing_inputs and not intake.deliverables
                                   and interpretation_constraint(intake.instructions)), "execution_authorized": False,

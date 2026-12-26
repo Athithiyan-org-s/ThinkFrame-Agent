@@ -229,8 +229,8 @@ def test_unchanged_assignments_do_not_consume_a_revision(service):
     assert response.status_code == 400 and not calls
 
 
-@pytest.mark.parametrize("conditional", [False, True])
-def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypatch, conditional):
+@pytest.mark.parametrize(("conditional", "medium"), [(False, None), (True, None), (True, "video"), (False, "audio"), (False, "image")])
+def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypatch, conditional, medium):
     from datetime import datetime
     from types import SimpleNamespace
     from uuid import UUID
@@ -244,7 +244,14 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
     if conditional:
         data["deliverables"][2].update(after=["first"], when=dict(node="first", field="text", op="contains", value="detail"))
         data["deliverables"][3].update(after=["first"])
-    for source, node in zip(data["sources"], ["work_1", "work_3"], strict=True):
+    catalog = []
+    allow_media = True
+    if medium:
+        data["deliverables"][1]["outcome"] = f"Summarize the retained {medium} observations"
+        ref = dict(kind=medium + "_extraction", id=ANCHOR, version="c"*64, digest=DIGEST)
+        catalog.append(ref)
+        data["sources"].append(dict(ref, assigned_to="work_1"))
+    for source, node in zip(data["sources"][:2], ["work_1", "work_3"], strict=True):
         source["assigned_to"] = node
     worker = dict(alias="worker", revision="v2", state="available", free_slots=1, fresh=True, hold=False,
                   observed_at="2026-01-01T00:00:00Z", active_leases=0, own_pending=0, own_running=0)
@@ -259,6 +266,8 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
         params = json.loads(request.content)
         assert params["p_workspace"] == WORKSPACE
         name = request.url.path.split("/")[-1]
+        if name == "objective_source_options":
+            return httpx.Response(200, json=dict(scope, sources=catalog))
         if name == "read_objective_launch":
             return httpx.Response(200, json=launch)
         if name == "preview_objective_knowledge":
@@ -272,7 +281,7 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
         return httpx.Response(200, json=dict(scope, items=[worker]))
 
     async def capacity(*args):
-        policy = dict(features=dict(agents=True, knowledge=allow_knowledge, tools=True, workflows=True),
+        policy = dict(features=dict(agents=True, knowledge=allow_knowledge, media=allow_media, tools=True, workflows=True),
                       state="unmanaged", revision=None)
         return dict(execution_policy=policy, denied=["neural_media"], listeners=[])
 
@@ -299,7 +308,7 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
     monkeypatch.setattr(hybrid_routes, "local_candidates", candidates)
 
     async def check():
-        nonlocal content, expansion, allow_knowledge
+        nonlocal content, expansion, allow_knowledge, allow_media
         async with httpx.AsyncClient(base_url="https://example.test", transport=httpx.MockTransport(respond)) as client:
             async def propose():
                 return await planning.propose_intake(client, {}, UUID(ACTOR), UUID(WORKSPACE), UUID(ROOT),
@@ -345,6 +354,26 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
                 with pytest.raises(HTTPException, match="assignments changed"):
                     await preview()
                 row[key] = old
+            if medium:
+                assert plan["tasks"][1]["inputs"]["exact_sources"] == [DOC, ANCHOR]
+                assert ANCHOR not in measured[0] and ANCHOR not in result["prompt"]
+                assert plan["sources"][-1]["assigned_to"] == "work_1"
+                catalog.clear()
+                with pytest.raises(HTTPException, match="current retained extraction"):
+                    await preview()
+                assert "exact_source_review_required" in (await propose())["blockers"]
+                catalog.append(ref)
+                allow_media = False
+                with pytest.raises(HTTPException, match="retained media"):
+                    await preview()
+                assert "workspace_restricts_media" in (await propose())["blockers"]
+                allow_media = True
+                data["sources"][-1]["assigned_to"] = "work_3"
+                assert "review_retained_media_assignments" in (await propose())["blockers"]
+                data["sources"][-1]["assigned_to"] = "work_1"
+                data["deliverables"][1]["outcome"] = f"Generate a new {medium}"
+                assert "review_retained_media_assignments" in (await propose())["blockers"]
+                return
             expansion = "\n\n" + CONTENT
             with pytest.raises(HTTPException, match="isolated evidence"):
                 await preview()
