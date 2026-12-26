@@ -2238,6 +2238,9 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         if result.get('tool_review'):
             review = record(result['tool_review'])
             content += '<h3>Sandbox run</h3><p>' + e(review['summary']) + '</p><p>' + e(review['capacity']) + '</p>'
+            if review.get('timeline'):
+                content += '<ol aria-label="Sandbox step history">' + ''.join(
+                    '<li>' + e(event) + '</li>' for event in review['timeline']) + '</ol>'
             if review.get('receipt'):
                 content += '<p role="status">' + e(review['receipt']) + '</p>'
             if review.get('blocker'):

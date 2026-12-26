@@ -20,7 +20,7 @@ type Intake = {
   reference_choices?: {label: string; reference: string}[]; reference_notice?: string;
   tool_run_blocker?: string | null;
   tool_review?: {
-    capacity: string; summary: string; receipt?: string; blocker?: string; steps: string[];
+    capacity: string; summary: string; timeline?: string[]; receipt?: string; blocker?: string; steps: string[];
     owner: boolean; permissions: { name: string; active: boolean; label: string }[];
     digest?: string; request_id?: string; request_version?: number;
   };
@@ -718,7 +718,11 @@ function ToolRunReview({ review, version, send }: {
   }
   return <>
     {review.receipt && <p role="status">{review.receipt}</p>}
-    <p>{review.summary}</p><p>{review.capacity}</p>
+    <p role="status">{review.summary}</p>
+    {review.timeline && <ol aria-label="Sandbox step history">
+      {review.timeline.map(event => <li key={event}>{event}</li>)}
+    </ol>}
+    <p>{review.capacity}</p>
     {review.blocker && <p>{review.blocker}</p>}
     {review.steps.length > 0 && <p>Unavailable optional steps and their dependents may be skipped.</p>}
     {review.steps.map((step, index) => <pre key={index} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{step}</pre>)}

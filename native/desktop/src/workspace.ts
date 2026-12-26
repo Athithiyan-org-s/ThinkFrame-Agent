@@ -270,6 +270,7 @@ function objectiveIntake(){
         const review=response.tool_review;
         tools.replaceChildren();
         text(tools,review.summary);
+        for(const event of review.timeline??[])text(tools,event);
         text(tools,review.capacity);
         if(review.receipt)text(tools,review.receipt);
         if(review.blocker)text(tools,review.blocker);

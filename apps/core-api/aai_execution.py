@@ -191,8 +191,9 @@ class TeamAllocator:
         step_allocations: dict[str, list[AgentIdentity]],
         plan: StructuredPlan,
         integrations: ExecutorIntegrations,
+        *, record=None,
     ) -> list[ExecutionResult]:
-        """Execute allocated steps in parallel."""
+        """Drain independent steps and persist each result inside its agent slot."""
         slots = {}
         capacity = asyncio.Semaphore(max(1, min(4, getattr(integrations, "parallel_limit", 1))))
         device = asyncio.Lock()
@@ -200,8 +201,14 @@ class TeamAllocator:
             async with slots.setdefault(agent.agent_id, asyncio.Lock()), capacity:
                 if step.get("estimated_vram_mb", 0):
                     async with device:
-                        return await self._execute_step(agent, step, integrations)
-                return await self._execute_step(agent, step, integrations)
+                        result = await self._execute_step(agent, step, integrations)
+                else:
+                    result = await self._execute_step(agent, step, integrations)
+                if result.step_id != step["id"]:
+                    raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+                if record is not None:
+                    await record(result)
+                return result
 
         tasks = []
         for step_id, agents in step_allocations.items():
@@ -929,6 +936,15 @@ class AAIExecutionEngine:
             evidence = {}
             joins = {}
             steps = {step["id"]: step for step in plan.steps}
+            async def persist(result):
+                key = result.step_id
+                if key in evidence:
+                    raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+                receipt_id = await self._record_step(
+                    plan, steps[key], allocations.get(key, []), result, seen_receipts
+                )
+                evidence[key] = {"step_id": key, "receipt_id": receipt_id, "success": result.success}
+
             while pending.is_active():
                 ready = pending.get_ready()
                 for key in ready:
@@ -938,7 +954,7 @@ class AAIExecutionEngine:
                         )
                 wave = {key: allocations[key] for key in ready
                         if key in allocations and succeeded.issuperset(dependencies[key])}
-                batch = await self._team_allocator.execute_parallel(wave, plan, self._integrations)
+                batch = await self._team_allocator.execute_parallel(wave, plan, self._integrations, record=persist)
                 reported = {result.step_id: result for result in batch}
                 if set(reported) != set(wave) or len(batch) != len(wave):
                     raise ValueError("Unexpected dependency results")
@@ -952,11 +968,10 @@ class AAIExecutionEngine:
                         else:
                             reason = "NO_AGENT_ASSIGNED"
                         result = ExecutionResult(step_id=key, success=False, error=reason)
-                    # Persist the whole wave before releasing any descendants.
-                    receipt_id = await self._record_step(
-                        plan, steps[key], allocations.get(key, []), result, seen_receipts
-                    )
-                    evidence[key] = {"step_id": key, "receipt_id": receipt_id, "success": result.success}
+                        await persist(result)
+                    # Release descendants only after the entire wave is durable.
+                    if key not in evidence:
+                        raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
                     results.append(result)
                     if result.success:
                         succeeded.add(key)

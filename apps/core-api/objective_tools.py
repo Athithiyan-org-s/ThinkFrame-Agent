@@ -89,7 +89,23 @@ class Recovery(BaseModel, extra="forbid"):
         return " · ".join(notes)
 
 
+class Dispatch(BaseModel, extra="forbid"):
+    step: StepId
+    capability: Capability
+    marked_at: AwareDatetime
+    outcome: Literal["completed", "failed", "unconfirmed"]
+    duration_ms: StrictInt | None = Field(ge=0, le=2147483647)
+
+    def label(self):
+        if (self.outcome == "unconfirmed") != (self.duration_ms is None):
+            raise ValueError("Missing outcome duration")
+        status = ("outcome unconfirmed" if self.duration_ms is None
+                  else f"{self.outcome} in {self.duration_ms} ms")
+        return f"{self.step} · {self.capability} · {status} · marked {self.marked_at.isoformat()}"
+
+
 class Snapshot(BaseModel, extra="forbid"):
+    timeline: list[Dispatch] | None = Field(default=None, max_length=12)
     recovery: Recovery | None = None
     id: UUID
     actor_id: UUID
@@ -226,6 +242,19 @@ async def tool_controls(upstream, headers, actor, command):
         }
         if snapshot.recorded_steps > snapshot.dispatch_markers:
             raise ValueError("Inconsistent sandbox receipts")
+        if snapshot.timeline is not None:
+            marked = {item.step: item.capability for item in snapshot.timeline}
+            if (len(marked) != len(snapshot.timeline) or len(marked) != snapshot.dispatch_markers
+                    or sum(item.outcome != "unconfirmed" for item in snapshot.timeline) != snapshot.recorded_steps):
+                raise ValueError("Inconsistent dispatch history")
+            if marked:
+                if not snapshot.request or not snapshot.request.get("job_id") or not snapshot.request.get("objective_version"):
+                    raise ValueError("Missing reviewed tool run")
+                if snapshot.request["objective_version"] == command.version:
+                    allowed = {step["id"]: step["operation"]["tool"] for step in steps if step["operation"]}
+                    if not marked.items() <= allowed.items():
+                        raise ValueError("Unexpected dispatch")
+                controls["timeline"] = [item.label() for item in snapshot.timeline]
         if snapshot.dispatch_markers:
             controls["summary"] += (f" · {snapshot.dispatch_markers} dispatch markers"
                                     f" · {snapshot.recorded_steps} recorded step outcomes")

@@ -87,6 +87,9 @@ private fun ToolReviewControls(review: JSONObject?, version: Int, enabled: Boole
     if (review == null) return
     if (!review.isNull("receipt")) Text(review.getString("receipt"))
     Text(review.getString("summary"))
+    review.optJSONArray("timeline")?.let { events ->
+        for (index in 0 until events.length()) Text(events.getString(index))
+    }
     Text(review.getString("capacity"))
     if (!review.isNull("blocker")) Text(review.getString("blocker"))
     Text("Unavailable optional work and dependent steps may be skipped.")

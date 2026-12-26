@@ -227,6 +227,7 @@ private struct IntakeSnapshot: Decodable {
             let active: Bool
         }
         let summary, capacity: String
+        let timeline: [String]?
         let steps: [String]
         let owner: Bool
         let permissions: [Permission]
@@ -272,6 +273,9 @@ private struct ToolReviewControls: View {
             if let review {
                 if let receipt = review.receipt { Text(verbatim: receipt) }
                 Text(verbatim: review.summary)
+                ForEach(review.timeline ?? [], id: \.self) { event in
+                    Text(verbatim: event).font(.footnote)
+                }
                 Text(verbatim: review.capacity)
                 if let blocker = review.blocker { Text(verbatim: blocker) }
                 Text("Unavailable optional work and dependent steps may be skipped.")
