@@ -51,47 +51,22 @@ fn canonical_uuid(value: &str) -> bool {
     })
 }
 
-fn set_resource_limits() -> Result<(), &'static str> {
-    // CPU time limit (seconds)
-    let cpu_limit = nix::sys::resource::Rlimit {
-        rlim_cur: MAX_CPU_SECS,
-        rlim_max: MAX_CPU_SECS,
-    };
-    nix::sys::resource::setrlimit(nix::sys::resource::Resource::RLIMIT_CPU, cpu_limit)
-        .map_err(|_| "SET_RLIMIT_CPU_FAILED")?;
+fn set_resource_limits() -> io::Result<()> {
+    use nix::sys::resource::{getrlimit, setrlimit, Resource};
 
-    // Address space limit (virtual memory)
-    let as_limit = nix::sys::resource::Rlimit {
-        rlim_cur: MAX_MEMORY_BYTES,
-        rlim_max: MAX_MEMORY_BYTES,
-    };
-    nix::sys::resource::setrlimit(nix::sys::resource::Resource::RLIMIT_AS, as_limit)
-        .map_err(|_| "SET_RLIMIT_AS_FAILED")?;
-
-    // File size limit
-    let fsize_limit = nix::sys::resource::Rlimit {
-        rlim_cur: MAX_FSIZE,
-        rlim_max: MAX_FSIZE,
-    };
-    nix::sys::resource::setrlimit(nix::sys::resource::Resource::RLIMIT_FSIZE, fsize_limit)
-        .map_err(|_| "SET_RLIMIT_FSIZE_FAILED")?;
-
-    // Open files limit
-    let nofile_limit = nix::sys::resource::Rlimit {
-        rlim_cur: MAX_FILES,
-        rlim_max: MAX_FILES,
-    };
-    nix::sys::resource::setrlimit(nix::sys::resource::Resource::RLIMIT_NOFILE, nofile_limit)
-        .map_err(|_| "SET_RLIMIT_NOFILE_FAILED")?;
-
-    // Process limit
-    let nproc_limit = nix::sys::resource::Rlimit {
-        rlim_cur: MAX_PROCESSES,
-        rlim_max: MAX_PROCESSES,
-    };
-    nix::sys::resource::setrlimit(nix::sys::resource::Resource::RLIMIT_NPROC, nproc_limit)
-        .map_err(|_| "SET_RLIMIT_NPROC_FAILED")?;
-
+    // Keep stricter container limits. The CPU ceiling applies to the lifetime
+    // of this process, while EXCHANGE_BUDGET bounds each individual request.
+    for (resource, ceiling) in [
+        (Resource::RLIMIT_CPU, MAX_CPU_SECS),
+        (Resource::RLIMIT_AS, MAX_MEMORY_BYTES),
+        (Resource::RLIMIT_FSIZE, MAX_FSIZE),
+        (Resource::RLIMIT_NOFILE, MAX_FILES),
+        (Resource::RLIMIT_NPROC, MAX_PROCESSES),
+    ] {
+        let (soft, hard) = getrlimit(resource)?;
+        let bound = ceiling.min(soft).min(hard);
+        setrlimit(resource, bound, bound)?;
+    }
     Ok(())
 }
 
@@ -197,10 +172,8 @@ fn exchange(mut socket: UnixStream) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-    // Apply resource limits before any tool execution
-    if let Err(e) = set_resource_limits() {
-        eprintln!("Warning: Failed to set resource limits: {}", e);
-    }
+    // Never advertise a socket if isolation setup failed.
+    set_resource_limits()?;
 
     // Never unlink a pre-existing file or bind a caller-supplied path.
     let listener = UnixListener::bind(Path::new(SOCKET))?;
