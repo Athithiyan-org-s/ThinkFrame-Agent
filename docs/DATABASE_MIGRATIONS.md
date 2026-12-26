@@ -2,6 +2,62 @@
 
 Migration SQL under `supabase/migrations` is the source of truth.
 
+## Preparing pending migrations for an existing project
+
+Use the database connection for the intended project with read access to
+`supabase_migrations.schema_migrations`. Set the connection through your
+existing secure PostgreSQL client configuration. The project label is supplied
+by the operator. Confirm the connection independently before capturing it.
+
+```sh
+umask 077
+work=$(mktemp -d)
+psql -XAtq -v ON_ERROR_STOP=1 -v target="$PROJECT_REF" \
+  -f scripts/read_migration_history.sql > "$work/history.json" &&
+python scripts/stage_migrations.py "$work/pending" \
+  --history "$work/history.json" --pending-for "$PROJECT_REF"
+```
+
+Keep the work directory outside the checkout. The query exports names, versions,
+row count, timestamp and SHA-256 digests. It leaves SQL text in the database.
+For each single stored SQL string, both sides convert CRLF to LF and trim
+outer spaces, tabs and line endings. The digest must match the original
+source or its known offline repair. A migration stored as several statement
+fragments needs independent review because the original spacing is unknown.
+
+The recorded rows must match the beginning of the staged sequence without gaps.
+The 14 historical workspace names have explicit timestamp aliases. The
+[66000 collision procedure](migration/MIGRATION_66000_RECONCILIATION.md)
+still requires independent original blob evidence for either occupied slot.
+Add that evidence to the relevant snapshot rows as `source_git_blob_sha`
+only after establishing which source was applied. Never guess from the name.
+
+Use a fresh snapshot within 24 hours. An empty history needs the separate
+empty-database procedure and independent confirmation of an empty database.
+The v1 full staging workflow is unchanged. The pending directory contains
+only outstanding SQL and a manifest. It omits project configuration and seeds.
+Discard an incomplete output and use a new destination. Check for unrecorded
+schema changes separately, rehearse on a disposable copy, and recapture
+history before any approved rollout.
+
+### PR #90 production observation on 2026-12-26
+
+The first 16 of 370 source files matched the recorded versions, names and
+SQL digests through `20261202162929`. The pending sequence starts with
+`20261205163000_invitation_existing_membership_conflict.sql`. There are 339
+earlier pending files before the final 15 from `20261216017100` through
+`20261216018500`. Production lacked these prerequisites for the first of those 15.
+
+| Required object | Source version |
+| --- | --- |
+| `private.route_roots` | `20261214041000` |
+| `private.objective_clarification_replays` | `20261216010400` |
+| `public.objective_release_clarifications` | `20261216016700` |
+
+Keep the coordinated step output and worker upgrade together. Drain workers
+before changing the draft receipt contract in `20261216018400`. The offline
+inventory establishes history coverage only. No hosted SQL was applied.
+
 ## Hosted deployment record
 
 The hosted project was inspected before DDL: no public application tables and no migration history. Applied:

@@ -31,6 +31,13 @@ Cross-phase requirement: [ADR-009](architecture/adr/ADR-009-autonomous-adaptive-
 - Phase 20 — Native clients: Tauri/TypeScript/Rust desktop; Swift/SwiftUI Apple; Kotlin/Jetpack Compose Android; versioned API and actual platform builds.
 - Phase 21 — Production and security: Docker, Terraform/HCL, Bash/YAML and GitHub Actions; all mandatory layers verified, security/performance/restore and approved rollout.
 
+### Phase 03 · In Progress · 2026-12-26
+
+[Pending migration staging](DATABASE_MIGRATIONS.md#preparing-pending-migrations-for-an-existing-project)
+on PR #90 matches recorded versions, names and SQL digests before preparing
+the remaining sequence. The connected project matched 16 records and has
+354 pending sources. Rehearsal and production rollout remain open.
+
 ## MVP and final target
 
 Phases 01–10 establish the web and Python/Gemini core. Every named final-stack component is required in its assigned phase, not necessarily in the MVP. Preserve Phase 04/05 release gates and existing implementation evidence. Current source coverage and remaining work are recorded below.

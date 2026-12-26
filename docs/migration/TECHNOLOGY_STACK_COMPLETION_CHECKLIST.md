@@ -21,6 +21,15 @@ The [current continuation](INTEGRATION_IMPLEMENTATION.md#continuation-from-967fa
 
 [PR #92](INTEGRATION_IMPLEMENTATION.md#pr-92-replay-and-contract-repairs) updates the private OpenAPI snapshot (S1-07), repairs ordered Supabase replay and Gemini dispatch guards (S2-03, S2-04, AAI-07), and separates personal collection reads from confirmed deletion (S5-04). The integration log records CI evidence for `ec50803` and the subsequent database lint repairs. Phase acceptance counts remain unchanged.
 
+### S2-03 · Existing database migration staging
+
+2026-12-26 · PR #90 · In Progress. `scripts/read_migration_history.sql`
+exports a read-only digest inventory. `scripts/stage_migrations.py` accepts
+`--pending-for` with a matching v2 snapshot. It requires an uninterrupted
+history, preserves both 66000 identities and omits confirmed records and seeds.
+See the [procedure and observed prerequisites](../DATABASE_MIGRATIONS.md#preparing-pending-migrations-for-an-existing-project).
+Hosted rehearsal, tenant isolation acceptance and rollout remain open.
+
 ### Worker host capacity
 
 2026-12-26 · PR #90 · In Progress · AAI-03/05/07/08/09
