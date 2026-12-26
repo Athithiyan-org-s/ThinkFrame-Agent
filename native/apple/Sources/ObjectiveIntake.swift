@@ -410,7 +410,7 @@ private struct LocalTextDraft: View {
     @State private var revised = ""
 
     var body: some View {
-        let diff = ["line_diff", "revision_report", "revision_report_sha256"].contains(task)
+        let diff = ["line_diff", "revision_report", "revision_report_sha256", "revision_report_optional_sha256"].contains(task)
         let first = original.replacingOccurrences(of: "\r\n", with: "\n")
         let second = revised.replacingOccurrences(of: "\r\n", with: "\n")
         let separator = "\n--- revised ---\n"
@@ -424,6 +424,7 @@ private struct LocalTextDraft: View {
                 Text("Compare lines").tag("line_diff")
                 Text("Revision report (counts and line changes)").tag("revision_report")
                 Text("Revision report with SHA-256 for both versions").tag("revision_report_sha256")
+                Text("Revision report with optional SHA-256").tag("revision_report_optional_sha256")
             }
             TextField("Original text", text: $original, axis: .vertical)
             if diff { TextField("Revised text", text: $revised, axis: .vertical) }

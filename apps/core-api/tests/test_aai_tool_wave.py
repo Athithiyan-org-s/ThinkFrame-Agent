@@ -16,7 +16,8 @@ from objective_intake import SaveToolDraft, stored_intake
 
 @pytest.mark.parametrize("scenario", ["success", "before_write", "lost_reply", "partial", "text", "interpret",
                                       "report", "blocked", "missing_draft", "wrong_counts", "digests",
-                                      "optional_denied", "revoked_before", "revoked_after"])
+                                      "optional_denied", "revoked_before", "revoked_after",
+                                      "hashes_allowed", "hashes_denied"])
 def test_tool_wave(monkeypatch, scenario):
     worker = uuid4()
     job = SimpleNamespace(id=uuid4(), workspace_id=uuid4(), actor_id=uuid4(), resource_id=uuid4(), fence=2)
@@ -26,13 +27,15 @@ def test_tool_wave(monkeypatch, scenario):
         dict(id=key, outcome="Count " + key, completion="Return count",
              operation=dict(action="tool", tool="text_stats", input=key)) for key in ("a", "b")
     ])
-    report = scenario in ("report", "blocked", "missing_draft", "digests")
+    flexible = scenario in ("hashes_allowed", "hashes_denied")
+    report = flexible or scenario in ("report", "blocked", "missing_draft", "digests")
     parents = ["original", "revised"]
     if scenario == "digests":
         parents.extend(["original_sha256", "revised_sha256"])
     if report:
+        task = "revision_report_sha256" if scenario == "digests" else "revision_report"
         draft = SaveToolDraft(workspace_id=job.workspace_id, id=job.resource_id, operation="save_tool_draft",
-                              task="revision_report_sha256" if scenario == "digests" else "revision_report",
+                              task="revision_report_optional_sha256" if flexible else task,
                               original="a", revised="b")
         intake = stored_intake(draft.submission().intake)
     if scenario == "optional_denied":
@@ -71,7 +74,7 @@ def test_tool_wave(monkeypatch, scenario):
             if request["name"] == "sha256":
                 data = {"sha256": sha256(request["input"].encode()).hexdigest()}
             if request["name"] == "line_diff":
-                assert set(receipts) == set(parents) and "record_fan_in_result" in calls
+                assert set(parents) <= receipts.keys() and "record_fan_in_result" in calls
                 data = dict(added=1, removed=1, unchanged=0)
             elif scenario == "blocked" and request["input"] == "a":
                 data, error = None, "INVALID_INPUT"
@@ -110,7 +113,7 @@ def test_tool_wave(monkeypatch, scenario):
                 retries.append(p["p_step"])
                 row.update(allowed=True)
         elif name == "evaluate_capability_eligibility":
-            denied = ((scenario == "optional_denied" and p["p_capability_name"] == "sha256")
+            denied = ((scenario in ("optional_denied", "hashes_denied") and p["p_capability_name"] == "sha256")
                       or (scenario == "revoked_before" and "bind_aai_attempt" in calls)
                       or (scenario == "revoked_after" and writes))
             row.update(eligible=not denied)
@@ -118,7 +121,8 @@ def test_tool_wave(monkeypatch, scenario):
             assert p["p_child_steps"] == parents and p["p_parent_step_id"] == "line_diff"
             row.update(delegation_id=str(uuid4()), delegation_id_str=p["p_delegation_id"], delegation_type="synthesis")
         elif name == "record_fan_in_result":
-            assert {c["step_id"]: c["receipt_id"] for c in p["p_child_results"]} == receipts
+            assert {c["step_id"]: c["receipt_id"] for c in p["p_child_results"]} == {
+                key: receipts[key] for key in parents}
             row.update(delegation_id=p["p_delegation_id"], fan_in_id=str(uuid4()), success=p["p_success"])
         elif name == "record_replan_trigger":
             assert p["p_context"]["receipts"] == receipts
@@ -126,6 +130,9 @@ def test_tool_wave(monkeypatch, scenario):
                 assert p["p_context"]["actions"] == {"b": "permission"}
                 assert p["p_context"]["blocked"] == {"tail": ["b"]}
                 assert p["p_context"]["retained"] == ["a"]
+            if scenario == "hashes_denied":
+                assert p["p_context"]["actions"] == {"original_sha256": "permission", "revised_sha256": "permission"}
+                assert p["p_context"]["blocked"] == {}
             if scenario == "revoked_before":
                 assert p["p_context"]["actions"] == {"a": "permission", "b": "permission"}
             row.update(trigger_id=str(uuid4()), trigger_type=p["p_trigger_type"])
@@ -184,9 +191,10 @@ def test_tool_wave(monkeypatch, scenario):
     if scenario in ("text", "interpret"):
         assert result["status"] == "limited" and calls == ["read_claimed_aai_objective"]
         return
-    success = scenario in ("success", "report", "digests")
+    success = scenario in ("success", "report", "digests", "hashes_allowed")
     assert result["status"] == "executed" and result["execution"]["success"] is success
     assert len(writes) == len(markers) == {
+        "hashes_allowed": 5, "hashes_denied": 3,
         "before_write": 0, "partial": 1, "report": 3, "digests": 5, "revoked_before": 0, "optional_denied": 1,
     }.get(scenario, 2)
     assert len(retries) == {"before_write": 2, "partial": 1}.get(scenario, 0)
@@ -195,9 +203,15 @@ def test_tool_wave(monkeypatch, scenario):
     assert final["objective_version"] == 3 and final["steps_total"] == len(intake["deliverables"])
     assert {item["deliverable_id"]: item["artifact_id"] for item in final["deliverable_outcomes"]} == drafts
     assert final["steps_succeeded"] == {
+        "hashes_allowed": 5, "hashes_denied": 3,
         "partial": 1, "success": 2, "report": 3, "digests": 5, "blocked": 1, "optional_denied": 1,
     }.get(scenario, 0)
-    assert calls.count("manage_aai_capability_fence") == (6 if scenario == "digests" else 4 if report else 2)
+    if flexible:
+        assert result["execution"]["evaluation"]["required_complete"]
+        assert set(parents + ["line_diff"]) <= markers.keys()
+        assert [s["required"] for s in final["deliverable_outcomes"]] == [True, True, False, False, True]
+    fences = 6 if scenario in ("digests", "hashes_allowed") else 4 if report else 2
+    assert calls.count("manage_aai_capability_fence") == fences
     if not success:
         assert result["execution"]["evaluation"]["recovery"]["state"] == "review"
     if scenario == "blocked":

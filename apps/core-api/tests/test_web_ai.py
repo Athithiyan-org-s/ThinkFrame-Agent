@@ -349,6 +349,7 @@ def test_worker_status_does_not_submit_an_objective(web):
         assert ('2 ready' in response.text) is not foreign
         assert 'value="revision_report"' in response.text
         assert 'value="revision_report_sha256"' in response.text
+        assert 'value="revision_report_optional_sha256"' in response.text
         assert ('Worker status unavailable' in response.text) is foreign
     assert [path for method, path, *_ in calls if method == 'POST'] == ['/v1/aai/availability'] * 2
 
@@ -377,10 +378,11 @@ def test_recovery_draft_offers_only_read_navigation_to_original(web):
     assert [body['operation'] for method, _, _, body in calls if method == 'POST'] == ['review_tools', 'plans']
 
 
-def test_revision_digest_form_preserves_unicode_and_normalizes_newlines(web):
+@pytest.mark.parametrize("task", ["revision_report_sha256", "revision_report_optional_sha256"])
+def test_revision_digest_form_preserves_unicode_and_normalizes_newlines(web, task):
     client, calls, _ = web
     login(client)
-    values = dict(op='save_tool_draft', id=RUN, task='revision_report_sha256', original='🌲'*492, revised='a\r\nb')
+    values = dict(op='save_tool_draft', id=RUN, task=task, original='🌲'*492, revised='a\r\nb')
     path = BASE + '/intelligence/objectives'
     assert post(client, path, **values).status_code == 200
     requests = [body for method, _, _, body in calls if method == 'POST']

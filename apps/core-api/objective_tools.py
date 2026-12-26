@@ -371,7 +371,7 @@ def combined_outcomes(steps, pending, snapshot, results, current, recovered):
         f"{sum(s.tokens for s in attempts)} reported tokens · "
         f"{max(s.vram_mb for s in attempts)} MiB highest reported step VRAM",
     ])
-    if complete:
+    if required <= completed:
         delta = revision_delta(steps, parts)
         if delta:
             lines.append(delta)

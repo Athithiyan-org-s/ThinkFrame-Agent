@@ -75,7 +75,7 @@ function LocalTextDraft({ save, busy }: { save: (fields: Record<string, string>)
   const [task, setTask] = useState('summary');
   const [original, setOriginal] = useState('');
   const [revised, setRevised] = useState('');
-  const diff = ['line_diff', 'revision_report', 'revision_report_sha256'].includes(task);
+  const diff = ['line_diff', 'revision_report', 'revision_report_sha256', 'revision_report_optional_sha256'].includes(task);
   const separator = '\n--- revised ---\n';
   const versions = (original + separator + revised).split(separator);
   const ambiguous = diff && (versions.length !== 2 || versions[0] !== original || versions[1] !== revised);
@@ -89,6 +89,7 @@ function LocalTextDraft({ save, busy }: { save: (fields: Record<string, string>)
         <option value="sha256">SHA-256</option><option value="line_diff">Compare lines</option>
         <option value="revision_report">Revision report (counts and line changes)</option>
         <option value="revision_report_sha256">Revision report with SHA-256 for both versions</option>
+        <option value="revision_report_optional_sha256">Revision report with optional SHA-256</option>
       </select></label>
       <label>Original text<textarea value={original} maxLength={1024} onChange={e => setOriginal(e.target.value)} /></label>
       {diff && <label>Revised text<textarea value={revised} maxLength={990} onChange={e => setRevised(e.target.value)} /></label>}

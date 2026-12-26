@@ -196,7 +196,7 @@ private fun LocalTextDraft(enabled: Boolean, save: (JSONObject) -> Unit) {
     var revised by remember { mutableStateOf("") }
     Button({ open = !open }, enabled = enabled) { Text(if (open) "Hide text tools" else "Local text tools") }
     if (!open) return
-    val diff = task in listOf("line_diff", "revision_report", "revision_report_sha256")
+    val diff = task in listOf("line_diff", "revision_report", "revision_report_sha256", "revision_report_optional_sha256")
     fun units(text: String) = text.codePointCount(0, text.length)
     val separator = "\n--- revised ---\n"
     val ambiguous = diff && (original + separator + revised).split(separator) != listOf(original, revised)
@@ -204,7 +204,8 @@ private fun LocalTextDraft(enabled: Boolean, save: (JSONObject) -> Unit) {
     for ((key, label) in listOf("summary" to "Counts and SHA-256", "text_stats" to "Counts",
         "sha256" to "SHA-256", "line_diff" to "Compare lines",
         "revision_report" to "Revision report (counts and line changes)",
-        "revision_report_sha256" to "Revision report with SHA-256 for both versions")) {
+        "revision_report_sha256" to "Revision report with SHA-256 for both versions",
+        "revision_report_optional_sha256" to "Revision report with optional SHA-256")) {
         Button({ task = key }, enabled = enabled && key != task) { Text(if (key == task) "Selected · $label" else label) }
     }
     OutlinedTextField(original, {

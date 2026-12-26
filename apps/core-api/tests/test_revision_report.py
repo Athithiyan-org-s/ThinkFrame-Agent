@@ -37,9 +37,10 @@ def test_limits_and_existing_shortcuts():
     assert [(d.operation.tool, d.after) for d in pair] == [("text_stats", []), ("sha256", [])]
 
 
-@pytest.mark.parametrize("task", ["revision_report", "revision_report_sha256"])
+@pytest.mark.parametrize("task", ["revision_report", "revision_report_sha256", "revision_report_optional_sha256"])
 def test_review_revision_and_refuse_disputed_publish(monkeypatch, task):
-    expanded = task == "revision_report_sha256"
+    expanded = task != "revision_report"
+    optional = task == "revision_report_optional_sha256"
     size = 5 if expanded else 3
     monkeypatch.setenv("SUPABASE_URL", "http://127.0.0.1:54321")
     monkeypatch.setenv("SUPABASE_PUBLIC_KEY", "sb_publishable_fixture")
@@ -90,7 +91,8 @@ def test_review_revision_and_refuse_disputed_publish(monkeypatch, task):
         versions = ["a\nb", "b c d"]
         inputs = versions * (2 if expanded else 1) + ["a\nb\n--- revised ---\nb c d"]
         assert [o["operation"]["input"] for o in outputs] == inputs
-        assert outputs[-1]["after"] == [o["id"] for o in outputs[:-1]]
+        assert [o["required"] for o in outputs] == ([True, True, False, False, True] if optional else [True] * size)
+        assert outputs[-1]["after"] == [o["id"] for o in outputs[:-1] if o["required"]]
         results = [dict(words=2, characters=3, lines=2, bytes=3), dict(words=3, characters=5, lines=1, bytes=5)]
         if expanded:
             assert [o["id"] for o in outputs[2:4]] == ["original_sha256", "revised_sha256"]
@@ -101,10 +103,10 @@ def test_review_revision_and_refuse_disputed_publish(monkeypatch, task):
         for i, (output, result) in enumerate(zip(outputs, results, strict=True)):
             key, tool = output["id"], output["operation"]["tool"]
             activity["steps"].append(dict(id=key, after=output["after"], agent=f"agent_{PLAN[:8]}_{i}",
-                tool=tool, required=True, retry=False, marked=True, status="completed", duration_ms=i, tokens=0, vram_mb=0))
+                tool=tool, required=output["required"], retry=False, marked=True, status="completed", duration_ms=i, tokens=0, vram_mb=0))
             snapshot["timeline"].append(dict(step=key, capability=tool, marked_at=WHEN, outcome="completed", duration_ms=i))
             identity, digest = str(uuid4()), str(i)*64
-            success = dict(success=True, step_status="completed", required=True)
+            success = dict(success=True, step_status="completed", required=output["required"])
             rows.append(dict(common, id=identity, title=output["outcome"], artifact_kind="intermediate",
                 step_id=key, deliverable_id=key, content_digest=digest,
                 content=dict(success, objective_version=1, step_id=key, result=result)))
@@ -125,6 +127,25 @@ def test_review_revision_and_refuse_disputed_publish(monkeypatch, task):
             rows[2]["content"]["result"], rows[3]["content"]["result"] = results[3], results[2]
             assert "results" not in api.post(PATH, json=read).json()["tool_review"]
             rows[2]["content"]["result"], rows[3]["content"]["result"] = results[2], results[3]
+        if optional:
+            # One or both digests can be unavailable, but each skipped step
+            # still needs an exact, linked outcome and no dispatch marker.
+            for i in (3, 2):
+                request["execution_success"] = False
+                activity["steps"][i].update(status="skipped", marked=False, agent=None, tool=None)
+                snapshot["timeline"].pop(i)
+                snapshot.update(dispatch_markers=i + 1, recorded_steps=i + 1)
+                rows[i]["content"].update(success=False, result=None, step_status="skipped")
+                outcomes[i].update(success=False, step_status="skipped")
+                rows[-1]["content"].update(execution_complete=False, steps_succeeded=i + 1)
+                final = api.post(PATH, json=read).json()["tool_review"]["results"][0]
+                assert final["publishable"] and "Required work is complete" in final["answer"]
+                assert "Net change · +1 word" in final["answer"] and "SHA-256 comparison unavailable" in final["answer"]
+                assert "LF-normalized UTF-8 text" not in final["answer"]
+                assert results[i]["sha256"] not in final["answer"]
+            outcomes[2]["digest"] = "9"*64
+            assert "results" not in api.post(PATH, json=read).json()["tool_review"]
+            outcomes[2]["digest"] = rows[2]["content_digest"]
         # A structurally plausible comparison with matching line totals can
         # nevertheless claim an unchanged line that the inputs do not share.
         results[-1].update(added=0, removed=1, unchanged=1)

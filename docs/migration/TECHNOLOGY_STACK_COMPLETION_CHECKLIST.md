@@ -2234,3 +2234,30 @@ the panel and desktop. A Tauri UI exercise with simulated IPC checked
 blocked controls, cancellation and exactly one confirmed request. Worker
 tests used simulated SQL responses and framed sandbox replies. SwiftUI
 and Compose received source review. No migrations or hosted changes.
+
+## PR #90 · Optional revision digests
+
+2026-12-27 · In Progress · AAI-02–09 · S2-01, S5-01, S5-02, S5-05, S7-01–04
+
+Users can choose whether an unavailable digest should block their local
+comparison. Next.js, Python web, Tauri, SwiftUI and Compose offer an
+explicit optional SHA-256 variant. Both counts remain prerequisites for
+the required line comparison. The two hash steps can run independently.
+Existing drafts and the mandatory digest option keep their original
+dependency graphs. No new permissions, providers or migrations.
+
+A partial report distinguishes required completion from full success. A
+verified net change requires matching count and line receipts. Both hashes
+must be verified before the report says whether the normalized versions
+match. Even a skipped output needs a linked record. The same rules apply
+when reading an original plan and a recovery draft together. Such a combined
+view stays read-only.
+
+Local verification passed 1,343 Core API tests and 34 subtests with Chromium
+enabled (10 warnings). Web passed 389 tests including all 47 objective
+cases. The 16 catalog HTTP tests require the dedicated hosted fixture
+and were skipped. Web and desktop TypeScript checks passed. A desktop UI
+test used simulated IPC for draft saving, Unicode bounds and separator
+handling. Simulated worker checks observed three sends when hashes were
+denied and five when permitted. Recovery checks covered skipped and missing
+receipts. Live Rust execution and SwiftUI and Compose builds remain open.

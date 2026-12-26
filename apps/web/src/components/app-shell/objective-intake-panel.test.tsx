@@ -277,7 +277,7 @@ it.each(['accepted', 'superseded', 'stale'])('scopes local settlement summaries 
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
 
-it.each(['revision_report', 'revision_report_sha256'])('saves %s inputs without dispatching a tool', async task => {
+it.each(['revision_report', 'revision_report_sha256', 'revision_report_optional_sha256'])('saves %s inputs without dispatching a tool', async task => {
   const fetcher = vi.fn().mockResolvedValue(new Response(null, { status: 409 }));
   vi.stubGlobal('fetch', fetcher);
   render(<ObjectiveIntakePanel workspace={workspace} />);

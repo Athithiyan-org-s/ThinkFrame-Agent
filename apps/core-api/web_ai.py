@@ -2046,6 +2046,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                          + '<option value="sha256">SHA-256</option><option value="line_diff">Compare lines</option>'
                          + '<option value="revision_report">Revision report (counts and line changes)</option>'
                          + '<option value="revision_report_sha256">Revision report with SHA-256 for both versions</option>'
+                         + '<option value="revision_report_optional_sha256">Revision report with optional SHA-256</option>'
                          + '</select></label>' + area('Original text', 'original', 1024)
                          + '<label>Revised text for comparison or report<textarea name="revised" maxlength="990"></textarea></label>'
                          + '<p>512 characters or 495 combined for comparison. Line endings use LF. Saving does not run tools.</p>'

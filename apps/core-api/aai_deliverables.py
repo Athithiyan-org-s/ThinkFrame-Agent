@@ -268,11 +268,13 @@ def revision_delta(operations, parts):
     if len(operations) not in (3, 5):
         return None
     before, after, *digests, diff = operations
-    parents = ["original", "revised"]
-    if digests:
-        parents.extend(["original_sha256", "revised_sha256"])
-    if ([s["id"] for s in operations] != [*parents, "line_diff"]
+    counts = ["original", "revised"]
+    inputs = counts + (["original_sha256", "revised_sha256"] if digests else [])
+    optional_pair = bool(digests) and all(s.get("required") is False for s in digests)
+    parents = counts if optional_pair else inputs
+    if ([s["id"] for s in operations] != [*inputs, "line_diff"]
             or any(s["after"] for s in operations[:-1]) or diff["after"] != parents
+            or not all(parts[s["id"]].content["success"] for s in (before, after, diff))
             or [(s["operation"] or {}).get("tool") for s in operations] !=
                 ["text_stats", "text_stats", *(["sha256"] * len(digests)), "line_diff"]):
         return None
@@ -291,6 +293,10 @@ def revision_delta(operations, parts):
         differences.append(counted_unit(change, key, signed=True))
     summary = "Net change · " + " · ".join(differences)
     if digests:
+        if not all(parts[s["id"]].content["success"] for s in digests):
+            if not optional_pair:
+                return None
+            return summary + "\nSHA-256 comparison unavailable. One or both digests are missing."
         same = versions[0] == versions[1]
         summary += "\nLF-normalized UTF-8 text " + ("matches." if same else "differs.")
     return summary
@@ -364,14 +370,14 @@ def tool_results(rows, activity, version, *, releasable=False, operations=()):
         required_done = counts["required_succeeded"] == counts["required_total"]
         if counts["steps_succeeded"] == len(steps):
             heading = "All requested results are available."
-            if activity.version == version:
-                delta = revision_delta(operations, parts)
-                if delta:
-                    lines.insert(0, delta)
         elif required_done:
             heading = "Required work is complete. Some optional results are unavailable."
         else:
             heading = "Required work is incomplete."
+        if required_done and activity.version == version:
+            delta = revision_delta(operations, parts)
+            if delta:
+                lines.insert(0, delta)
         outputs.insert(0, display(finals[0], "\n".join([heading, *lines]), required_done))
     return ReviewedResults(outputs, parts if finals else {})
 

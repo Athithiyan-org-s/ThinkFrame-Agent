@@ -27,7 +27,7 @@ def run_records(identity, intake, statuses):
     objective = dict(SCOPE, id=identity, version=version, cancelled_at=None, state="ready_for_planning", intake=intake)
     request = dict(SCOPE, objective_id=identity, id=identity, job_id=job, attempt=1, objective_version=version,
                    status="dispatched", job_state="succeeded", execution_status="executed",
-                   execution_success=not original, cancel_requested=False)
+                   execution_success=all(status == "completed" for status in statuses), cancel_requested=False)
     activity = dict(plan_id=plan, job_id=job, attempt=1, version=version, width=2, started_at=NOW,
                     deadline="2026-12-27T00:05:00Z", finished_at="2026-12-27T00:01:00Z", steps=[], events=[])
     snapshot = dict(SCOPE, id=identity, version=version, request=request, activity=activity, owner=False,
@@ -42,11 +42,11 @@ def run_records(identity, intake, statuses):
     for i, (item, status) in enumerate(zip(intake["deliverables"], statuses, strict=True)):
         key, tool = item["id"], item["operation"]["tool"]
         completed = status == "completed"
-        activity["steps"].append(dict(id=key, after=item["after"], required=True, retry=False, marked=completed,
+        activity["steps"].append(dict(id=key, after=item["after"], required=item["required"], retry=False, marked=completed,
             agent=f"agent_{plan[:8]}_{i}", tool=tool, status=status, duration_ms=i, tokens=0, vram_mb=0))
         if completed:
             snapshot["timeline"].append(dict(step=key, capability=tool, marked_at=NOW, outcome=status, duration_ms=i))
-        outcome = dict(required=True, success=completed, step_status=status)
+        outcome = dict(required=item["required"], success=completed, step_status=status)
         artifact = dict(base, artifact_kind="intermediate", id=str(uuid4()), content_digest=str(i)*64,
                         step_id=key, deliverable_id=key, content=dict(outcome, step_id=key, objective_version=version,
                             result=deepcopy(RESULTS[key]) if completed else None))
@@ -269,3 +269,31 @@ def test_live_progress_separates_dispatch_from_completed_work(records):
     assert "cancellation requested" in review(records)
     snapshot["activity"]["steps"][1]["after"] = []
     assert review(records).startswith("Combined results unavailable")
+
+
+def test_confirm_required_comparison_without_optional_digests_across_two_plans():
+    draft = SaveToolDraft(workspace_id=SPACE, id=ROOT, operation="save_tool_draft",
+                          task="revision_report_optional_sha256", original="a\nb", revised="b c d")
+    first = stored_intake(draft.submission().intake)
+    other = deepcopy(first)
+    other["instructions"] = f"Complete the remaining local tool outputs from objective {ROOT}."
+    other["deliverables"].pop(0)
+    other["deliverables"][-1]["after"] = ["revised"]
+    records = {ROOT: run_records(ROOT, first, ["completed", "failed", "skipped", "skipped", "skipped"]),
+               CHILD: run_records(CHILD, other, ["completed", "skipped", "skipped", "completed"])}
+    denied = {"original_sha256": "permission", "revised_sha256": "permission"}
+    records[ROOT][1]["recovery"]["actions"].update(denied)
+    records[CHILD][1]["recovery"] = dict(version=1, retained=["revised", "line_diff"], actions=denied, blocked={})
+    for _, snapshot, _ in records.values():
+        for step in snapshot["activity"]["steps"]:
+            if step["id"] in denied:
+                step.update(tool=None, agent=None)
+    overview = controls_for(records, ROOT)["remaining"]["overview"]
+    assert overview == controls_for(records, CHILD)["original"]["overview"]
+    assert "3 of 5 steps complete · 3 of 3 required" in overview
+    assert "Net change · +1 word" in overview and "SHA-256 comparison unavailable" in overview
+    assert "LF-normalized UTF-8 text" not in overview and "3 tool dispatches" in overview
+    # Skipped outputs still need their own matching records.
+    records[CHILD][2].pop(1)
+    assert controls_for(records, ROOT)["remaining"]["overview"].startswith("Combined results unavailable")
+    assert "original" not in controls_for(records, CHILD)

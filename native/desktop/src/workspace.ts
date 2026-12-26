@@ -733,14 +733,15 @@ function objectiveIntake(){
   const tools=document.createElement("details");root.append(tools);
   text(tools,"Local text tools","summary");
   const task=document.createElement("select");
-  for(const [key,title] of Object.entries({summary:"Counts and SHA-256",text_stats:"Counts",sha256:"SHA-256",line_diff:"Compare lines",revision_report:"Revision report (counts and line changes)",revision_report_sha256:"Revision report with SHA-256 for both versions"}))
+  for(const [key,title] of Object.entries({summary:"Counts and SHA-256",text_stats:"Counts",sha256:"SHA-256",line_diff:"Compare lines",revision_report:"Revision report (counts and line changes)",revision_report_sha256:"Revision report with SHA-256 for both versions",
+    revision_report_optional_sha256:"Revision report with optional SHA-256"}))
     task.append(new Option(title,key));
   text(tools,"Task","label").append(task);
   const original=document.createElement("textarea"),revised=document.createElement("textarea");
   original.maxLength=1024;revised.maxLength=990;
   text(tools,"Original text","label").append(original);
   const revision=text(tools,"Revised text","label");revision.append(revised);revision.hidden=true;
-  const compares=()=>["line_diff","revision_report","revision_report_sha256"].includes(task.value);
+  const compares=()=>["line_diff","revision_report","revision_report_sha256", "revision_report_optional_sha256"].includes(task.value);
   task.onchange=()=>{revision.hidden=!compares();};
   text(tools,"512 characters or 495 combined for comparison. Line endings use LF. Saving does not run tools.");
   const hint=text(tools,"");hint.setAttribute("role","status");

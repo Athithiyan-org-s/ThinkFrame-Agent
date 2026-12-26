@@ -44,6 +44,12 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Optional revision digests.** All five clients
+offer a local revision report with optional SHA-256. Counts and line
+changes remain required. Missing optional hashes no longer prevent this
+report from showing a verified comparison. The existing mandatory digest
+option retains all four prerequisites. See [scope and tests](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--optional-revision-digests).
+
 **2026-12-27 · In Progress · Sandbox permission review.** Before queuing,
 all five clients show dependency levels, blocked steps and required grant
 expiry. Changes to relevant grants invalidate prior confirmations. Workers
