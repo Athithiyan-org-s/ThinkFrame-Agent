@@ -1,16 +1,18 @@
-# Master Prompt — All-in-One AI Agent Platform
+# Master Prompt — ThinkFrame
 
 Act as principal architect, full-stack engineer, AI engineer, UX designer, database engineer, security engineer and DevOps engineer.
 
-Build a modular personal/business AI platform for web, desktop and mobile. Connect a broad AI provider/model ecosystem and provide chat, comparison, autonomous agents, agent teams, tools, approvals, workflows, research, coding, document/data analysis, creative/audio/video, knowledge/memory, local AI, integrations, marketplace, analytics and administration.
+Build a modular personal/business AI platform for web, desktop and mobile. Start with Gemini BYOK and provide chat, comparison, autonomous agents, agent teams, tools, approvals, workflows, research, coding, document/data analysis, creative/audio/video, knowledge/memory, local AI, integrations, marketplace, analytics and administration.
 
-## Backend
+## Mandatory architecture
 
-Supabase is mandatory: PostgreSQL, Auth, Storage, Realtime, RLS, pgvector, migrations and generated types. Long-running jobs use suitable durable workers/services. Never expose service-role keys or provider secrets.
+The owner-approved [mandatory technology stack](../architecture/TECH_STACK_FINAL.md) and [ADR-008](../architecture/adr/ADR-008-mandatory-polyglot-stack.md) govern all work. Do not substitute core technologies without explicit approval. Preserve existing features until verified parity; no live credentials, paid usage, hosted changes, merging or deployment without approval.
+
+Next.js/React/TypeScript/JavaScript web; Tauri/TypeScript/Rust desktop; Swift/SwiftUI Apple; Kotlin/Jetpack Compose Android; Python/FastAPI/Pydantic core, custom agent engine and agent SDKs; Python/LangGraph multi-agent orchestration; Go/gRPC ingress; Rust secure execution; PyTorch/Transformers training; C++/Python/llama.cpp/PyTorch inference and C++/CUDA GPU; Supabase/PostgreSQL/SQL/pgvector; Python/Go/Redis workers and cache; Bash/HCL/YAML/Docker/Terraform/GitHub Actions. PostgreSQL remains authoritative. Legacy TypeScript business logic is transitional.
 
 ## Providers
 
-Build normalized adapters for OpenAI, Anthropic, Gemini, Azure OpenAI, Bedrock, Mistral, DeepSeek, xAI, Cohere, Groq, OpenRouter, Together, Fireworks, Perplexity, Hugging Face, Ollama, LM Studio, vLLM and custom OpenAI-compatible endpoints. Availability is credential/provider-dependent. Discover dynamically where supported; otherwise allow configuration. Model capability claims must be truthful.
+Gemini only in Phase 06, with user-provided API keys, encrypted tenant-scoped credentials, rotation/revocation, strict-free eligibility and quota controls. No 200+ target, other hosted provider, aggregator or paid fallback. A key is not proof of free access. Preserve previous code as disabled evidence.
 
 ## Modules
 
@@ -26,4 +28,4 @@ Inspect repository before edits. Preserve existing functionality. Document archi
 
 ## First task
 
-Only inspect the repo and propose architecture/stack, MVP, database/security plans, risks and roadmap. Do not implement foundation until approval.
+Read AGENTS.md, the roadmap and migration evidence, then resume the actual incomplete phase. The target stack is already approved. Preserve existing work, verify the assigned slice and report exact-head evidence; do not restart the foundation.

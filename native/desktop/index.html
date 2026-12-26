@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ThinkFrame</title></head>
+<body>
+<main>
+  <h1>ThinkFrame</h1>
+  <p>Your AI workspace</p>
+  <details id="desk">
+    <summary>Native workspace</summary>
+    <p id="desk-host" class="hint">Checking the desktop API…</p>
+    <p id="desk-status" role="status"></p>
+    <fieldset id="desk-controls" disabled>
+      <div id="desk-signin">
+        <label>Email<input type="email" autocomplete="username" id="desk-email"></label>
+        <label>Password<input type="password" id="desk-password" autocomplete="current-password"></label>
+        <label><input type="checkbox" id="desk-persist"> Store the rotating session in the OS keyring</label>
+        <div class="actions"><button id="desk-login">Sign in</button><button id="desk-resume">Resume saved session</button></div>
+      </div>
+      <button id="desk-logout">Sign out and clear saved session</button>
+      <div id="desk-account" hidden>
+        <label>Workspace<select id="desk-space"></select></label>
+        <button id="desk-refresh">Reload workspaces</button>
+        <label>View<select id="desk-tab">
+          <option>Objectives</option><option>Local chat</option><option>Hosted chat</option><option>Activity</option><option>Approvals</option>
+          <option>Knowledge</option><option>Workflows</option><option>Schedules</option><option>Integrations</option><option>Studios</option>
+          <option>Marketplace</option><option>Private media</option><option>Training</option><option>Administration</option>
+        </select></label>
+        <label><input type="checkbox" id="desk-watch"> Notify me about local run changes while open</label>
+        <p role="status" id="desk-notice"></p>
+        <div id="desk-page"></div>
+        <div id="desk-result" aria-live="polite"></div>
+      </div>
+    </fieldset>
+  </details>
+  <p id="status" role="status">Checking workspace configuration…</p>
+  <label for="surface">Destination</label>
+  <select id="surface"><option value="home">Workspace</option><option value="local">Local AI and runs</option>
+    <option value="agents">Agent Studio</option><option value="approvals">Approvals</option>
+    <option value="chat">Chat and objective routing</option>
+    <option value="compare">Compare responses</option>
+    <option value="knowledge">Knowledge</option>
+    <option value="workflows">Workflows</option>
+    <option value="media">Media</option>
+    <option value="research">Research Studio</option>
+    <option value="coding">Coding Studio</option>
+    <option value="documents">Documents Studio</option>
+    <option value="data">Data Studio</option>
+    <option value="creative">Creative Studio</option>
+    <option value="integrations">Integrations</option>
+    <option value="activity">Workspace activity</option>
+    <option value="models">Model Hub</option>
+    <option value="team">Team</option>
+    <option value="agent-teams">Agent teams</option>
+    <option value="workspaces">Switch workspaces</option>
+    <option value="ai-settings">Gemini connection</option>
+    <option value="profile">My profile</option>
+    <option value="account-settings">Account settings</option>
+    <option value="settings">Settings</option>
+  </select>
+  <p class="hint">Opening a destination replaces the current workspace page. Save your work first.</p>
+  <button id="open" disabled>Open workspace</button>
+  <p class="hint">The workspace opens in a restricted webview. It has no native filesystem or shell bridge.</p>
+  <details>
+    <summary>Clear local workspace data</summary>
+    <p>Sign out in the workspace first to revoke your server session. This closes the open workspace and clears browsing data for the app, including cookies and unsaved web drafts. Secure launcher preferences are separate.</p>
+    <label><input id="confirm-clear" type="checkbox"> I have saved my work and want to clear local browsing data.</label>
+    <button id="clear-workspace" disabled>Clear data and close workspace</button>
+    <p role="status" id="clear-status"></p>
+  </details>
+  <section aria-labelledby="settings-title">
+    <h2 id="settings-title">Launcher appearance</h2>
+    <label for="theme">Theme</label>
+    <select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+    <label for="font-size">Text size</label>
+    <select id="font-size"><option value="14">Small</option><option value="16" selected>Default</option><option value="18">Large</option><option value="20">Extra large</option></select>
+    <div class="actions"><button id="save-prefs">Save device preferences</button><button id="reset-prefs">Reset saved preferences</button></div>
+    <p id="prefs-status" role="status">Preferences are stored only through the operating system secure store.</p>
+  </section>
+  <section aria-labelledby="updates-title">
+    <h2 id="updates-title">Application updates</h2>
+    <p id="update-status" role="status">Checking whether signed updates are configured.</p>
+    <button id="check-update" disabled>Check for update</button>
+    <div id="install-panel" hidden>
+      <p>Save your work and close the workspace window before installing.</p>
+      <label><input type="checkbox" id="confirm-update"> I have saved my work and want to install this release.</label>
+      <button id="install-update" disabled>Install signed update</button>
+    </div>
+  </section>
+  <section aria-labelledby="draft-title">
+    <h2 id="draft-title">Local text draft</h2>
+    <p class="hint">Open a text, Markdown or CSV file up to 32 KiB with the system file chooser. Import stays local. You can copy text to the native knowledge editor and explicitly submit it.</p>
+    <label for="file">Choose a local file</label>
+    <input id="file" type="file" accept=".txt,.md,.markdown,.csv,text/plain,text/markdown,text/csv">
+    <p id="file-status" role="status">No file selected.</p>
+    <label for="draft">Local draft text</label>
+    <textarea id="draft" rows="8" maxlength="32768" spellcheck="false" autocomplete="off"></textarea>
+    <div class="actions"><button id="select-draft" disabled>Select text</button><button id="clear-draft">Clear draft</button></div>
+    <p class="hint">Select and copy text using your operating system's normal clipboard controls. Review the contents before pasting into any workspace or hosted model.</p>
+  </section>
+</main>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

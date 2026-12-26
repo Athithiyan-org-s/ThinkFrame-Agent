@@ -1,0 +1,8 @@
+FROM python:3.11-slim
+WORKDIR /app
+RUN python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.6.0 && \
+    python -m pip install --no-cache-dir mergekit==0.1.4
+COPY merge_job.py provenance.py select_bundle.py promote.py ./
+ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 HOME=/tmp PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=4
+USER 65532:65532
+ENTRYPOINT ["python","/app/merge_job.py"]

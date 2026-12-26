@@ -1,0 +1,172 @@
+# Local development only: host networking keeps all preview services on loopback.
+# Requires Linux Docker or opt-in host networking on supported Docker Desktop.
+# Use the local Supabase stack; no hosted changes are made.
+name: thinkframe
+services:
+  core:
+    build:
+      context: ./apps/core-api
+      dockerfile: Dockerfile
+    command: ["python", "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8000", "--no-access-log", "--no-proxy-headers"]
+    environment:
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_PUBLIC_KEY: ${SUPABASE_PUBLIC_KEY:-}
+      PYTHON_WORKSPACE_READS_ENABLED: ${PYTHON_WORKSPACE_READS_ENABLED:-true}
+      PYTHON_ACTIVE_WORKSPACE_ENABLED: ${PYTHON_ACTIVE_WORKSPACE_ENABLED:-true}
+      PYTHON_ACTIVITY_READS_ENABLED: ${PYTHON_ACTIVITY_READS_ENABLED:-true}
+      PYTHON_DASHBOARD_READS_ENABLED: ${PYTHON_DASHBOARD_READS_ENABLED:-true}
+      PYTHON_ORG_ACTIVITY_READS_ENABLED: ${PYTHON_ORG_ACTIVITY_READS_ENABLED:-true}
+      PYTHON_USAGE_READS_ENABLED: ${PYTHON_USAGE_READS_ENABLED:-true}
+      PYTHON_CORE_WRITES_ENABLED: ${PYTHON_CORE_WRITES_ENABLED:-false}
+      PYTHON_WORKSPACE_MUTATIONS_ENABLED: ${PYTHON_WORKSPACE_MUTATIONS_ENABLED:-false}
+      PYTHON_AVATAR_MUTATIONS_ENABLED: ${PYTHON_AVATAR_MUTATIONS_ENABLED:-false}
+      PYTHON_INVITATIONS_ENABLED: ${PYTHON_INVITATIONS_ENABLED:-false}
+      PYTHON_INVITATION_EMAIL_MODE: preview
+      PYTHON_INVITATION_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://127.0.0.1:3000}
+      PYTHON_MODEL_HUB_ENABLED: "false"
+      PYTHON_GEMINI_BYOK_ENABLED: "true"
+      THINKFRAME_APPROVALS_ENABLED: ${THINKFRAME_APPROVALS_ENABLED:-false}
+      PYTHON_VAULT_RUNTIME_ENABLED: "false"
+      PYTHON_SEMANTIC_KNOWLEDGE_ENABLED: ${PYTHON_SEMANTIC_KNOWLEDGE_ENABLED:-false}
+      AI_EMBEDDING_MODEL_REVISION: ${AI_EMBEDDING_MODEL_REVISION:-}
+      AI_EMBEDDING_MODEL_MANIFEST_SHA256: ${AI_EMBEDDING_MODEL_MANIFEST_SHA256:-}
+      PYTHON_OFFLINE_EXECUTION_ENABLED: "false"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=6).close()"]
+      interval: 15s
+      timeout: 8s
+      retries: 4
+    network_mode: host
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      target: development
+    network_mode: host
+    depends_on:
+      core:
+        condition: service_healthy
+    environment:
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://127.0.0.1:3000}
+      NEXT_PUBLIC_SUPABASE_URL: ${SUPABASE_URL:-}
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${SUPABASE_PUBLIC_KEY:-}
+      THINKFRAME_PYTHON_PRIMARY: "true"
+      PYTHON_CORE_URL: http://127.0.0.1:8000
+      PYTHON_WORKSPACE_READS_ENABLED: ${PYTHON_WORKSPACE_READS_ENABLED:-true}
+      PYTHON_ACTIVE_WORKSPACE_ENABLED: ${PYTHON_ACTIVE_WORKSPACE_ENABLED:-true}
+      PYTHON_ACTIVITY_READS_ENABLED: ${PYTHON_ACTIVITY_READS_ENABLED:-true}
+      PYTHON_DASHBOARD_READS_ENABLED: ${PYTHON_DASHBOARD_READS_ENABLED:-true}
+      PYTHON_ORG_ACTIVITY_READS_ENABLED: ${PYTHON_ORG_ACTIVITY_READS_ENABLED:-true}
+      PYTHON_USAGE_READS_ENABLED: ${PYTHON_USAGE_READS_ENABLED:-true}
+      PYTHON_CORE_WRITES_ENABLED: ${PYTHON_CORE_WRITES_ENABLED:-false}
+      PYTHON_WORKSPACE_MUTATIONS_ENABLED: ${PYTHON_WORKSPACE_MUTATIONS_ENABLED:-false}
+      PYTHON_AVATAR_MUTATIONS_ENABLED: ${PYTHON_AVATAR_MUTATIONS_ENABLED:-false}
+      PYTHON_INVITATIONS_ENABLED: ${PYTHON_INVITATIONS_ENABLED:-false}
+      PYTHON_SEMANTIC_KNOWLEDGE_ENABLED: ${PYTHON_SEMANTIC_KNOWLEDGE_ENABLED:-false}
+      PYTHON_GEMINI_BYOK_ENABLED: "true"
+      THINKFRAME_APPROVALS_ENABLED: ${THINKFRAME_APPROVALS_ENABLED:-false}
+      PYTHON_OFFLINE_EXECUTION_ENABLED: "false"
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+  gateway:
+    build:
+      context: ./services/api-gateway
+    network_mode: host
+    depends_on: [core]
+    environment:
+      THINKFRAME_GATEWAY_UPSTREAM: http://127.0.0.1:8000
+      THINKFRAME_GATEWAY_LISTEN: 127.0.0.1:8080
+      THINKFRAME_GATEWAY_WRITES_ENABLED: ${THINKFRAME_GATEWAY_WRITES_ENABLED:-false}
+      THINKFRAME_GATEWAY_STREAMS_ENABLED: ${THINKFRAME_GATEWAY_STREAMS_ENABLED:-false}
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+
+  embeddings:
+    profiles: ["semantic"]
+    init: true
+    build:
+      context: ./apps/core-api
+      dockerfile: Dockerfile.semantic
+    network_mode: host
+    environment:
+      AI_EMBEDDING_MODEL_REVISION: ${AI_EMBEDDING_MODEL_REVISION:-}
+      AI_EMBEDDING_MODEL_MANIFEST_SHA256: ${AI_EMBEDDING_MODEL_MANIFEST_SHA256:-}
+      AI_EMBEDDING_MODEL_DIR: /models/${AI_EMBEDDING_MODEL_REVISION:-unconfigured}
+      AI_EMBEDDING_MODEL_MANIFEST_FILE: /run/thinkframe/embedding-manifest.json
+      THINKFRAME_EMBEDDING_STARTUP_SECONDS: ${THINKFRAME_EMBEDDING_STARTUP_SECONDS:-20}
+      THINKFRAME_EMBEDDING_REQUEST_SECONDS: ${THINKFRAME_EMBEDDING_REQUEST_SECONDS:-25}
+      THINKFRAME_EMBEDDING_CPU_SECONDS: ${THINKFRAME_EMBEDDING_CPU_SECONDS:-120}
+      THINKFRAME_EMBEDDING_MEMORY_MIB: ${THINKFRAME_EMBEDDING_MEMORY_MIB:-3584}
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+    volumes:
+      - type: bind
+        source: ${AI_EMBEDDING_MODEL_DIR:-./.local-models/unconfigured}
+        target: /models/${AI_EMBEDDING_MODEL_REVISION:-unconfigured}
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${AI_EMBEDDING_MODEL_MANIFEST_FILE:-./.local-models/embedding-manifest.json}
+        target: /run/thinkframe/embedding-manifest.json
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=128m"]
+    mem_limit: 4g
+    cpus: 2
+    pids_limit: 64
+    stop_grace_period: 30s
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+  knowledge-worker:
+    profiles: ["semantic"]
+    build:
+      context: ./apps/core-api
+      dockerfile: Dockerfile
+    command: ["python", "-m", "semantic_worker"]
+    network_mode: host
+    depends_on: [embeddings, core]
+    environment:
+      PYTHON_SEMANTIC_KNOWLEDGE_ENABLED: "true"
+      PYTHON_OFFLINE_EXECUTION_ENABLED: "false"
+      AI_EMBEDDING_MODEL_REVISION: ${AI_EMBEDDING_MODEL_REVISION:-}
+      AI_EMBEDDING_MODEL_MANIFEST_SHA256: ${AI_EMBEDDING_MODEL_MANIFEST_SHA256:-}
+      THINKFRAME_KNOWLEDGE_WORKER_SUPABASE_URL: ${THINKFRAME_KNOWLEDGE_WORKER_SUPABASE_URL:-}
+      THINKFRAME_KNOWLEDGE_WORKER_SERVICE_ROLE_KEY: ${THINKFRAME_KNOWLEDGE_WORKER_SERVICE_ROLE_KEY:-}
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+  maintenance:
+    profiles: ["maintenance"]
+    build:
+      context: ./apps/core-api
+      dockerfile: Dockerfile.maintenance
+    command: ["python", "-m", "uvicorn", "maintenance_api:app", "--host", "127.0.0.1", "--port", "8020", "--no-access-log", "--no-proxy-headers"]
+    network_mode: host
+    environment:
+      PYTHON_MAINTENANCE_SUPABASE_URL: ${PYTHON_MAINTENANCE_SUPABASE_URL:-}
+      PYTHON_MAINTENANCE_SERVICE_ROLE_KEY: ${PYTHON_MAINTENANCE_SERVICE_ROLE_KEY:-}
+      PYTHON_AVATAR_CLEANUP_ENABLED: "false"
+      PYTHON_AI_RECOVERY_ENABLED: "false"
+      PYTHON_DURABLE_REAPER_ENABLED: "false"
+      PYTHON_CATALOG_MAINTENANCE_ENABLED: "false"
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"

@@ -1,0 +1,23 @@
+# Extend the existing private maintenance profile. No operation runs at startup.
+services:
+  maintenance:
+    environment:
+      PYTHON_MAINTENANCE_SERVICE_ROLE_KEY: ""
+      PYTHON_MAINTENANCE_SERVICE_ROLE_KEY_FILE: /run/secrets/knowledge-maintenance-role
+      THINKFRAME_KNOWLEDGE_RETENTION_ENABLED: ${THINKFRAME_KNOWLEDGE_RETENTION_ENABLED:-false}
+      THINKFRAME_KNOWLEDGE_RETENTION_SECRET_FILE: /run/secrets/knowledge-retention
+    volumes:
+      - type: bind
+        source: ${THINKFRAME_KNOWLEDGE_MAINTENANCE_ROLE_FILE:-./.local-runtime/knowledge-maintenance-role}
+        target: /run/secrets/knowledge-maintenance-role
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${THINKFRAME_KNOWLEDGE_RETENTION_SECRET_FILE:-./.local-runtime/knowledge-retention-key}
+        target: /run/secrets/knowledge-retention
+        read_only: true
+        bind:
+          create_host_path: false
+    mem_limit: 256m
+    pids_limit: 32

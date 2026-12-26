@@ -1,0 +1,19 @@
+# Explicit opt-in read-only mount of a separately approved epoch checkpoint.
+# Merge with compose.training.yaml for CPU or CUDA; no training starts here.
+services:
+  train-cpu:
+    volumes:
+      - type: bind
+        source: ${THINKFRAME_TRAIN_RESUME_DIR:?Select an approved immutable checkpoint directory}
+        target: /inputs/resume
+        read_only: true
+        bind:
+          create_host_path: false
+  train-cuda:
+    volumes:
+      - type: bind
+        source: ${THINKFRAME_TRAIN_RESUME_DIR:?Select an approved immutable checkpoint directory}
+        target: /inputs/resume
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1,0 +1,53 @@
+# Optional Linux/host Docker profiles; provision the two socket directories
+# owned by UID 65532 and mode 0700 before starting. No Docker socket access.
+services:
+  core:
+    build:
+      args:
+        INCLUDE_REDIS: "true"
+    environment:
+      THINKFRAME_REDIS_ENABLED: ${THINKFRAME_REDIS_ENABLED:-false}
+      THINKFRAME_REDIS_NAMESPACE: ${THINKFRAME_REDIS_NAMESPACE:-local}
+      THINKFRAME_REDIS_CACHE_REVISION: ${THINKFRAME_REDIS_CACHE_REVISION:-}
+      THINKFRAME_RUST_TOOLS_ENABLED: ${THINKFRAME_RUST_TOOLS_ENABLED:-false}
+    volumes:
+      - ${THINKFRAME_REDIS_SOCKET_DIR:-./.local-runtime/redis}:/run/thinkframe/redis:ro
+      - ${THINKFRAME_TOOL_SOCKET_DIR:-./.local-runtime/tools}:/run/thinkframe/tools:ro
+  knowledge-worker:
+    build:
+      args:
+        INCLUDE_REDIS: "true"
+    environment:
+      THINKFRAME_REDIS_ENABLED: ${THINKFRAME_REDIS_ENABLED:-false}
+      THINKFRAME_REDIS_NAMESPACE: ${THINKFRAME_REDIS_NAMESPACE:-local}
+    volumes:
+      - ${THINKFRAME_REDIS_SOCKET_DIR:-./.local-runtime/redis}:/run/thinkframe/redis:ro
+  redis:
+    profiles: ["coordination"]
+    image: redis:7.4.7-alpine
+    user: "65532:65532"
+    network_mode: none
+    command: ["redis-server", "--port", "0", "--unixsocket", "/run/thinkframe/redis/redis.sock", "--unixsocketperm", "600", "--save", "", "--appendonly", "no", "--maxmemory", "16mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - ${THINKFRAME_REDIS_SOCKET_DIR:-./.local-runtime/redis}:/run/thinkframe/redis
+    read_only: true
+    tmpfs: ["/tmp", "/data"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    pids_limit: 64
+  tool-sandbox:
+    profiles: ["tools"]
+    build:
+      context: ./services/tool-sandbox
+      dockerfile: Dockerfile
+    network_mode: none
+    user: "65532:65532"
+    volumes:
+      - ${THINKFRAME_TOOL_SOCKET_DIR:-./.local-runtime/tools}:/run/thinkframe/tools
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    pids_limit: 16
+    cpus: 0.5

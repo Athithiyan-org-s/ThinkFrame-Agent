@@ -1,10 +1,12 @@
-# Implementation Prompt Library
+# ThinkFrame implementation prompt library
 
-Execute prompts one phase at a time. Inspect repository state before each phase. Start with Master Prompt and Phase 00. Review/approve architecture before coding. Require implementation, tests, build/lint, documentation and progress update for each phase. Use feature branches and PR review where practical.
+The owner-approved [mandatory technology stack](../architecture/TECH_STACK_FINAL.md) and [ADR-008](../architecture/adr/ADR-008-mandatory-polyglot-stack.md) govern all work. Do not substitute core technologies without explicit approval. Preserve existing features until verified parity; no live credentials, paid usage, hosted changes, merging or deployment without approval.
 
-- [Master Prompt](master.md)
-- [Phases 00–06](phases-00-06.md)
-- [Phases 07–13](phases-07-13.md)
-- [Phases 14–21](phases-14-21.md)
+Use the [prompt-stage checklist](../PROMPT-STAGE-CHECKLIST.md). Both phase groupings contain identical instructions for the same phase. Run each phase once.
 
-Routine work should be autonomous. Ask the owner only for credentials, destructive actions, paid services, deployment/publication, significant architecture changes, or genuine ambiguity. Never claim checks passed unless they were run.
+- [Master prompt](MASTER.md)
+- [Phases 00–07](PHASES-00-07.md)
+- [Phases 08–15](PHASES-08-15.md)
+- [Phases 16–21](PHASES-16-21.md)
+
+Compatibility entry points: [00–06](phases-00-06.md), [07–13](phases-07-13.md), [14–21](phases-14-21.md).

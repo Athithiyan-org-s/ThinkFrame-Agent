@@ -1,0 +1,10 @@
+{
+  "identifier": "launcher",
+  "description": "Local launcher only; no remote workspace IPC capability.",
+  "windows": [
+    "launcher"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}

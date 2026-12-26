@@ -1,0 +1,102 @@
+# Opt-in managed training. No profile, dataset or model is downloaded or
+# activated. Use an independently reviewed immutable registry and file mounts.
+services:
+  core:
+    environment:
+      THINKFRAME_TRAINING_ENABLED: ${THINKFRAME_TRAINING_ENABLED:-false}
+  web:
+    environment:
+      THINKFRAME_TRAINING_ENABLED: ${THINKFRAME_TRAINING_ENABLED:-false}
+  training-worker:
+    profiles: ["managed-training"]
+    build:
+      context: ./apps/core-api
+      args:
+        INCLUDE_REDIS: "true"
+    command: ["python", "-m", "training_worker"]
+    network_mode: host
+    environment:
+      THINKFRAME_TRAINING_ENABLED: ${THINKFRAME_TRAINING_ENABLED:-false}
+      THINKFRAME_TRAINING_REGISTRY_SHA256: ${THINKFRAME_TRAINING_REGISTRY_SHA256:-}
+      THINKFRAME_LOCAL_WORKER_SUPABASE_URL: ${THINKFRAME_LOCAL_WORKER_SUPABASE_URL:-}
+      THINKFRAME_LOCAL_WORKER_SERVICE_ROLE_KEY_FILE: /run/secrets/training-worker
+      THINKFRAME_REDIS_ENABLED: ${THINKFRAME_REDIS_ENABLED:-false}
+      THINKFRAME_REDIS_NAMESPACE: ${THINKFRAME_REDIS_NAMESPACE:-local}
+    volumes:
+      - type: bind
+        source: ${THINKFRAME_TRAINING_REGISTRY:-./.local-models/training-registry.json}
+        target: /run/thinkframe/training.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${THINKFRAME_TRAINING_SOCKET_DIR:-./.local-runtime/training-socket}
+        target: /run/thinkframe/training
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${THINKFRAME_TRAINING_WORKER_SECRET:-./.local-runtime/training-worker-key}
+        target: /run/secrets/training-worker
+        read_only: true
+        bind:
+          create_host_path: false
+      - ${THINKFRAME_REDIS_SOCKET_DIR:-./.local-runtime/redis}:/run/thinkframe/redis:ro
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 32
+    restart: on-failure:3
+  training-supervisor:
+    profiles: ["managed-training"]
+    build:
+      context: ./services/model-training
+      args:
+        TORCH_VARIANT: cpu
+    entrypoint: ["python", "/app/training_server.py"]
+    network_mode: none
+    init: true
+    environment:
+      THINKFRAME_TRAINING_REGISTRY_SHA256: ${THINKFRAME_TRAINING_REGISTRY_SHA256:-}
+      THINKFRAME_TRAINING_DEVICE: cpu
+      THINKFRAME_TRAINING_HOST_MEMORY_MIB: ${THINKFRAME_TRAINING_HOST_MEMORY_MIB:-12288}
+      THINKFRAME_TRAINING_STORAGE_ROOT_BYTES: ${THINKFRAME_TRAINING_STORAGE_ROOT_BYTES:-34359738368}
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      TOKENIZERS_PARALLELISM: "false"
+    volumes:
+      - type: bind
+        source: ${THINKFRAME_TRAINING_REGISTRY:-./.local-models/training-registry.json}
+        target: /run/thinkframe/training.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${THINKFRAME_TRAINING_PROFILE_DIR:-./.local-models/training-profiles}
+        target: /inputs/profiles
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${THINKFRAME_TRAINING_SOCKET_DIR:-./.local-runtime/training-socket}
+        target: /run/thinkframe/training
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${THINKFRAME_TRAINING_OUTPUT_DIR:-./.local-runtime/training-managed-output}
+        target: /outputs
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=256m"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${THINKFRAME_TRAINING_HOST_MEMORY_MIB:-12288}m
+    cpus: 4
+    pids_limit: 128
+    stop_grace_period: 10s
+    ulimits:
+      core: 0
+    restart: on-failure:3

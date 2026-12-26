@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { NextResponse } from 'next/server';
+import { pythonInvitationRequest } from '@/server/python-invitations';
 import {
   deliverInvitation,
   isInvitationEmailConfigured,
@@ -52,6 +53,12 @@ export async function POST(request: Request, context: Context) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   const { workspaceId, invitationId } = await context.params;
+  const python = await pythonInvitationRequest(supabase, user.id, {
+    operation: 'resend',
+    workspaceId,
+    invitationId,
+  });
+  if (python) return python;
   const { data: invitation, error: lookupError } = await supabase
     .from('invitations')
     .select('id, invited_email, role, expires_at')

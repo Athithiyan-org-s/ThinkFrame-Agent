@@ -1,14 +1,17 @@
 'use client';
 import Link from 'next/link';
 import { BrandLink } from '@/components/brand/brand-link';
-import { useState } from 'react';
-import { createSupabaseBrowserClient } from '@/server/supabase/browser';
+import { useEffect, useState } from 'react';
+import { submitAuth } from '@/lib/browser-auth';
 export default function Reset() {
   const [pw, setPw] = useState(''),
     [confirm, setConfirm] = useState(''),
     [err, setErr] = useState(''),
     [msg, setMsg] = useState(''),
     [busy, setBusy] = useState(false);
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => setHydrated(true), []);
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setErr('');
@@ -22,16 +25,7 @@ export default function Reset() {
     }
     setBusy(true);
     try {
-      const s = createSupabaseBrowserClient();
-      const {
-        data: { session },
-      } = await s.auth.getSession();
-      if (!session) {
-        setErr('Recovery session expired. Request a new link.');
-        return;
-      }
-      const { error } = await s.auth.updateUser({ password: pw });
-      if (error) throw error;
+      await submitAuth({ action: 'reset', password: pw });
       setMsg('Password changed successfully.');
     } catch (x) {
       setErr(x instanceof Error ? x.message : 'Reset failed.');
@@ -44,7 +38,11 @@ export default function Reset() {
       <section className="auth-card">
         <BrandLink />
         <h1>New password</h1>
-        <form className="auth-form" onSubmit={submit}>
+        <form
+          className="auth-form"
+          onSubmit={submit}
+          data-auth-hydrated={hydrated ? 'true' : 'false'}
+        >
           <label>
             Password
             <input
@@ -74,7 +72,7 @@ export default function Reset() {
               {msg}
             </p>
           )}
-          <button className="primary" disabled={busy}>
+          <button className="primary" disabled={!hydrated || busy}>
             {busy ? 'Saving…' : 'Update password'}
           </button>
         </form>

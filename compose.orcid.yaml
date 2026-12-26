@@ -1,0 +1,17 @@
+services:
+  core:
+    environment:
+      THINKFRAME_ORCID_ENABLED: ${THINKFRAME_ORCID_ENABLED:-false}
+      THINKFRAME_ORCID_CALLBACK: ${THINKFRAME_ORCID_CALLBACK:-}
+      THINKFRAME_ORCID_CLIENT_ID: ${THINKFRAME_ORCID_CLIENT_ID:-}
+      THINKFRAME_ORCID_CLIENT_SECRET_FILE: /run/secrets/orcid-client
+      THINKFRAME_ORCID_DSN_FILE: /run/secrets/orcid-broker
+      THINKFRAME_ORCID_CURSOR_SECRET_FILE: /run/secrets/orcid-cursor
+    secrets: [orcid-client, orcid-broker, orcid-cursor]
+secrets:
+  orcid-client:
+    file: ${THINKFRAME_ORCID_CLIENT_HOST_FILE:?Provide a restricted ORCID client secret file}
+  orcid-broker:
+    file: ${THINKFRAME_ORCID_BROKER_HOST_FILE:?Provide the dedicated ORCID broker DSN file}
+  orcid-cursor:
+    file: ${THINKFRAME_ORCID_CURSOR_HOST_FILE:?Provide a dedicated URL-safe ORCID cursor signing secret file}

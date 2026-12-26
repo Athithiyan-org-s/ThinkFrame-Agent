@@ -1,4 +1,8 @@
+import { pythonPrimary, pythonUnavailable } from '@/server/python-primary';
 import { NextResponse } from 'next/server';
+import { readMutationBody } from '@/server/python-json';
+import { updatePythonWorkspaceSettings } from '@/server/workspaces/python-mutations';
+import { readPythonWorkspaceDetail } from '@/server/workspaces/python-reads';
 import { createSupabaseServerClient } from '@/server/supabase/server';
 type Context = { params: Promise<{ workspaceId: string }> };
 
@@ -10,6 +14,19 @@ export async function GET(_request: Request, context: Context) {
   if (!user)
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   const { workspaceId } = await context.params;
+  if (process.env.PYTHON_WORKSPACE_READS_ENABLED === 'true') {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (!session || session.user.id !== user.id)
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    return readPythonWorkspaceDetail(
+      process.env.PYTHON_CORE_URL ?? '',
+      session.access_token,
+      workspaceId,
+    );
+  }
+  if (pythonPrimary()) return pythonUnavailable();
   const { data: workspace, error } = await supabase
     .from('workspaces')
     .select('id,name,kind,organization_id,created_by,updated_at')
@@ -54,6 +71,23 @@ export async function PATCH(request: Request, context: Context) {
   if (!user)
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   const { workspaceId } = await context.params;
+  if (process.env.PYTHON_WORKSPACE_MUTATIONS_ENABLED === 'true') {
+    const {
+      data: { session },
+      error,
+    } = await supabase.auth.getSession();
+    if (error || !session || session.user.id !== user.id)
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const input = await readMutationBody(request);
+    if (!input.ok) return input.response;
+    return updatePythonWorkspaceSettings(
+      process.env.PYTHON_CORE_URL ?? '',
+      session.access_token,
+      workspaceId,
+      input.body,
+    );
+  }
+  if (pythonPrimary()) return pythonUnavailable();
   const body = await request.json().catch(() => null);
   if (!body || typeof body.workspaceName !== 'string')
     return NextResponse.json(

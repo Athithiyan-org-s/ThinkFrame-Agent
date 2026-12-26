@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { BrandLink } from '@/components/brand/brand-link';
 import { useEffect, useState } from 'react';
-import { createSupabaseBrowserClient } from '@/server/supabase/browser';
+import { submitAuth } from '@/lib/browser-auth';
 import { safeNextPath } from '@/server/auth-redirect';
 
 export default function Login() {
@@ -22,12 +22,7 @@ export default function Login() {
     setError('');
 
     try {
-      const supabase = createSupabaseBrowserClient();
-      const { error: signInError } = await supabase.auth.signInWithPassword({
-        email: email.trim().toLowerCase(),
-        password,
-      });
-      if (signInError) throw signInError;
+      await submitAuth({ action: 'login', email, password });
 
       const requested = new URLSearchParams(window.location.search).get('next');
       window.location.assign(safeNextPath(requested));
@@ -75,6 +70,7 @@ export default function Login() {
             </button>
           </label>
           <Link href="/forgot-password">Forgot password?</Link>
+          <Link href="/auth/resend">Resend verification email</Link>
           {error && (
             <p className="notice error" role="alert">
               {error}

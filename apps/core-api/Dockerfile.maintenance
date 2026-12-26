@@ -1,0 +1,9 @@
+FROM python:3.13-slim
+WORKDIR /app
+COPY requirements.txt .
+RUN python -m pip install --no-cache-dir -r requirements.txt
+COPY maintenance_api.py api_contracts.py worker_secret.py catalog_publication.py model_hub.py catalog_support.py deepseek_catalog.py gemini_catalog.py openrouter_catalog.py provider_catalog.py provider_contracts.py catalog_routes.py catalog_vault.py provider_gateway.py ./
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+USER 65532:65532
+EXPOSE 8020
+CMD ["python", "-m", "uvicorn", "maintenance_api:app", "--host", "0.0.0.0", "--port", "8020", "--no-access-log", "--no-proxy-headers"]

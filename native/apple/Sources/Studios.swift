@@ -1,0 +1,274 @@
+import SwiftUI
+
+struct StudioReply: Decodable {
+    struct Document: Decodable {
+        let document_id: UUID
+        let ordinal: Int
+        let revision: String
+    }
+    struct Profile: Decodable {
+        struct Field: Decodable {
+            let name: String
+            let missing, numeric, other: Int
+            let mean: String?
+        }
+        let rows:Int
+        let columns:[Field]
+    }
+    struct Citation:Decodable {
+        struct Record:Decodable {
+            let doi,title,snapshot:String
+            let authors,publisher:String?
+            let year:Int?
+        }
+        let data:Record
+        let tool,agent:String
+        let invocation_id:UUID
+    }
+    let tool_activity:Citation?
+    let result:ChatReply
+    let documents:[Document]
+    let memory_ids:[UUID]
+    let data_profile:Profile?
+}
+
+struct StudioAsset: Decodable {
+    struct Content:Decodable { let studio,text:String }
+    let id,workspace_id,actor_id: UUID
+    let title,project,kind:String
+    let revision:Int
+    let content:Content
+    var key:String { id.uuidString + String(revision) }
+}
+
+struct Studios: View {
+    let api:NativeAPI
+    let workspace:UUID
+    private let choices=["research","coding","documents","data","creative"]
+    @State private var studio="research"
+    @State private var prompt=""
+    @State private var csv=""
+    @State private var doi=""
+    @State private var useDataCite=false
+    @State private var confirmCitation=false
+    @State private var documents=false
+    @State private var reply:StudioReply?
+    @State private var draft=""
+    @State private var title=""
+    @State private var project=""
+    @State private var origin:StudioAsset?
+    @State private var versions:[StudioAsset]=[]
+    @State private var offset=0
+    @State private var history:UUID?
+    @State private var busy=false
+    @State private var notice=""
+    @State private var opening:StudioAsset?
+    @State private var deliveryHost:String?
+    @State private var deliveryActions:[String]=[]
+    @State private var deliveryEffect=""
+    @State private var objectiveID=""
+    @State private var agentID="answer"
+    @State private var confirmDelivery=false
+    private var canSave:Bool {
+        !draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && draft.utf8.count<=12000 &&
+        (1...80).contains(project.count) && (1...100).contains(title.count)
+    }
+    var body:some View {
+        Form {
+            Section("Local studio") {
+                if busy { ProgressView() }
+                if !notice.isEmpty { Text(notice) }
+                Picker("Studio",selection:$studio){
+                    ForEach(choices,id:\.self){ Text($0.capitalized).tag($0) }
+                }.onChange(of:studio){_,_ in documents=false;reply=nil;doi="" }
+                TextField("Objective",text:$prompt,axis:.vertical).lineLimit(3...8)
+                if studio=="data" {
+                    TextField("CSV with headers",text:$csv,axis:.vertical).lineLimit(3...12)
+                    Text("Up to 250 rows and 12 columns. The local model receives the computed profile.").font(.caption)
+                } else { Toggle("Search authorized documents",isOn:$documents) }
+                if studio=="research" {
+                    if Bundle.main.object(forInfoDictionaryKey:"ThinkFrameORCID") as? String == "true" {
+                        ResearcherWorks(api:api,workspace:workspace,doi:$doi).id(workspace).disabled(busy)
+                    }
+                    Picker("Metadata provider",selection:$useDataCite) {
+                        Text("Crossref").tag(false)
+                        Text("DataCite").tag(true)
+                    }
+                    TextField("Optional public DOI",text:$doi).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Text("Private document retrieval cannot be combined with a public lookup. Only the DOI is sent externally.").font(.caption)
+                }
+                Button(doi.isEmpty ? "Run locally":"Review public lookup") {
+                    if doi.isEmpty { Task { await run() } }
+                    else { confirmCitation=true }
+                }.alert(useDataCite ? "Authorize one DataCite lookup?" : "Authorize one Crossref lookup?",isPresented:$confirmCitation){
+                    Button("Authorize"){ Task { await run() } }
+                    Button("Cancel",role:.cancel){}
+                }message:{Text("Send "+doi+" for bibliographic metadata for this answer only.")}
+                .disabled(!doi.isEmpty && (documents || studio != "research"))
+                    .disabled(prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ||
+                        prompt.utf8.count>4000 || (studio=="data" && !(1...16384).contains(csv.utf8.count)))
+                if let reply {
+                    if let citation=reply.tool_activity?.data {
+                        Text(citation.title).bold()
+                        Text([citation.authors,citation.publisher,citation.year.map{String($0)},citation.doi].compactMap{$0}.joined(separator:" · ")).textSelection(.enabled)
+                    }
+                    Text(verbatim:reply.result.text).textSelection(.enabled)
+                    if let steps=reply.result.steps { Text(steps.map(\.role).joined(separator:" · ")) }
+                    if let missed=reply.result.incomplete_tasks,!missed.isEmpty {
+                        Text("Incomplete tasks " + missed.joined(separator:", "))
+                    }
+                    ForEach(Array(reply.documents.enumerated()),id:\.offset){_,ref in
+                        Text("\(ref.document_id.uuidString) · \(ref.ordinal) · \(ref.revision)").font(.caption)
+                    }
+                    if let data=reply.data_profile {
+                        Text("\(data.rows) data rows")
+                        ForEach(data.columns,id:\.name){ field in
+                            Text("\(field.name) · \(field.numeric) numeric · \(field.other) other · \(field.missing) missing · mean \(field.mean ?? "–")")
+                        }
+                    }
+                    Button("Append response to draft") { draft += (draft.isEmpty ? "" : "\n\n") + reply.result.text }
+                }
+            }
+            Section("Private artifact") {
+                TextField("Project",text:$project)
+                TextField("Title",text:$title)
+                TextField("Draft",text:$draft,axis:.vertical).lineLimit(4...18)
+                Text("\(draft.utf8.count) of 12,000 bytes")
+                if !draft.isEmpty { ShareLink(item:draft) { Text("Export text") } }
+                Button("Save new copy") { Task { await library("save") } }.disabled(!canSave)
+                if let origin {
+                    Button("Save revision of \(origin.title) v\(origin.revision)") {
+                        Task { await library("save",origin) }
+                    }.disabled(!canSave || origin.revision>=100)
+                }
+            }
+            if let saved=origin {
+                Section("Request external review") {
+                    Button("Load approved destination") {Task {await prepareDelivery(saved)}}
+                    if let host=deliveryHost {
+                        Text("Review saved version \(saved.revision) for "+host+deliveryPath(deliveryEffect.isEmpty ? nil : deliveryEffect))
+                        Picker("External action",selection:$deliveryEffect){
+                            Text("Deliver artifact").tag("")
+                            ForEach(deliveryActions,id:\.self){Text($0).tag($0)}
+                        }
+                        Text(verbatim:saved.content.text).font(.caption).textSelection(.enabled)
+                        TextField("Objective UUID (required for additional actions)",text:$objectiveID).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        if !objectiveID.isEmpty {
+                            TextField("Task ID",text:$agentID).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            Text("The text must match that retained objective task exactly.").font(.caption)
+                        }
+                        Button("Request administrator review") {confirmDelivery=true}
+                            .disabled((!deliveryEffect.isEmpty && objectiveID.isEmpty) || (!objectiveID.isEmpty && (UUID(uuidString:objectiveID)==nil || agentID.range(of:"^[a-z][a-z0-9_-]{0,23}$",options:.regularExpression)==nil)))
+                            .confirmationDialog("Share this saved version with administrators for review?",isPresented:$confirmDelivery,titleVisibility:.visible) {
+                                Button("Request review") {Task {await requestDelivery(saved,host)}}
+                                Button("Cancel",role:.cancel){}
+                            } message: {Text("Destination: https://"+host+deliveryPath(deliveryEffect.isEmpty ? nil : deliveryEffect)+". Sending externally requires separate author consent.")}
+                    }
+                }
+            }
+            Section("Library") {
+                Button("Browse latest") { Task { await library("browse") } }
+                ForEach(versions,id:\.key){ row in
+                    DisclosureGroup("\(row.project) / \(row.title) · v\(row.revision)") {
+                        Text(verbatim:row.content.text).textSelection(.enabled)
+                        Button("Open in editor") { opening=row }
+                        Button("Version history") { Task { await library("history",row) } }
+                    }.buttonStyle(.borderless)
+                }
+                if offset>0 { Button("Previous page") { page(-30) } }
+                if versions.count==30 { Button("Next page") { page(30) } }
+            }
+        }.disabled(busy).navigationTitle("Studios")
+        .alert("Replace the editor draft?",isPresented:Binding(get:{opening != nil},set:{if !$0 {opening=nil}}),presenting:opening){ row in
+            Button("Open",role:.destructive) {
+                draft=row.content.text;project=row.project;title=row.title;origin=row
+                studio=row.content.studio;reply=nil;notice=""
+            }
+            Button("Cancel",role:.cancel){}
+        }
+    }
+
+    private func page(_ delta:Int){
+        Task { await library(history==nil ? "browse":"history",nil,offset+delta) }
+    }
+
+    @MainActor private func run() async {
+        guard !busy else { return }
+        busy=true;reply=nil;notice=""
+        defer {busy=false}
+        let selected=doi;doi=""
+        do { reply=try await api.studio(workspace:workspace,task:studio,prompt:prompt,documents:documents,csv:csv,doi:selected,useDataCite:useDataCite) }
+        catch { notice="Local studio unavailable. Check model, permissions and input size." }
+    }
+
+    @MainActor private func prepareDelivery(_ saved:StudioAsset) async {
+        guard !busy else{return};busy=true;deliveryHost=nil;defer{busy=false}
+        do {
+            let actor=try await api.approvalIdentity()
+            guard actor==saved.actor_id else{throw APIError.invalidResponse}
+            let data=try await api.artifactRequest(workspace:workspace,actor:actor,values:["operation":"delivery","action":"list"])
+            let inbox=try JSONDecoder().decode(DeliveryInbox.self,from:data)
+            try inbox.validate(workspace:workspace,actor:actor,action:"list",target:nil)
+            guard let host=inbox.destination,host.range(of:"^[a-z0-9.-]{1,253}$",options:.regularExpression) != nil else{throw APIError.invalidResponse}
+            deliveryActions=inbox.enabled_actions ?? [];deliveryEffect="";deliveryHost=host
+        } catch {notice="No approved delivery destination available."}
+    }
+    @MainActor private func requestDelivery(_ saved:StudioAsset,_ host:String) async {
+        guard !busy else{return};busy=true;defer{busy=false}
+        do {
+            let actor=try await api.approvalIdentity();let id=UUID()
+            guard actor==saved.actor_id else{throw APIError.invalidResponse}
+            var fields:[String:Any]=["operation":"delivery","action":"request","id":id.uuidString.lowercased(),"artifact":saved.id.uuidString.lowercased(),"revision":saved.revision,"content":["studio":saved.content.studio,"text":saved.content.text],"host":host,"consent":true]
+            if !deliveryEffect.isEmpty {
+                guard deliveryActions.contains(deliveryEffect), !objectiveID.isEmpty else {throw APIError.invalidResponse}
+                fields["external_action"]=deliveryEffect
+            }
+            let objective=UUID(uuidString:objectiveID)
+            if !objectiveID.isEmpty {
+                guard let objective,agentID.range(of:"^[a-z][a-z0-9_-]{0,23}$",options:.regularExpression) != nil else{throw APIError.invalidResponse}
+                fields["objective_id"]=objective.uuidString.lowercased();fields["agent_id"]=agentID
+            }
+            let data=try await api.artifactRequest(workspace:workspace,actor:actor,values:fields)
+            let inbox=try JSONDecoder().decode(DeliveryInbox.self,from:data)
+            try inbox.validate(workspace:workspace,actor:actor,action:"request",target:nil)
+            guard inbox.entries.count==1,let entry=inbox.entries.first,entry.id==id,entry.author==actor,entry.artifact==saved.id,entry.revision==saved.revision,entry.host==host,entry.objective_id==objective,entry.agent_id==(objective==nil ? nil:agentID),entry.external_action==(deliveryEffect.isEmpty ? nil:deliveryEffect),entry.state=="pending" else{throw APIError.invalidResponse}
+            deliveryHost=nil;notice="Review requested. Open approvals to inspect the request."
+        } catch {deliveryHost=nil;notice="Review request unconfirmed. Refresh approvals before trying again."}
+    }
+
+    @MainActor private func library(_ action:String,_ row:StudioAsset?=nil,_ start:Int=0) async {
+        guard !busy else { return }
+        busy=true;notice=""
+        defer {busy=false}
+        do {
+            let actor=try await api.approvalIdentity()
+            var fields:[String:Any]=["operation":action]
+            let target=row?.id ?? (action=="history" ? history : nil)
+            let id=target ?? UUID()
+            if action=="save" {
+                fields["id"]=id.uuidString.lowercased()
+                fields["revision"]=row?.revision ?? 0
+                fields["project"]=project
+                fields["title"]=title
+                fields["content"]=["studio":studio,"text":draft]
+            } else {
+                fields["offset"]=start
+                if action=="history" { fields["id"]=id.uuidString.lowercased() }
+            }
+            let data=try await api.artifactRequest(workspace:workspace,actor:actor,values:fields)
+            let rows=try JSONDecoder().decode([StudioAsset].self,from:data)
+            guard rows.count<=30,rows.allSatisfy({
+                $0.workspace_id==workspace && $0.actor_id==actor && $0.kind=="artifact" &&
+                choices.contains($0.content.studio) && (action=="browse" || $0.id==id)
+            }) else { throw APIError.invalidResponse }
+            if action=="save" {
+                guard rows.count==1,let saved=rows.first,saved.revision==(row?.revision ?? 0)+1,
+                      saved.content.text==draft,saved.content.studio==studio else { throw APIError.invalidResponse }
+                origin=saved;versions=[];history=nil;offset=0;notice="Saved v\(saved.revision)"
+            } else {
+                history=target;versions=rows;offset=start
+                if rows.isEmpty {notice="No more artifacts."}
+            }
+        } catch { versions=[];offset=0;history=nil;notice="Action unconfirmed. Refresh the library before saving again." }
+    }
+}

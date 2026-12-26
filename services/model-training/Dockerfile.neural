@@ -1,0 +1,12 @@
+FROM python:3.13-slim
+WORKDIR /app
+COPY requirements.txt .
+ARG TORCH_VARIANT=cpu
+RUN case "$TORCH_VARIANT" in cpu|cu128) ;; *) exit 2 ;; esac && \
+    python -m pip install --no-cache-dir --index-url "https://download.pytorch.org/whl/$TORCH_VARIANT" torch==2.9.1 torchvision==0.24.1 && \
+    python -m pip install --no-cache-dir -r requirements.txt diffusers==0.35.2 accelerate==1.11.0 \
+      sentencepiece==0.2.1 pillow==12.2.0 imageio-ffmpeg==0.6.0 scipy==1.16.3
+COPY admission.py provenance.py media_codec.py neural.py video_intervals.py pcm_caption.py neural_process.py neural_receipts.py speech_receipts.py ./
+ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 HOME=/tmp PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false
+USER 65532:65532
+ENTRYPOINT ["python","/app/neural.py"]

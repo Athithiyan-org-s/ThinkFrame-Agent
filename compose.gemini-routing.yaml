@@ -1,0 +1,16 @@
+# Combine with compose.gemini.yaml. Never mount broker/worker secrets on core.
+services:
+  core:
+    environment:
+      THINKFRAME_GEMINI_EXTRA_MODELS: ${THINKFRAME_GEMINI_EXTRA_MODELS:?Specify independently approved Gemini model IDs}
+      THINKFRAME_GEMINI_TOKEN_PROFILE_FILE: /run/evidence/token-profile.json
+    volumes:
+      - type: bind
+        source: ${THINKFRAME_GEMINI_TOKEN_PROFILE_PATH:?Supply the approved array of token profiles}
+        target: /run/evidence/token-profile.json
+        read_only: true
+        bind:
+          create_host_path: false
+  gemini-worker:
+    environment:
+      THINKFRAME_GEMINI_EXTRA_MODELS: ${THINKFRAME_GEMINI_EXTRA_MODELS:?Specify independently approved Gemini model IDs}

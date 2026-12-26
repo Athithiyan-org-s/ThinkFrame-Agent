@@ -1,5 +1,7 @@
 # 07 — API, Gateway and Routing Requirements
 
+**Historical requirements — superseded 2026-12-06:** Earlier multi-provider and 200+ model requirements are not active Phase 06 scope. [ADR-008](../../architecture/adr/ADR-008-mandatory-polyglot-stack.md) and the [Gemini-only BYOK implementation roadmap](10-implementation-roadmap.md) override conflicting requirements. Preserve compatible security, quota and test evidence; do not enable other hosted providers or implement a model-count target.
+
 ## API design
 
 The gateway MUST follow existing repository routing conventions. The following are logical operations, not a mandate to create duplicate route trees:

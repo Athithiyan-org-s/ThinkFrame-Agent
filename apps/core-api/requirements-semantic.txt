@@ -1,0 +1,5 @@
+# Optional CPU semantic embedding service; install torch==2.9.1 from the CPU index first.
+sentence-transformers==5.1.2
+transformers==4.57.1
+torch==2.9.1
+safetensors==0.6.2

@@ -1,0 +1,222 @@
+"""Typed low-risk tool boundary. Caller data is never executable code."""
+import asyncio
+from hashlib import sha256
+import json
+import os
+import re
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+from media_render_contracts import validate_artifact
+
+SOCKET = "/run/thinkframe/tools/tool.sock"
+MAX_FRAME = 64 * 1024
+ToolName = Literal["text_stats", "sha256", "json_keys", "media_info", "line_diff", "render_media", "knowledge_search", "graph_advance"]
+
+
+class ToolCapability(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    name: ToolName
+    description: str
+    fields: tuple[str, ...]
+    agent_grant: bool
+    input_bytes: int = 16384
+    external_effect: Literal[False] = False
+
+
+CAPABILITIES = {tool.name: tool for tool in (
+    ToolCapability(name="text_stats", description="Count UTF-8 bytes, characters, lines and whitespace-delimited words.",
+                   fields=("bytes","characters","lines","words"), agent_grant=True),
+    ToolCapability(name="sha256", description="SHA-256 of the exact UTF-8 input.",
+                   fields=("sha256",), agent_grant=True),
+    ToolCapability(name="line_diff", description="Compare up to 512 lines per version separated by a line containing --- revised ---.",
+                   fields=("added","removed","unchanged"), agent_grant=True),
+    ToolCapability(name="json_keys", description="List the top-level names of a JSON object.",
+                   fields=("keys",), agent_grant=False),
+    ToolCapability(name="render_media", description="Render one reviewed small procedural graphic or melody.",
+                   fields=("mime","bytes","sha256","hex"), agent_grant=False,input_bytes=4096),
+    ToolCapability(name="media_info", description="Inspect a hexadecimal media header sample, up to 4096 raw bytes.",
+                   fields=("metadata","bytes","sha256"), agent_grant=False, input_bytes=8192),
+    ToolCapability(name="knowledge_search", description="Search actor-authorized workspace knowledge and return source-bound citations.",
+                   fields=("count","citations"), agent_grant=False, input_bytes=512),
+)}
+
+
+class ToolRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    invocation_id: UUID
+    workspace_id: UUID
+    name: ToolName
+    input: str = Field(max_length=16384, repr=False)
+    payload_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+
+class ToolResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    invocation_id: UUID
+    data: dict | None = Field(repr=False)
+    error: str | None
+
+
+class ToolUnavailable(Exception):
+    pass
+
+
+def enabled():
+    return os.getenv("THINKFRAME_RUST_TOOLS_ENABLED") == "true"
+
+
+class ToolRegistry:
+    """The trusted caller must authenticate and reauthorize the workspace.
+    Only pure text/hash/JSON tools are accepted. Approvals cannot grant
+    additional capabilities or arbitrary execution through this registry.
+    """
+    def __init__(self):
+        self.capacity = asyncio.Semaphore(4)
+
+    async def execute(self, request: ToolRequest, *, authorize, on_dispatch=None, on_response=None, before_dispatch=None):
+        if request.name == "graph_advance":
+            raise ToolUnavailable("INTERNAL_GRAPH_CONTROLLER_ONLY")
+        if not enabled():
+            raise ToolUnavailable("TOOL_DISABLED")
+        request = ToolRequest.model_validate(request.model_dump())
+        if request.name=="knowledge_search":
+            raise ToolUnavailable("KNOWLEDGE_SEARCH_REQUIRES_FENCED_WORKFLOW")
+        input_bytes = request.input.encode("utf-8")
+        if (len(input_bytes) > CAPABILITIES[request.name].input_bytes
+                or (request.payload_digest is not None and
+                    sha256(input_bytes).hexdigest() != request.payload_digest)):
+            raise ToolUnavailable("INVALID_INPUT")
+        async with asyncio.timeout(4), self.capacity:
+            await authorize(request.workspace_id)
+            body = json.dumps({"invocation_id": str(request.invocation_id),
+                "name": request.name, "input": request.input,
+                **({"input_digest": request.payload_digest} if request.payload_digest else {})}, ensure_ascii=False,
+                separators=(",", ":")).encode()
+            if len(body) > MAX_FRAME:
+                raise ToolUnavailable("INVALID_INPUT")
+            reader = writer = None
+            try:
+                reader, writer = await asyncio.open_unix_connection(SOCKET)
+                if before_dispatch is not None:
+                    await before_dispatch()
+                if on_dispatch is not None:
+                    on_dispatch()
+                writer.write(len(body).to_bytes(4, "big") + body)
+                await writer.drain()
+                length = int.from_bytes(await reader.readexactly(4), "big")
+                if not 1 <= length <= MAX_FRAME:
+                    raise ValueError("Invalid frame")
+                result = ToolResult.model_validate_json(await reader.readexactly(length))
+                if result.invocation_id != request.invocation_id or (result.error is None) == (result.data is None):
+                    raise ValueError("Invalid invocation binding")
+                if result.error:
+                    if result.error not in {"INVALID_INPUT", "INVALID_JSON", "JSON_OBJECT_REQUIRED",
+                                            "JSON_KEYS_EXCEED_BOUND", "TOOL_NOT_ALLOWED", "INVALID_MEDIA_SAMPLE","INVALID_MEDIA_DESIGN"}:
+                        raise ValueError("Invalid tool error")
+                else:
+                    data = result.data
+                    valid = valid_tool_result(request.name, data)
+                    if (not valid or (request.name == "sha256" and data["sha256"] != sha256(input_bytes).hexdigest())
+                            or (request.name == "text_stats" and data["bytes"] != len(input_bytes))):
+                        raise ValueError("Invalid tool result")
+                # A validated response is accounting evidence even if the
+                # following authorization check prevents its publication.
+                if on_response is not None:
+                    on_response()
+                await authorize(request.workspace_id)
+                return result
+            except (OSError, ValueError, asyncio.IncompleteReadError):
+                raise ToolUnavailable("TOOL_UNAVAILABLE") from None
+            finally:
+                if writer is not None:
+                    writer.close()
+                    try:
+                        await writer.wait_closed()
+                    except OSError:
+                        pass
+
+
+def valid_media_result(data: dict) -> bool:
+    if (set(data) != {"bytes", "sha256", "metadata"}
+            or type(data["bytes"]) is not int or not 8 <= data["bytes"] <= 4096
+            or not isinstance(data["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", data["sha256"])
+            or not isinstance(data["metadata"], dict)):
+        return False
+    metadata = data["metadata"]
+    match metadata.get("format"):
+        case "png":
+            ranges = {"width": (1, 1000000), "height": (1, 1000000)}
+        case "pcm-wav":
+            ranges = {
+                "channels": (1, 8), "sample_rate": (1, 384000), "bits_per_sample": (8, 32),
+                "frames": (0, 4096), "duration_ms": (0, 4096000),
+                "peak_per_mille": (0, 1000), "rms_per_mille": (0, 1000),
+            }
+        case "mp4-container":
+            return (metadata.keys() == {"format", "major_brand"}
+                    and metadata["major_brand"] in ("isom", "iso2", "mp41", "mp42", "avc1", "M4V "))
+        case _:
+            return False
+    return metadata.keys() == {"format", *ranges} and all(
+        type(metadata[key]) is int and low <= metadata[key] <= high
+        for key, (low, high) in ranges.items()
+    )
+
+
+def valid_tool_result(name: ToolName, data: object) -> bool:
+    """Use the same result boundary for fresh and checkpointed pure tools."""
+    if not isinstance(data, dict) or (name not in CAPABILITIES and name != "graph_advance"):
+        return False
+    if name == "sha256":
+        valid = set(data) == {"sha256"} and isinstance(data["sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", data["sha256"])
+    elif name == "text_stats":
+        valid = set(data) == {"bytes", "characters", "words", "lines"} and all(
+            type(v) is int and 0 <= v <= 16384 for v in data.values())
+    elif name == "line_diff":
+        valid = (set(data) == {"added","removed","unchanged"}
+                 and all(type(n) is int and 0 <= n <= 512 for n in data.values())
+                 and max(data["added"],data["removed"]) + data["unchanged"] <= 512)
+    elif name == "media_info":
+        valid = valid_media_result(data)
+    elif name == "render_media":
+        valid = validate_artifact(data)
+    elif name == "knowledge_search":
+        citations=data.get("citations")
+        valid=(set(data)=={"count","citations"} and type(data.get("count")) is int
+            and 0<=data["count"]<=3 and isinstance(citations,list)
+            and len(citations)==data["count"] and all(
+                isinstance(item,dict) and set(item)=={
+                    "document_id","revision","ordinal","start_character","excerpt"}
+                and isinstance(item["document_id"],str) and re.fullmatch(
+                    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",item["document_id"])
+                and isinstance(item["revision"],str) and re.fullmatch(r"[a-f0-9]{64}",item["revision"])
+                and type(item["ordinal"]) is int and 0<=item["ordinal"]<=511
+                and type(item["start_character"]) is int and 0<=item["start_character"]<=262143
+                and isinstance(item["excerpt"],str) and 1<=len(item["excerpt"].encode())<=240
+                for item in citations))
+    elif name == "graph_advance":
+        admitted=data.get("admitted")
+        waiting=data.get("waiting")
+        blocked=data.get("blocked")
+        valid=(set(data)=={"admitted","waiting","blocked"}
+            and isinstance(admitted,list) and len(admitted)<=15
+            and all(isinstance(item,dict) and set(item)=={"node","job_id"}
+                and isinstance(item["node"],str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,15}",item["node"])
+                and isinstance(item["job_id"],str) and re.fullmatch(
+                    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",item["job_id"])
+                for item in admitted)
+            and isinstance(waiting,list) and len(waiting)<=15
+            and all(isinstance(item,str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,15}",item) for item in waiting)
+            and isinstance(blocked,list) and len(blocked)<=15
+            and all(isinstance(item,str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,15}",item) for item in blocked))
+        if valid:
+            identities = [item["node"] for item in admitted] + waiting + blocked
+            jobs = [item["job_id"] for item in admitted]
+            valid = (len(identities) <= 15 and len(set(identities)) == len(identities)
+                     and len(set(jobs)) == len(jobs))
+    else:
+        valid = set(data) == {"keys"} and isinstance(data["keys"], list) and len(data["keys"]) <= 128 and all(
+            isinstance(k, str) and len(k.encode()) <= 256 for k in data["keys"])
+    return bool(valid)

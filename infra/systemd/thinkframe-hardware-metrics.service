@@ -1,0 +1,28 @@
+[Unit]
+Description=ThinkFrame optional local hardware observations
+After=network.target
+
+[Service]
+Type=simple
+User=thinkframe-metrics
+Group=thinkframe-metrics
+UMask=0077
+LoadCredential=metrics-token:/etc/thinkframe/metrics-token
+Environment=THINKFRAME_WORKER_METRICS_ENABLED=true
+Environment=THINKFRAME_METRICS_TOKEN_FILE=%d/metrics-token
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /opt/thinkframe/apps/core-api/hardware_observability.py
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+MemoryMax=128M
+TasksMax=32
+Restart=on-failure
+RestartSec=10s
+
+[Install]
+WantedBy=multi-user.target

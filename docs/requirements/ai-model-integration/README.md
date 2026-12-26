@@ -1,51 +1,32 @@
-# 200+ Free AI Models Integration — Requirements
+# AI Model Integration — Scope and Requirements
 
-**Status:** Draft baseline for engineering review  
-**Related issue:** [#2 — Integrate 200+ Free AI Models](https://github.com/Athithiyan-org-s/AI-Agent/issues/2)  
-**Target branch:** `Develop` (reviewed implementation branches)  
-**Project alignment:** Phase 06 provider gateway, Phase 07 model hub and Phases 08–09 chat/comparison; coordinate with Phase 10 agent runtime and the approved Python-first migration. This requirements package does not declare any phase verified.
+**Current status:** Gemini-only Phase 06 scope approved by the owner under [ADR-008](../../architecture/adr/ADR-008-mandatory-polyglot-stack.md).  
+**Active implementation:** [Phase 06 prompt](../../prompts/PHASES-00-07.md) and the [revised roadmap](10-implementation-roadmap.md).  
+**Historical issue:** [#2 — Integrate 200+ Free AI Models](https://github.com/Athithiyan-org-s/AI-Agent/issues/2) is no longer an active Phase 06 implementation or acceptance target. Its issue history is preserved; this documentation change does not close or edit the issue.
 
-## Related product-wide requirements
+## Active scope
 
-The broader multi-model workspace, agent collaboration, research, knowledge, MCP/tools, workflows, evaluation, privacy and developer ecosystem requirements are maintained in the [Competitor-Gap Requirements Addendum](../../product/COMPETITOR_GAP_REQUIREMENTS.md). This addendum extends existing issue ownership; it does not duplicate the provider/model requirements in this package.
+- Google Gemini is the only provider required in Phase 06, initially with one selected eligible text-generation model.
+- Authenticated users provide their own Gemini API key (BYOK) through a secure connection flow. Keys are encrypted, tenant-bound, revocable and never shared implicitly.
+- Strict free-only enforcement, quota checks, secure streaming, health/recovery, usage and automated acceptance remain mandatory.
+- No numerical model-count target, additional provider integration or cross-provider fallback is required.
 
-## Purpose
+The earlier bulk-model plan and multi-provider requirements are superseded for Phase 06. Existing code and historical records are retained; any future provider expansion requires a new owner-approved scope. The Phase 06 prompts, documents 09 and 10 below and applicable security controls are the active requirements. Documents 01–08 are retained as historical design references, not additional mandatory expansion requirements.
 
-Define testable product, functional, security, data, provider, API, operational and acceptance requirements for a multi-provider AI integration supporting unified gateways and direct provider APIs, with a strict zero-paid-API-usage policy.
+## Active documents
 
-## Documents
+- [Testing and acceptance criteria](09-testing-and-acceptance.md)
+- [Implementation roadmap](10-implementation-roadmap.md)
 
-1. [Business requirements](01-business-requirements.md)
-2. [Functional requirements](02-functional-requirements.md)
-3. [Non-functional requirements](03-non-functional-requirements.md)
-4. [Provider requirements](04-provider-requirements.md)
-5. [Model registry requirements](05-model-registry-requirements.md)
-6. [Security and privacy requirements](06-security-requirements.md)
-7. [API, gateway and routing requirements](07-api-and-routing-requirements.md)
-8. [Database and data requirements](08-database-requirements.md)
-9. [Testing and acceptance criteria](09-testing-and-acceptance.md)
-10. [Implementation roadmap](10-implementation-roadmap.md)
+## Historical references
 
-## Normative language
+- [Business requirements](01-business-requirements.md)
+- [Functional requirements](02-functional-requirements.md)
+- [Non-functional requirements](03-non-functional-requirements.md)
+- [Provider requirements](04-provider-requirements.md)
+- [Model registry requirements](05-model-registry-requirements.md)
+- [Security and privacy requirements](06-security-requirements.md)
+- [API, gateway and routing requirements](07-api-and-routing-requirements.md)
+- [Database and data requirements](08-database-requirements.md)
 
-- **MUST / MUST NOT:** mandatory acceptance requirement.
-- **SHOULD / SHOULD NOT:** expected unless an approved, documented exception exists.
-- **MAY:** optional capability.
-
-## Key scope boundaries
-
-- The target is **200+ registered model records** and, separately, a goal of **200+ individually verified hosted models callable under a free tier**. Do not report the latter until evidence supports it.
-- A provider catalogue entry, open model weights, trial credit, local model, or paid endpoint does not count as a verified free hosted API model.
-- Free access may have quotas, eligibility restrictions, payment-method requirements, regional restrictions or commercial-use limitations. Record these per provider/model and revalidate them.
-- Unlimited, permanently free hosted inference is not assumed or promised.
-- Video understanding and video generation are separate capabilities.
-- Local inference is an optional distinct execution class, not a hosted free API.
-- When no eligible free capacity exists, fail closed with a stable error. Never silently invoke a paid route.
-
-## Source of truth
-
-These requirements govern Issue #2 implementation. If repository architecture differs from an example in these documents, preserve established repository conventions and document the mapping rather than introducing duplicate infrastructure.
-
-## Change control
-
-Changes to free eligibility rules, provider scope, data handling, security boundaries or acceptance criteria require review and an update to this requirements package and linked issue.
+Retain applicable security, privacy, data-integrity and fail-closed controls from these references. A valid API key or catalog entry does not prove free eligibility. Do not claim unlimited free inference or use paid fallback.

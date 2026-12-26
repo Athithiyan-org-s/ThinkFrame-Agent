@@ -23,6 +23,9 @@ async function login(page: Page) {
   await expect(page.locator('[data-app-shell-hydrated="true"]')).toBeVisible();
   await expect(page.getByLabel('Active workspace')).toBeEnabled();
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+  if (process.env.PYTHON_DASHBOARD_READS_ENABLED === 'true') {
+    await expect(page.getByRole('region', { name: 'Workspace summary' })).toBeVisible();
+  }
 }
 
 async function assertNoOverflow(page: Page) {
@@ -147,6 +150,9 @@ test('axe-core checks dashboard/profile, themes, command palette, notifications 
     expect(result.violations, `axe violations in ${state}: ${JSON.stringify(summary, null, 2)}`).toEqual([]);
   }
 
+  if (process.env.PYTHON_DASHBOARD_READS_ENABLED === 'true') {
+    await expect(page.getByRole('region', { name: 'Workspace summary' })).toBeVisible();
+  }
   await scan('dashboard-system');
   await page.getByLabel('Theme').selectOption('dark');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');

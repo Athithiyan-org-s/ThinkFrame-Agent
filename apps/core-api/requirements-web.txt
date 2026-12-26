@@ -1,0 +1,5 @@
+# Python 3.13 public web runtime; pinned dependency closure.
+-r requirements.txt
+cffi==2.1.1
+cryptography==51.0.1
+pycparser==3.12

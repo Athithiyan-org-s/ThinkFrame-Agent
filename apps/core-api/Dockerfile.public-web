@@ -1,0 +1,10 @@
+FROM python:3.13-slim AS compatibility
+WORKDIR /app
+COPY requirements.txt requirements-web.txt .
+RUN python -m pip install --no-cache-dir -r requirements-web.txt && python -m pip check
+COPY public_web.py python_web.py web_auth.py web_ai.py web_entitlements.py web_connectors.py connector_contracts.py knowledge_lifecycle_contracts.py web_knowledge_lifecycle.py training_contracts.py web_training.py billing_contracts.py web_billing.py web_media.py web_caption_regeneration.py caption_revisions.py caption_regeneration.py longform_media.py streaming_pcm.py streaming_caption_media.py video_interval_contracts.py video_interval_media.py media_storage.py media_render_contracts.py web_library.py project_dependency_contracts.py web_marketplace.py web_account.py web_session_store.py web_session_postgres.py web_stream.py account_data.py invitation_service.py ./
+COPY public_web_assets ./public_web_assets
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+USER 65532:65532
+EXPOSE 8010
+CMD ["python", "-m", "uvicorn", "python_web:app", "--host", "0.0.0.0", "--port", "8010", "--no-access-log", "--no-proxy-headers"]

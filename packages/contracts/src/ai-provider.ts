@@ -52,7 +52,7 @@ export type AiModality = z.infer<typeof aiModalitySchema>;
 export type AiModel = z.infer<typeof aiModelSchema>;
 export type AiCatalog = z.infer<typeof aiCatalogSchema>;
 
-export const directProviderIdSchema = z.enum(['gemini', 'groq']);
+export const directProviderIdSchema = z.enum(['gemini', 'groq', 'deepseek']);
 
 export const directAiModelSchema = aiModelSchema.extend({
   providerId: directProviderIdSchema,

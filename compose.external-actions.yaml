@@ -1,0 +1,12 @@
+# Optional overlay on compose.artifact-delivery.yaml. Select one fixed action.
+# The existing approval flags still default off; the database registration
+# and separate receiver must already have been authorized by the operator.
+services:
+  artifact-delivery:
+    environment:
+      THINKFRAME_DELIVERY_ACTION: ${THINKFRAME_DELIVERY_ACTION:?select an external action}
+      THINKFRAME_RECEIPT_KEY_FILE: /run/secrets/receipt-key
+    secrets: [receipt-key]
+secrets:
+  receipt-key:
+    file: ${THINKFRAME_RECEIPT_KEY_PATH:?provide the independent receipt key file}

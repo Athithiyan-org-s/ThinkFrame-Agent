@@ -1,0 +1,87 @@
+# Alternative local inference profile. Use instead of compose.local-ai.yaml; never start both listeners.
+services:
+  core:
+    build:
+      args:
+        INCLUDE_LANGGRAPH: "true"
+        INCLUDE_AGENT_SDK: ${PYTHON_AGENT_SDK_ENABLED:-false}
+    environment:
+      THINKFRAME_MODEL_CATALOG_ACTORS: ${THINKFRAME_MODEL_CATALOG_ACTORS:-}
+      THINKFRAME_LOCAL_ENGINE: "transformers"
+      THINKFRAME_LOCAL_ARTIFACT_SHA256: ${THINKFRAME_TORCH_MODEL_MANIFEST_SHA256:-}
+      THINKFRAME_LANGGRAPH_ENABLED: ${THINKFRAME_LANGGRAPH_ENABLED:-false}
+      THINKFRAME_SCHEDULED_OBJECTIVES: ${THINKFRAME_SCHEDULED_OBJECTIVES:-false}
+      THINKFRAME_LOCAL_DURABLE_ENABLED: ${THINKFRAME_LOCAL_DURABLE_ENABLED:-false}
+      THINKFRAME_LOCAL_INFERENCE_ENABLED: ${THINKFRAME_LOCAL_INFERENCE_ENABLED:-false}
+      PYTHON_AGENT_SDK_ENABLED: ${PYTHON_AGENT_SDK_ENABLED:-false}
+      THINKFRAME_LOCAL_MODEL_TOKEN_FILE: /run/secrets/local-model-token
+    volumes:
+      - ${THINKFRAME_LOCAL_MODEL_TOKEN_PATH:-./.local-runtime/model-token}:/run/secrets/local-model-token:ro
+  web:
+    environment:
+      THINKFRAME_SCHEDULED_OBJECTIVES: ${THINKFRAME_SCHEDULED_OBJECTIVES:-false}
+      THINKFRAME_LOCAL_DURABLE_ENABLED: ${THINKFRAME_LOCAL_DURABLE_ENABLED:-false}
+      THINKFRAME_LOCAL_INFERENCE_ENABLED: ${THINKFRAME_LOCAL_INFERENCE_ENABLED:-false}
+  gateway:
+    environment:
+      THINKFRAME_GATEWAY_LOCAL_AI_ENABLED: ${THINKFRAME_GATEWAY_LOCAL_AI_ENABLED:-false}
+  local-model:
+    profiles: ["local-ai"]
+    build:
+      context: ./services/model-training
+      dockerfile: Dockerfile.inference
+      args:
+        TORCH_VARIANT: cpu
+    network_mode: host
+    environment:
+      THINKFRAME_TORCH_MODEL_MANIFEST_SHA256: ${THINKFRAME_TORCH_MODEL_MANIFEST_SHA256:-}
+      THINKFRAME_TORCH_DEVICE: cpu
+    volumes:
+      - ${THINKFRAME_TORCH_MODEL_DIR:-./.local-models/torch-model}:/models/approved:ro
+      - ${THINKFRAME_TORCH_MODEL_MANIFEST_PATH:-./.local-models/torch-model.json}:/models/manifest.json:ro
+      - ${THINKFRAME_LOCAL_MODEL_TOKEN_PATH:-./.local-runtime/model-token}:/run/secrets/local-model-token:ro
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 8g
+    cpus: 4
+    pids_limit: 128
+
+  maintenance:
+    environment:
+      THINKFRAME_LOCAL_RETENTION_ENABLED: ${THINKFRAME_LOCAL_RETENTION_ENABLED:-false}
+      THINKFRAME_LOCAL_RETENTION_SECRET: ${THINKFRAME_LOCAL_RETENTION_SECRET:-}
+  local-ai-worker:
+    profiles: ["local-durable"]
+    build:
+      context: ./apps/core-api
+      dockerfile: Dockerfile
+      args:
+        INCLUDE_LANGGRAPH: "true"
+        INCLUDE_AGENT_SDK: ${PYTHON_AGENT_SDK_ENABLED:-false}
+        INCLUDE_REDIS: "true"
+    command: ["python","-m","local_run_worker"]
+    network_mode: host
+    depends_on: [local-model]
+    environment:
+      THINKFRAME_MODEL_CATALOG_ACTORS: ${THINKFRAME_MODEL_CATALOG_ACTORS:-}
+      THINKFRAME_SCHEDULED_OBJECTIVES: ${THINKFRAME_SCHEDULED_OBJECTIVES:-false}
+      THINKFRAME_LOCAL_DURABLE_ENABLED: ${THINKFRAME_LOCAL_DURABLE_ENABLED:-false}
+      THINKFRAME_LOCAL_INFERENCE_ENABLED: ${THINKFRAME_LOCAL_INFERENCE_ENABLED:-false}
+      THINKFRAME_LANGGRAPH_ENABLED: ${THINKFRAME_LANGGRAPH_ENABLED:-false}
+      PYTHON_AGENT_SDK_ENABLED: ${PYTHON_AGENT_SDK_ENABLED:-false}
+      THINKFRAME_LOCAL_MODEL_TOKEN_FILE: /run/secrets/local-model-token
+      THINKFRAME_LOCAL_WORKER_SUPABASE_URL: ${THINKFRAME_LOCAL_WORKER_SUPABASE_URL:-}
+      THINKFRAME_LOCAL_WORKER_SERVICE_ROLE_KEY: ${THINKFRAME_LOCAL_WORKER_SERVICE_ROLE_KEY:-}
+      THINKFRAME_REDIS_ENABLED: ${THINKFRAME_REDIS_ENABLED:-false}
+      THINKFRAME_REDIS_NAMESPACE: ${THINKFRAME_REDIS_NAMESPACE:-local}
+    volumes:
+      - ${THINKFRAME_LOCAL_MODEL_TOKEN_PATH:-./.local-runtime/model-token}:/run/secrets/local-model-token:ro
+      - ${THINKFRAME_REDIS_SOCKET_DIR:-./.local-runtime/redis}:/run/thinkframe/redis:ro
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    pids_limit: 64

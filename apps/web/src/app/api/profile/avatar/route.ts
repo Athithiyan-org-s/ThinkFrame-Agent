@@ -1,5 +1,11 @@
+import { pythonPrimary, pythonUnavailable } from '@/server/python-primary';
 import { NextResponse } from 'next/server';
 import { getAvatarFormat } from '@/server/avatar-image';
+import {
+  mutatePythonAvatar,
+  readPythonAvatar,
+  readAvatarMultipart,
+} from '@/server/python-avatar';
 import { createSupabaseServerClient } from '@/server/supabase/server';
 
 type Client = Awaited<ReturnType<typeof createSupabaseServerClient>>;
@@ -122,6 +128,22 @@ export async function GET() {
   } = await supabase.auth.getUser();
   if (!user)
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const coreUrl = process.env.PYTHON_CORE_URL;
+  if (coreUrl) {
+    const {
+      data: { session },
+      error,
+    } = await supabase.auth.getSession();
+    if (error || !session || session.user.id !== user.id)
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    return readPythonAvatar(
+      coreUrl,
+      process.env.NEXT_PUBLIC_SUPABASE_URL ?? '',
+      user.id,
+      session.access_token,
+    );
+  }
+  if (pythonPrimary()) return pythonUnavailable();
   const profile = await readAvatar(supabase, user.id);
   if (!profile) return unavailable();
   if (!profile.avatar_path) return NextResponse.json({ signedUrl: null });
@@ -140,7 +162,13 @@ export async function POST(request: Request) {
   } = await supabase.auth.getUser();
   if (!user)
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  const form = await request.formData().catch(() => null);
+  const pythonEnabled =
+    process.env.PYTHON_CORE_WRITES_ENABLED === 'true' &&
+    process.env.PYTHON_AVATAR_MUTATIONS_ENABLED === 'true';
+  if (pythonPrimary() && !pythonEnabled) return pythonUnavailable();
+  const form = pythonEnabled
+    ? await readAvatarMultipart(request)
+    : await request.formData().catch(() => null);
   const file = form?.get('avatar');
   if (!(file instanceof File))
     return NextResponse.json({ error: 'File required' }, { status: 400 });
@@ -150,6 +178,24 @@ export async function POST(request: Request) {
       { status: 400 },
     );
   }
+  if (pythonEnabled) {
+    const coreUrl = process.env.PYTHON_CORE_URL;
+    if (!coreUrl) return unavailable();
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (!session || session.user.id !== user.id)
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    return mutatePythonAvatar(
+      coreUrl,
+      user.id,
+      session.access_token,
+      'POST',
+      new Uint8Array(await file.arrayBuffer()),
+    );
+  }
+  if (pythonPrimary()) return pythonUnavailable();
+  // The compatibility branch owns its legacy image validation only.
   const format = getAvatarFormat(new Uint8Array(await file.arrayBuffer()));
   if (!format)
     return NextResponse.json(
@@ -214,6 +260,20 @@ export async function DELETE() {
   } = await supabase.auth.getUser();
   if (!user)
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const pythonEnabled =
+    process.env.PYTHON_CORE_WRITES_ENABLED === 'true' &&
+    process.env.PYTHON_AVATAR_MUTATIONS_ENABLED === 'true';
+  if (pythonEnabled) {
+    const coreUrl = process.env.PYTHON_CORE_URL;
+    if (!coreUrl) return unavailable();
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (!session || session.user.id !== user.id)
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    return mutatePythonAvatar(coreUrl, user.id, session.access_token, 'DELETE');
+  }
+  if (pythonPrimary()) return pythonUnavailable();
   const profile = await readAvatar(supabase, user.id);
   if (!profile) return unavailable();
   if (!profile.avatar_path) return NextResponse.json({ ok: true });

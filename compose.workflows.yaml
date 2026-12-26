@@ -1,0 +1,42 @@
+# Optional overlay used with compose.yaml and compose.coordination.yaml.
+# Worker and API remain separate; only the worker receives its service identity.
+services:
+  core:
+    environment:
+      THINKFRAME_WORKFLOWS_ENABLED: ${THINKFRAME_WORKFLOWS_ENABLED:-false}
+      THINKFRAME_WORKFLOW_SCHEDULES_ENABLED: ${THINKFRAME_WORKFLOW_SCHEDULES_ENABLED:-false}
+  web:
+    environment:
+      THINKFRAME_WORKFLOWS_ENABLED: ${THINKFRAME_WORKFLOWS_ENABLED:-false}
+      THINKFRAME_WORKFLOW_SCHEDULES_ENABLED: ${THINKFRAME_WORKFLOW_SCHEDULES_ENABLED:-false}
+      THINKFRAME_RUST_TOOLS_ENABLED: ${THINKFRAME_RUST_TOOLS_ENABLED:-false}
+  workflow-worker:
+    profiles: ["workflows"]
+    build:
+      context: ./apps/core-api
+      dockerfile: Dockerfile
+      args:
+        INCLUDE_REDIS: "true"
+        INCLUDE_LANGGRAPH: ${THINKFRAME_WORKFLOW_LANGGRAPH_ENABLED:-false}
+    command: ["python","-m","workflow_worker"]
+    network_mode: host
+    environment:
+      THINKFRAME_WORKFLOWS_ENABLED: ${THINKFRAME_WORKFLOWS_ENABLED:-false}
+      THINKFRAME_WORKFLOW_SCHEDULES_ENABLED: ${THINKFRAME_WORKFLOW_SCHEDULES_ENABLED:-false}
+      THINKFRAME_RUST_TOOLS_ENABLED: ${THINKFRAME_RUST_TOOLS_ENABLED:-false}
+      THINKFRAME_REDIS_ENABLED: ${THINKFRAME_REDIS_ENABLED:-false}
+      THINKFRAME_REDIS_NAMESPACE: ${THINKFRAME_REDIS_NAMESPACE:-local}
+      THINKFRAME_WORKFLOW_CHECKPOINTS: ${THINKFRAME_WORKFLOW_CHECKPOINTS:-false}
+      THINKFRAME_LANGGRAPH_ENABLED: ${THINKFRAME_WORKFLOW_LANGGRAPH_ENABLED:-false}
+      THINKFRAME_MEDIA_STORAGE_ENABLED: ${THINKFRAME_MEDIA_STORAGE_ENABLED:-false}
+      THINKFRAME_WORKFLOW_WORKER_SUPABASE_URL: ${THINKFRAME_WORKFLOW_WORKER_SUPABASE_URL:-}
+      THINKFRAME_WORKFLOW_WORKER_SERVICE_ROLE_KEY: ${THINKFRAME_WORKFLOW_WORKER_SERVICE_ROLE_KEY:-}
+    volumes:
+      - ${THINKFRAME_REDIS_SOCKET_DIR:-./.local-runtime/redis}:/run/thinkframe/redis:ro
+      - ${THINKFRAME_TOOL_SOCKET_DIR:-./.local-runtime/tools}:/run/thinkframe/tools:ro
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 64

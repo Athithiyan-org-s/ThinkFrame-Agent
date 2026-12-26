@@ -1,0 +1,131 @@
+import { z } from 'zod';
+import { boundedText, sessionToken } from '@/server/ai/python-offline';
+import { configuredSameOrigin } from '@/server/request-origin';
+import { privateCoreOrigin } from '@/server/python-core';
+import { localMode } from '@/server/ai/python-local';
+
+const input = z
+  .object({
+    workspace_id: z.string().uuid(),
+    request_id: z.string().uuid(),
+    image: z.string().min(4).max(700000).regex(/^[A-Za-z0-9+/]+={0,2}$/).optional(),
+    use_documents: z.boolean().optional(),
+    use_memories: z.boolean().optional(),
+    collection: z.string().trim().min(1).max(80).optional(),
+    prompt: z.string().min(1).max(8000),
+    max_output: z.number().int().min(1).max(512),
+  })
+  .strict()
+  .refine(
+    (row) =>
+      row.prompt.trim().length > 0 &&
+      new TextEncoder().encode(row.prompt).length <= 8000,
+  );
+
+function failure(status: number) {
+  return Response.json(
+    { error: 'Local stream unavailable. No automatic retry.' },
+    {
+      status: [400, 401, 403, 404, 413, 429, 502, 503].includes(status)
+        ? status
+        : 503,
+      headers: { 'Cache-Control': 'no-store' },
+    },
+  );
+}
+
+export async function POST(request: Request) {
+  if (!localMode()) return failure(404);
+  if (!configuredSameOrigin(request, process.env.NEXT_PUBLIC_APP_URL))
+    return failure(403);
+  if (
+    new URL(request.url).search ||
+    request.headers
+      .get('content-type')
+      ?.split(';', 1)[0]
+      .trim()
+      .toLowerCase() !== 'application/json'
+  )
+    return failure(400);
+  let command;
+  try {
+    command = input.parse(JSON.parse(await boundedText(request, process.env.THINKFRAME_LOCAL_VISION === 'true' ? 735000 : 32768)));
+  } catch {
+    return failure(400);
+  }
+  try {
+    const token = await sessionToken();
+    if (!token) return failure(401);
+    const response = await fetch(
+      new URL(
+        '/v1/local/chat-stream',
+        privateCoreOrigin(process.env.PYTHON_CORE_URL ?? ''),
+      ),
+      {
+        method: 'POST',
+        redirect: 'error',
+        cache: 'no-store',
+        headers: {
+          Authorization: 'Bearer ' + token,
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          'Accept-Encoding': 'identity',
+        },
+        body: JSON.stringify({
+          adaptive: !command.image,
+          image: command.image,
+          use_documents: command.use_documents,
+          use_memories: command.use_memories,
+          collection: command.collection,
+          workspace_id: command.workspace_id,
+          request_id: command.request_id,
+          messages: [{ role: 'user', content: command.prompt }],
+          max_output_tokens: command.max_output,
+        }),
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(85000)]),
+      },
+    );
+    if (
+      response.status !== 200 ||
+      !response.body ||
+      response.headers.get('content-type')?.split(';', 1)[0] !==
+        'text/event-stream' ||
+      ![null, 'identity'].includes(response.headers.get('content-encoding'))
+    ) {
+      await response.body?.cancel().catch(() => undefined);
+      return failure(response.status === 200 ? 502 : response.status);
+    }
+    const reader = response.body.getReader();
+    let bytes = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const next = await reader.read();
+          if (next.done) {
+            controller.close();
+            return;
+          }
+          bytes += next.value.byteLength;
+          if (bytes > 1024 * 1024) throw Error('Stream limit');
+          controller.enqueue(next.value);
+        } catch {
+          await reader.cancel().catch(() => undefined);
+          controller.error(Error('Local stream interrupted'));
+        }
+      },
+      async cancel() {
+        await reader.cancel().catch(() => undefined);
+      },
+    });
+    return new Response(stream, {
+      headers: {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-store, no-transform',
+        'X-Accel-Buffering': 'no',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  } catch {
+    return failure(503);
+  }
+}

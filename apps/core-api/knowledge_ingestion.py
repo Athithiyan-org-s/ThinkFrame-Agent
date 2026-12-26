@@ -1,0 +1,471 @@
+"""Bounded UTF-8 ingestion and reproducible local embeddings for offline verification."""
+
+from dataclasses import dataclass
+from hashlib import blake2b, sha256
+from math import sqrt
+import csv
+import io
+import json
+import re
+from uuid import UUID
+
+
+MAX_UPLOAD_BYTES = 256 * 1024
+CHUNK_CHARACTERS = 1024
+EMBEDDING_DIMENSIONS = 256
+OFFLINE_EMBEDDING_VERSION = "offline-hashed-terms-v1"
+
+
+@dataclass(frozen=True)
+class DocumentChunk:
+    document_id: UUID
+    revision_sha256: str
+    ordinal: int
+    start_character: int
+    end_character: int
+    text: str
+
+
+def extract_chunks(document_id: UUID, media_type: str, payload: bytes) -> list[DocumentChunk]:
+    """Offsets index the original decoded text, including original line endings."""
+    if media_type not in {"text/plain", "text/markdown"}:
+        raise ValueError("unsupported_document_type")
+    if len(payload) > MAX_UPLOAD_BYTES:
+        raise ValueError("document_too_large")
+    try:
+        text = payload.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("invalid_document_encoding") from None
+    if not text.strip():
+        raise ValueError("document_empty")
+    if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", text):
+        raise ValueError("document_contains_control_characters")
+
+    revision = sha256(payload).hexdigest()
+    chunks = []
+    start = 0
+    while start < len(text):
+        end = min(start + CHUNK_CHARACTERS, len(text))
+        if end < len(text):
+            # Keep a paragraph or word intact when a nearby boundary exists.
+            middle = start + CHUNK_CHARACTERS // 2
+            boundary = text.rfind("\n", middle, end)
+            if boundary == -1:
+                boundary = text.rfind(" ", middle, end)
+            if boundary >= middle:
+                end = boundary + 1
+        chunks.append(DocumentChunk(document_id, revision, len(chunks), start, end, text[start:end]))
+        start = end
+    return chunks
+
+
+def offline_embedding(text: str) -> tuple[float, ...]:
+    """Signed feature hashing for synthetic verification, with no network transport."""
+    if len(text) > CHUNK_CHARACTERS:
+        raise ValueError("embedding_input_too_large")
+    scores = [0] * EMBEDDING_DIMENSIONS
+    for word in re.findall(r"\w+", text.casefold()):
+        digest = blake2b(word.encode("utf-8"), digest_size=2).digest()
+        scores[digest[0]] += 1 if digest[1] & 1 else -1
+    norm = sqrt(sum(score * score for score in scores))
+    if not norm:
+        return (0.0,) * EMBEDDING_DIMENSIONS
+    return tuple(score / norm for score in scores)
+
+
+def structured_text(media_type: str, content: str) -> tuple[str, bytes]:
+    """Render bounded structured input for the existing text revision ledger."""
+    if media_type not in ("text/csv", "application/json"):
+        return media_type, content.encode()
+    content = content.removeprefix("\ufeff")
+    if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", content):
+        raise ValueError("Invalid input")
+    if media_type == "text/csv":
+        reader = csv.reader(io.StringIO(content, newline=""), strict=True)
+        header = next(reader, [])
+        if (not 1 <= len(header) <= 64 or len(set(header)) != len(header)
+                or any(not name.strip() for name in header)):
+            raise ValueError("Invalid columns")
+        lines = []
+        for number, row in enumerate(reader, 1):
+            if number > 500 or len(row) != len(header):
+                raise ValueError("Invalid row")
+            lines.append(json.dumps(dict(zip(header, row)), ensure_ascii=False))
+        rendered = "\n".join(lines)
+    else:
+        def unique(pairs):
+            if len(dict(pairs)) != len(pairs):
+                raise ValueError("Duplicate key")
+            return dict(pairs)
+
+        value = json.loads(content, object_pairs_hook=unique)
+        if not isinstance(value, (list, dict)):
+            raise ValueError("Expected an array or object")
+        rendered = json.dumps(value, allow_nan=False, ensure_ascii=False, indent=1)
+    raw = rendered.encode()
+    if len(raw) > 32768:
+        raise ValueError("Normalized document too large")
+    return "text/plain", raw
+
+
+def _office_tree(xml):
+    """Only inline data. Never process DTDs, external entities or includes."""
+    from xml.parsers import expat
+    from xml.etree.ElementTree import TreeBuilder
+
+    tree = TreeBuilder()
+    depth = nodes = 0
+    def reject(*_):
+        raise ValueError("Unsupported XML declaration")
+
+    def start(name, attrs):
+        nonlocal depth, nodes
+        depth += 1
+        nodes += 1
+        if depth > 48 or nodes > 12000 or len(attrs)>64:
+            raise ValueError("XML structure exceeds preview limit")
+        tree.start(name, attrs)
+
+    def end(name):
+        nonlocal depth
+        tree.end(name)
+        depth -= 1
+
+    parser = expat.ParserCreate(namespace_separator="}")
+    parser.StartDoctypeDeclHandler = parser.ExternalEntityRefHandler = parser.EntityDeclHandler = reject
+    parser.StartElementHandler, parser.EndElementHandler = start, end
+    parser.CharacterDataHandler = tree.data
+    try:
+        parser.Parse(xml, True)
+        return tree.close()
+    except expat.ExpatError:
+        raise ValueError("Invalid office XML") from None
+
+
+def _tabular_or_slides(kind, names, read, pictures=None):
+    x = "http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    p = "http://schemas.openxmlformats.org/presentationml/2006/main}"
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main}"
+    r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    rel = "http://schemas.openxmlformats.org/package/2006/relationships}Relationship"
+    sheets = kind == "xlsx"
+    base, index, root, marker, role = (
+        ("xl/", "workbook.xml", x+"workbook", x+"sheet", "worksheet") if sheets else
+        ("ppt/", "presentation.xml", p+"presentation", p+"sldId", "slide")
+    )
+    manifest = _office_tree(read(base+index))
+    if manifest.tag != root:
+        raise ValueError("Unexpected office package")
+    ids = {}
+    for ref in _office_tree(read(base+"_rels/"+index+".rels")).iter(rel):
+        if ref.get("Type") != r+"/"+role:
+            continue
+        target, key = ref.get("Target",""), ref.get("Id")
+        if target.startswith("/"+base):
+            target = target[len(base)+1:]
+        pattern = r"worksheets/sheet[1-9][0-9]{0,3}\.xml" if sheets else r"slides/slide[1-9][0-9]{0,3}\.xml"
+        if (not key or key in ids or ref.get("TargetMode","Internal")!="Internal"
+                or not re.fullmatch(pattern,target)):
+            raise ValueError("Invalid internal office part")
+        ids[key] = base+target
+
+    text, length, count = [], 0, 0
+    def append(value):
+        nonlocal length
+        length += len(value.encode()) + 1
+        if length > 32768:
+            raise ValueError("Preview exceeds text limit")
+        text.append(value)
+
+    def rich(node):
+        return "".join(item.text or "" for part in node for item in
+            ([part] if part.tag==x+"t" else part.iter(x+"t") if part.tag==x+"r" else ()))
+
+    strings = []
+    if sheets and "xl/sharedStrings.xml" in names:
+        table = _office_tree(read("xl/sharedStrings.xml"))
+        if table.tag != x+"sst":
+            raise ValueError("Unexpected shared string table")
+        strings = [rich(item) for item in table if item.tag==x+"si"]
+    seen = set()
+    for number, entry in enumerate(manifest.iter(marker),1):
+        if number > (12 if sheets else 32):
+            raise ValueError("Too many office parts")
+        if sheets and entry.get("state","visible")!="visible":
+            continue
+        part = ids[entry.attrib[r+"}id"]]
+        if part in seen:
+            raise ValueError("Repeated office part")
+        seen.add(part)
+        doc = _office_tree(read(part))
+        if not sheets:
+            if doc.tag != p+"sld":
+                raise ValueError("Expected slide")
+            if doc.get("show","1") not in ("1","true"):
+                continue
+            if any(e.get("hidden","0") not in ("0","false") for e in doc.iter(p+"cNvPr")):
+                raise ValueError("Hidden slide content is unsupported")
+            if pictures is not None:
+                _embedded_images(doc,part,names,read,pictures,f"Slide {number}")
+            append(f"Slide {number}")
+            for paragraph in doc.iter(a+"p"):
+                line = "".join(t.text or "" for t in paragraph.iter(a+"t")).strip()
+                if line:
+                    append(line)
+                    count += 1
+            continue
+        if doc.tag != x+"worksheet":
+            raise ValueError("Expected worksheet")
+        if any(col.get("hidden","0") not in ("0","false") for col in doc.iter(x+"col")):
+            raise ValueError("Hidden columns are unsupported")
+        append("Sheet "+json.dumps(entry.attrib["name"], ensure_ascii=False))
+        for row in doc.iter(x+"row"):
+            if row.get("hidden","0") not in ("0","false"):
+                continue
+            for cell in row:
+                if cell.tag != x+"c" or any(child.tag==x+"f" for child in cell):
+                    continue
+                address = cell.get("r","")
+                if not re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,6}",address):
+                    raise ValueError("Cell address required")
+                fmt = cell.get("t","n")
+                raw = next((v.text for v in cell if v.tag==x+"v"), None)
+                if fmt=="inlineStr":
+                    raw = next((rich(v) for v in cell if v.tag==x+"is"), None)
+                elif fmt=="s":
+                    if not raw or not re.fullmatch(r"[0-9]{1,5}",raw) or int(raw)>=len(strings):
+                        raise ValueError("Missing shared string")
+                    raw = strings[int(raw)]
+                elif fmt=="b":
+                    raw = {"0":"false","1":"true"}[raw]
+                elif fmt not in ("n","d","str"):
+                    continue
+                if raw and raw.strip():
+                    append(address+" "+json.dumps(raw,ensure_ascii=False))
+                    count += 1
+    if not count and not pictures:
+        raise ValueError("No readable cells or slide text")
+    return "\n".join(text)
+
+
+def _embedded_images(root,part,names,read,pictures,label):
+    """Only referenced PNGs in supported inline drawings. No OLE or external targets."""
+    drawing="http://schemas.openxmlformats.org/drawingml/2006/main}"
+    rel="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
+    draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0}"
+    def include(target):
+        if target not in names or any(row[0]==target for row in pictures):
+            return
+        if len(pictures)>=3:
+            raise ValueError("Too many embedded images")
+        data=read(target)
+        if not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data)>32768:
+            raise ValueError("Unsupported embedded image")
+        pictures.append((target,label,data))
+
+    if part=="content.xml":
+        for image in root.iter(draw+"image"):
+            target=image.get("http://www.w3.org/1999/xlink}href","")
+            if re.fullmatch(r"Pictures/[a-zA-Z0-9_-]{1,96}\.png",target,re.I):
+                include(target)
+        return
+    folder,filename=part.rsplit("/",1)
+    links=folder+"/_rels/"+filename+".rels"
+    if links not in names:
+        return
+    targets={}
+    for ref in _office_tree(read(links)).iter("http://schemas.openxmlformats.org/package/2006/relationships}Relationship"):
+        if ref.get("Type")!=rel+"/image" or ref.get("TargetMode","Internal")!="Internal":
+            continue
+        key,target=ref.get("Id"),ref.get("Target","")
+        if not key or key in targets:
+            raise ValueError("Ambiguous image")
+        prefix="../" if folder=="ppt/slides" else ""
+        if not target.startswith(prefix) or not re.fullmatch(r"media/[a-zA-Z0-9_-]{1,96}\.png",target[len(prefix):],re.I):
+            continue
+        targets[key]=folder.split("/")[0]+"/"+target[len(prefix):]
+    container=wp+"inline" if folder=="word" else "http://schemas.openxmlformats.org/presentationml/2006/main}pic"
+    for group in root.iter(container):
+        if any(t.get("hidden","0") not in ("0","false") or
+               (t.tag==drawing+"srcRect" and t.attrib) for t in group.iter()):
+            continue
+        for part_image in group.iter(drawing+"blip"):
+            key=part_image.get(rel+"}embed")
+            if key in targets:
+                include(targets[key])
+
+
+def office_text(kind: str, encoded: str, *, pictures=None) -> str:
+    """Read only bounded XML parts by exact archive name. No extraction to disk."""
+    from base64 import b64decode
+    from xml.parsers import expat
+    import zipfile
+    import zlib
+
+    package = b64decode(encoded, validate=True)
+    if not package.startswith(b"PK\x03\x04") or len(package) > 32768:
+        raise ValueError("Invalid office package")
+    try:
+        with zipfile.ZipFile(io.BytesIO(package)) as archive:
+            entries = archive.infolist()
+            if (len(entries) > 128 or len({item.filename for item in entries}) != len(entries)
+                    or any(item.flag_bits & 1 or item.filename.lower().endswith("vbaproject.bin")
+                           for item in entries)):
+                raise ValueError("Unsupported package")
+            remaining = MAX_UPLOAD_BYTES
+            def read(part):
+                nonlocal remaining
+                entry = archive.getinfo(part)
+                if (entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                        or not 1 <= entry.file_size <= remaining):
+                    raise ValueError("Unsupported document stream")
+                with archive.open(entry) as stream:
+                    data = stream.read(remaining + 1)
+                if len(data) != entry.file_size:
+                    raise ValueError("Invalid document stream")
+                remaining -= len(data)
+                return data
+            if kind in ("xlsx","pptx"):
+                return _tabular_or_slides(kind, set(archive.namelist()), read,pictures)
+            part={"docx":"word/document.xml","odt":"content.xml"}[kind]
+            xml=read(part)
+            if pictures is not None:
+                _embedded_images(_office_tree(xml),part,set(archive.namelist()),read,pictures,"Document")
+    except (KeyError, RuntimeError, zipfile.BadZipFile, EOFError, zlib.error, OSError):
+        raise ValueError("Invalid office package") from None
+
+    word = "http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    text = "urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
+    blocks = {word+"p"} if kind == "docx" else {text+"p", text+"h"}
+    parts = []
+    stack = []
+    length = 0
+
+    def reject(*_):
+        raise ValueError("Unsafe document declaration")
+
+    def append(value):
+        nonlocal length
+        length += len(value.encode())
+        if length > 32768:
+            raise ValueError("Document text exceeds limit")
+        parts.append(value)
+
+    def start(name, _attrs):
+        if len(stack) >= 64:
+            raise ValueError("Document too deep")
+        stack.append(name)
+        if name in {word+"tab", text+"tab"}:
+            append("\t")
+        elif name in {word+"br", text+"line-break"}:
+            append("\n")
+        elif name == text+"s":
+            append(" ")
+
+    def characters(value):
+        if stack and (stack[-1] == word+"t" if kind == "docx" else any(n in blocks for n in stack)):
+            append(value)
+
+    def end(name):
+        stack.pop()
+        if name in blocks:
+            append("\n")
+
+    parser = expat.ParserCreate(namespace_separator="}")
+    parser.StartDoctypeDeclHandler = reject
+    parser.ExternalEntityRefHandler = reject
+    parser.EntityDeclHandler = reject
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.CharacterDataHandler = characters
+    try:
+        parser.Parse(xml, True)
+    except expat.ExpatError:
+        raise ValueError("Malformed document") from None
+    rendered = "".join(parts).strip()
+    if not rendered and not pictures:
+        raise ValueError("No readable document text")
+    return rendered
+
+
+async def pdf_text(encoded: str, *, recognize: bool = False, scan_pdf: bool = False) -> str:
+    """Pass one bounded document to the networkless converter."""
+    import asyncio
+    from base64 import b64decode
+
+    data = b64decode(encoded, validate=True)
+    magic = b"\x89PNG\r\n\x1a\n" if recognize else b"%PDF-"
+    if len(data) > 32768 or not data.startswith(magic):
+        raise ValueError("Invalid document signature")
+    async with asyncio.timeout(6):
+        reader, writer = await asyncio.open_unix_connection("/run/thinkframe/pdf/preview.sock", limit=32772)
+        try:
+            # Older converters refuse a flagged frame as an oversized request.
+            frame = len(data) | (1 << 31 if scan_pdf and not recognize else 0)
+            writer.write(frame.to_bytes(4, "big") + data)
+            await writer.drain()
+            size = int.from_bytes(await reader.readexactly(4), "big")
+            if not 1 <= size <= 32768:
+                raise ValueError("Invalid result")
+            text = (await reader.readexactly(size)).decode()
+            if not text.strip() or "\0" in text:
+                raise ValueError("No text layer")
+            return text
+        except asyncio.IncompleteReadError:
+            raise ValueError("PDF preview refused") from None
+        finally:
+            writer.close()
+
+
+async def isolated_office_preview(kind,encoded,images=False):
+    """Disposable parser process. Only caller-reviewed text returns to the application."""
+    import asyncio
+    import sys
+
+    if kind not in ("docx","odt","xlsx","pptx"):
+        raise ValueError("Invalid office type")
+    async with asyncio.timeout(8):
+        process=await asyncio.create_subprocess_exec(sys.executable,"-I","-S","-B",__file__,kind,
+            "pictures" if images else "text",env={"LC_ALL":"C.UTF-8"},close_fds=True,
+            stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
+        try:
+            raw,_=await process.communicate(encoded.encode("ascii"))
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+        if process.returncode!=0 or len(raw)>384*1024:
+            raise ValueError("Unsupported office file")
+        text,pictures=json.loads(raw)
+        if not isinstance(text,str) or not isinstance(pictures,list) or len(pictures)>3 or (pictures and not images):
+            raise ValueError("Invalid office result")
+        for index,(label,image) in enumerate(pictures,1):
+            excerpt=await pdf_text(image,recognize=True)
+            text+=f"\n[{label} · embedded PNG {index} · OCR]\n"+excerpt
+        if not text.strip() or "\x00" in text or len(text.encode())>32768:
+            raise ValueError("Preview exceeds text limit")
+        return text.strip()
+
+
+def _private_parser():
+    import base64
+    import resource
+    import sys
+    resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+    resource.setrlimit(resource.RLIMIT_CPU,(2,2))
+    resource.setrlimit(resource.RLIMIT_AS,(128*1024**2,128*1024**2))
+    resource.setrlimit(resource.RLIMIT_FSIZE,(0,0))
+    resource.setrlimit(resource.RLIMIT_NOFILE,(16,16))
+    # No application imports, network clients, file paths or inherited tokens.
+    encoded=sys.stdin.buffer.read(43693)
+    if len(encoded)>43692:
+        raise ValueError()
+    pictures=[] if sys.argv[2]=="pictures" else None
+    text=office_text(sys.argv[1],encoded.decode("ascii"),pictures=pictures)
+    data=[(label,base64.b64encode(raw).decode("ascii")) for _,label,raw in pictures or []]
+    sys.stdout.buffer.write(json.dumps([text,data],ensure_ascii=False).encode())
+
+
+if __name__=="__main__":
+    _private_parser()

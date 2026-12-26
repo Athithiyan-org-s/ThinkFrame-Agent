@@ -1,6 +1,7 @@
 // Called only by the server route; configuration and tokens are passed in.
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { readTransportJson } from './python-json';
 
 const profileSchema = z.object({
   profile: z
@@ -35,6 +36,41 @@ const workspaceSchema = z.object({
     .max(1000),
 });
 
+export function privateCoreOrigin(origin: string) {
+  const url = new URL(origin);
+  if (
+    url.username ||
+    url.password ||
+    url.pathname !== '/' ||
+    url.search ||
+    url.hash ||
+    (url.protocol !== 'https:' &&
+      !(
+        url.protocol === 'http:' &&
+        ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+      ))
+  )
+    throw new Error('Invalid private API origin');
+
+  return url;
+}
+
+// Only the workspace read routes explicitly allowlisted by the Go gateway
+// use this transport. Internal BFF commands stay on the private core.
+export function privateReadOrigin(origin: string) {
+  const selected = process.env.THINKFRAME_WORKSPACE_READ_GATEWAY;
+  if (selected === undefined) return privateCoreOrigin(origin);
+  const url = privateCoreOrigin(selected);
+  if (
+    url.protocol !== 'http:' ||
+    !['127.0.0.1', '[::1]'].includes(url.hostname) ||
+    !url.port
+  ) {
+    throw new Error('Invalid loopback gateway address');
+  }
+  return url;
+}
+
 async function requestPython<T>(
   origin: string,
   token: string,
@@ -50,20 +86,7 @@ async function requestPython<T>(
       { status, headers: { 'Cache-Control': 'no-store' } },
     );
   try {
-    const url = new URL(origin);
-    if (
-      url.username ||
-      url.password ||
-      url.pathname !== '/' ||
-      url.search ||
-      url.hash ||
-      (url.protocol !== 'https:' &&
-        !(
-          url.protocol === 'http:' &&
-          ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-        ))
-    )
-      return fail(503);
+    const url = privateReadOrigin(origin);
 
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
@@ -80,13 +103,21 @@ async function requestPython<T>(
     });
     if (!response.ok) {
       if (write && response.status === 400) {
-        const upstream: unknown = await response.json();
-        const duplicate = z
-          .object({ detail: z.literal('Slug already exists.') })
-          .safeParse(upstream);
+        const upstream = z
+          .object({ detail: z.string() })
+          .safeParse(await readTransportJson(response, 4096));
+        const allowed =
+          write.method === 'POST'
+            ? ['Invalid input', 'Invalid body', 'Slug already exists.']
+            : [
+                'Invalid body',
+                'Display name must be 1–120 characters.',
+                'Preferences must be an object.',
+                'No editable fields.',
+              ];
         const message =
-          write.method === 'POST' && duplicate.success
-            ? 'Slug already exists.'
+          upstream.success && allowed.includes(upstream.data.detail)
+            ? upstream.data.detail
             : error;
         return NextResponse.json(
           { error: message },
@@ -98,7 +129,9 @@ async function requestPython<T>(
     }
     if (write && response.status !== (write.method === 'POST' ? 201 : 200))
       return fail(502);
-    const data = schema.safeParse(await response.json());
+    const data = schema.safeParse(
+      await readTransportJson(response, 2 * 1024 * 1024),
+    );
     if (!data.success || !valid(data.data)) return fail(502);
     return NextResponse.json(data.data, {
       status: write?.method === 'POST' ? 201 : 200,
@@ -172,7 +205,7 @@ export function updatePythonProfile(
 export function createPythonOrganization(
   origin: string,
   token: string,
-  body: { name: string; slug: string; workspaceName: string },
+  body: object,
 ) {
   return requestPython(
     origin,

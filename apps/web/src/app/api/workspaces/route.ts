@@ -1,4 +1,6 @@
+import { pythonPrimary, pythonUnavailable } from '@/server/python-primary';
 import { NextResponse } from 'next/server';
+import { readMutationBody } from '@/server/python-json';
 import {
   createPythonOrganization,
   readPythonWorkspaces,
@@ -21,6 +23,7 @@ export async function GET() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     return readPythonWorkspaces(coreUrl, session.access_token);
   }
+  if (pythonPrimary()) return pythonUnavailable();
   const { data: memberships, error: membershipError } = await supabase
     .from('workspace_members')
     .select('workspace_id,role,status')
@@ -62,6 +65,19 @@ export async function POST(request: Request) {
   } = await supabase.auth.getUser();
   if (!user)
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const coreUrl = process.env.PYTHON_CORE_URL;
+  if (coreUrl && process.env.PYTHON_CORE_WRITES_ENABLED === 'true') {
+    const {
+      data: { session },
+      error,
+    } = await supabase.auth.getSession();
+    if (error || !session || session.user.id !== user.id)
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const input = await readMutationBody(request);
+    if (!input.ok) return input.response;
+    return createPythonOrganization(coreUrl, session.access_token, input.body);
+  }
+  if (pythonPrimary()) return pythonUnavailable();
   const body = await request.json().catch(() => null);
   if (
     !body ||
@@ -70,19 +86,6 @@ export async function POST(request: Request) {
     typeof body.workspaceName !== 'string'
   ) {
     return NextResponse.json({ error: 'Invalid input' }, { status: 400 });
-  }
-  const coreUrl = process.env.PYTHON_CORE_URL;
-  if (coreUrl && process.env.PYTHON_CORE_WRITES_ENABLED === 'true') {
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-    if (!session || session.user.id !== user.id)
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    return createPythonOrganization(coreUrl, session.access_token, {
-      name: body.name,
-      slug: body.slug,
-      workspaceName: body.workspaceName,
-    });
   }
   const { data, error } = await supabase.rpc('create_organization_workspace', {
     p_organization_name: body.name,

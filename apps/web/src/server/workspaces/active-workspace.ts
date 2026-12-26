@@ -1,5 +1,6 @@
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
+import { pythonActiveWorkspace } from '@/server/workspaces/python-active-workspace';
 import { createSupabaseServerClient } from '@/server/supabase/server';
 
 export async function getActiveWorkspaceId() {
@@ -11,6 +12,17 @@ export async function getActiveWorkspaceId() {
 
   const cookieStore = await cookies();
   const requested = cookieStore.get('active-workspace')?.value;
+  const python = await pythonActiveWorkspace(
+    supabase,
+    user.id,
+    requested ?? null,
+    'resolve',
+  );
+  if (python) {
+    if (python.status === 401) redirect('/login');
+    if (python.status !== 200) throw new Error('Active workspace unavailable');
+    return python.activeWorkspaceId;
+  }
   if (requested) {
     const { data: membership } = await supabase
       .from('workspace_members')

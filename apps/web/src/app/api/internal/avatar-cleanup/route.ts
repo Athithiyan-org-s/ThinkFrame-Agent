@@ -1,5 +1,7 @@
+import { pythonPrimary } from '@/server/python-primary';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
+import { runPythonAvatarCleanup } from '@/server/python-maintenance';
 import { getServerEnv } from '@/server/env.server';
 import { createSupabaseAdminClient } from '@/server/supabase/admin';
 
@@ -31,6 +33,11 @@ export async function POST(request: Request) {
       return response({ error: 'Unauthorized' }, 401);
     }
 
+    if (process.env.PYTHON_AVATAR_CLEANUP_ENABLED === 'true') {
+      return runPythonAvatarCleanup(request);
+    }
+
+    if (pythonPrimary()) return response({ error: 'Not found' }, 404);
     const client = createSupabaseAdminClient();
     const batch = await client.rpc('claim_profile_avatar_cleanup');
     if (

@@ -1,4 +1,6 @@
 // @vitest-environment node
+import operations from '../../../../packages/contracts/fixtures/core-operations.json';
+import profileRead from '../../../../packages/contracts/fixtures/profile-read.json';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createPythonOrganization,
@@ -8,13 +10,7 @@ import {
 } from './python-core';
 
 const id = '11111111-1111-4111-8111-111111111111';
-const profile = {
-  user_id: id,
-  display_name: 'Test',
-  avatar_path: null,
-  preferences: {},
-  updated_at: '2026-01-01T00:00:00Z',
-};
+const { profile } = profileRead;
 
 describe('Python core profile bridge', () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -76,18 +72,7 @@ describe('Python core profile bridge', () => {
 describe('Python core workspace bridge', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  const membership = {
-    workspace_id: id,
-    role: 'owner',
-    status: 'active',
-    workspaces: {
-      id,
-      name: 'Personal',
-      kind: 'personal',
-      organization_id: null,
-      created_at: '2026-01-01T00:00:00Z',
-    },
-  };
+  const [membership] = operations.workspaceList.workspaces;
 
   it('preserves the workspace contract and forwards the session token', async () => {
     const body = { workspaces: [membership] };
@@ -127,11 +112,11 @@ describe('Python core write bridge', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   const origin = 'https://core.example';
-  const input = { name: 'Org', slug: 'org', workspaceName: 'Workspace' };
+  const input = operations.organization.request;
 
   it('forwards a single profile mutation and preserves the response', async () => {
-    const body = { display_name: 'Test' };
-    const result = { profile: { ...profile, created_at: '2026-01-01' } };
+    const body = operations.profilePatch.request;
+    const result = operations.profilePatch.response;
     const transport = vi.fn().mockResolvedValue(Response.json(result));
     vi.stubGlobal('fetch', transport);
     const response = await updatePythonProfile(origin, id, 'token', body);
@@ -152,11 +137,13 @@ describe('Python core write bridge', () => {
   });
 
   it('preserves organization creation status', async () => {
-    const response = Response.json({ workspaceId: id }, { status: 201 });
+    const response = Response.json(operations.organization.response, {
+      status: 201,
+    });
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
     const result = await createPythonOrganization(origin, 'token', input);
     expect(result.status).toBe(201);
-    expect(await result.json()).toEqual({ workspaceId: id });
+    expect(await result.json()).toEqual(operations.organization.response);
   });
 
   it('maps only the allowlisted duplicate slug error', async () => {

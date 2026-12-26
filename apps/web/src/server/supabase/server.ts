@@ -9,6 +9,7 @@ export async function createSupabaseServerClient() {
   const store = await cookies();
 
   return createServerClient<Database, 'public'>(url, anonKey, {
+    cookieOptions: { httpOnly: true, sameSite: 'lax', secure: process.env.NEXT_PUBLIC_APP_URL?.startsWith('https://') },
     cookies: {
       getAll: () => store.getAll(),
       setAll: (items) => {

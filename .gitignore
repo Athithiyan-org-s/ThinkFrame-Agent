@@ -15,3 +15,19 @@ test-results
 __pycache__/
 .pytest_cache/
 *.pyc
+
+# Local model/runtime assets, native build products and private configuration.
+.local-models/
+.local-runtime/
+**/target/
+**/.gradle/
+**/build/
+**/local.properties
+native/apple/Local.xcconfig
+native/apple/ThinkFrame.xcodeproj/
+**/xcuserdata/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example

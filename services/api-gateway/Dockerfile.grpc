@@ -1,0 +1,16 @@
+# Build from repository root; no certs or keys copied into the image.
+FROM golang:1.26-alpine AS build
+RUN apk add --no-cache protobuf
+RUN go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.10 && \
+    go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
+WORKDIR /src
+COPY services/api-gateway/go.grpc.mod ./go.mod
+COPY services/api-gateway/gateway.go services/api-gateway/query.go services/api-gateway/main.go services/api-gateway/ingress.go services/api-gateway/metrics.go services/api-gateway/transport_grpc.go ./
+COPY contracts/grpc/thinkframe/v1/core.proto ./core.proto
+RUN protoc -I. --go_out=. --go_opt=module=thinkframe/api-gateway \
+    --go-grpc_out=. --go-grpc_opt=module=thinkframe/api-gateway core.proto
+RUN CGO_ENABLED=0 go build -mod=mod -tags grpc_transport -trimpath -o /out/thinkframe-gateway .
+FROM scratch
+COPY --from=build /out/thinkframe-gateway /thinkframe-gateway
+USER 65532:65532
+ENTRYPOINT ["/thinkframe-gateway"]

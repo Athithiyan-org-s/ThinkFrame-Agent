@@ -1,0 +1,33 @@
+[Unit]
+Description=ThinkFrame encrypted PostgreSQL backup
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=thinkframe-backup
+Group=thinkframe-backup
+UMask=0077
+LoadCredential=pgservice:/etc/thinkframe/backup/pgservice.conf
+LoadCredential=pgpass:/etc/thinkframe/backup/pgpass
+LoadCredential=context:/etc/thinkframe/backup/context.json
+Environment=PGSERVICEFILE=%d/pgservice PGPASSFILE=%d/pgpass THINKFRAME_BACKUP_CONTEXT_FILE=%d/context
+EnvironmentFile=/etc/thinkframe/backup/recipient.env
+ExecStart=/usr/bin/bash /opt/thinkframe/infra/backup/create-encrypted-pg-backup.sh $PGSERVICE /var/lib/thinkframe-backups $AGE_RECIPIENT
+StateDirectory=thinkframe-backups
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+TimeoutStartSec=2h
+TimeoutStopSec=30s
+KillMode=control-group
+LimitCORE=0
+LimitNOFILE=128
+MemoryMax=768M
+TasksMax=32

@@ -1,5 +1,7 @@
+import { pythonPrimary, pythonUnavailable } from '@/server/python-primary';
 import type { Json } from '@ai-platform/db/types';
 import { NextResponse } from 'next/server';
+import { readMutationBody } from '@/server/python-json';
 import { readPythonProfile, updatePythonProfile } from '@/server/python-core';
 import { createSupabaseServerClient } from '@/server/supabase/server';
 export async function GET() {
@@ -18,6 +20,7 @@ export async function GET() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     return readPythonProfile(coreUrl, user.id, session.access_token);
   }
+  if (pythonPrimary()) return pythonUnavailable();
   const { data, error } = await s
     .from('profiles')
     .select('user_id,display_name,avatar_path,preferences,updated_at')
@@ -37,6 +40,24 @@ export async function PATCH(request: Request) {
   } = await s.auth.getUser();
   if (!user)
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const coreUrl = process.env.PYTHON_CORE_URL;
+  if (coreUrl && process.env.PYTHON_CORE_WRITES_ENABLED === 'true') {
+    const {
+      data: { session },
+      error,
+    } = await s.auth.getSession();
+    if (error || !session || session.user.id !== user.id)
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const input = await readMutationBody(request);
+    if (!input.ok) return input.response;
+    return updatePythonProfile(
+      coreUrl,
+      user.id,
+      session.access_token,
+      input.body,
+    );
+  }
+  if (pythonPrimary()) return pythonUnavailable();
   const b = await request.json().catch(() => null);
   if (!b || typeof b !== 'object')
     return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
@@ -67,15 +88,6 @@ export async function PATCH(request: Request) {
   }
   if (!Object.keys(patch).length)
     return NextResponse.json({ error: 'No editable fields.' }, { status: 400 });
-  const coreUrl = process.env.PYTHON_CORE_URL;
-  if (coreUrl && process.env.PYTHON_CORE_WRITES_ENABLED === 'true') {
-    const {
-      data: { session },
-    } = await s.auth.getSession();
-    if (!session || session.user.id !== user.id)
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    return updatePythonProfile(coreUrl, user.id, session.access_token, patch);
-  }
   const { data, error } = await s
     .from('profiles')
     .update(patch)

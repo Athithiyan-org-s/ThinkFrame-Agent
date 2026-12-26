@@ -1,0 +1,253 @@
+package com.thinkframe.mobile
+
+import android.content.Intent
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+@Composable
+fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
+    val scope=rememberCoroutineScope()
+    val context=LocalContext.current
+    var studio by remember{mutableStateOf("research")}
+    var menu by remember{mutableStateOf(false)}
+    var prompt by remember{mutableStateOf("")}
+    var useDataCite by remember(workspace){mutableStateOf(false)}
+    var doi by remember{mutableStateOf("")}
+    var authorize by remember{mutableStateOf(false)}
+    var csv by remember{mutableStateOf("")}
+    var docs by remember{mutableStateOf(false)}
+    var reply by remember{mutableStateOf<JSONObject?>(null)}
+    var draft by remember{mutableStateOf("")}
+    var project by remember{mutableStateOf("")}
+    var title by remember{mutableStateOf("")}
+    var origin by remember{mutableStateOf<JSONObject?>(null)}
+    var rows by remember{mutableStateOf(emptyList<JSONObject>())}
+    var opening by remember{mutableStateOf<JSONObject?>(null)}
+    var history by remember{mutableStateOf<String?>(null)}
+    var offset by remember{mutableStateOf(0)}
+    var busy by remember{mutableStateOf(false)}
+    var notice by remember{mutableStateOf("")}
+    var deliveryHost by remember(workspace){mutableStateOf<String?>(null)}
+    var deliveryActions by remember(workspace){mutableStateOf(emptyList<String>())}
+    var deliveryEffect by remember(workspace){mutableStateOf<String?>(null)}
+    var objectiveID by remember(workspace){mutableStateOf("")}
+    var agentID by remember(workspace){mutableStateOf("answer")}
+    var confirmDelivery by remember{mutableStateOf(false)}
+    val valid=!busy&&project.isNotBlank()&&title.isNotBlank()&&draft.isNotBlank()&&draft.toByteArray().size<=12000
+    fun execute(action:String,source:String?=null,start:Int=0){
+        if(busy)return
+        busy=true;notice=""
+        scope.launch{
+            try{
+                if(action=="run"){
+                    reply=null
+                    val citation=doi;doi=""
+                    reply=api.studio(workspace,studio,prompt,docs,csv,citation,useDataCite)
+                    return@launch
+                }
+                val fields=JSONObject().put("operation",action)
+                if(action=="save"){
+                    val revision=if(source==null)0 else checkNotNull(origin).getInt("revision")
+                    fields.put("id",source?:UUID.randomUUID().toString()).put("revision",revision)
+                        .put("project",project).put("title",title)
+                        .put("content",JSONObject().put("studio",studio).put("text",draft))
+                }else{
+                    fields.put("offset",start)
+                    if(action=="history")fields.put("id",checkNotNull(source))
+                }
+                val values=api.studioAssets(workspace,fields)
+                if(action=="save"){
+                    val saved=values.single()
+                    val content=saved.getJSONObject("content")
+                    require(saved.getInt("revision")==fields.getInt("revision")+1 &&
+                        content.getString("text")==draft && content.getString("studio")==studio)
+                    origin=saved;rows=emptyList();offset=0;history=null;notice="Saved v"+saved.getInt("revision")
+                }else{
+                    rows=values;history=source;offset=start
+                    if(rows.isEmpty())notice="No more artifacts."
+                }
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){rows=emptyList();history=null;offset=0;notice="Action unconfirmed. Refresh the library before saving again."}
+            finally{busy=false}
+        }
+    }
+    opening?.let { row ->
+        AlertDialog(onDismissRequest={opening=null},title={Text("Replace the editor draft?")},
+            confirmButton={TextButton({
+                title=row.getString("title");project=row.getString("project")
+                draft=row.getJSONObject("content").getString("text");studio=row.getJSONObject("content").getString("studio")
+                origin=row;reply=null;docs=false;opening=null
+            }){Text("Open")}},dismissButton={TextButton({opening=null}){Text("Cancel")}})
+    }
+    LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)){
+        item{
+            TextButton(back,enabled=!busy){Text("Back")}
+            if(busy)LinearProgressIndicator()
+            if(notice.isNotEmpty())Text(notice)
+            Box{
+                OutlinedButton({menu=true},enabled=!busy){Text("Local studio · "+studio)}
+                DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                    listOf("research","coding","documents","data","creative").forEach { name ->
+                        DropdownMenuItem(text={Text(name)},onClick={studio=name;menu=false;reply=null;docs=false;doi=""})
+                    }
+                }
+            }
+            OutlinedTextField(prompt,{prompt=it},maxLines=10,enabled=!busy,label={Text("Objective")})
+            if(studio=="data"){
+                OutlinedTextField(csv,{csv=it},maxLines=10,enabled=!busy,label={Text("CSV with headers")})
+                Text("Up to 250 rows and 12 columns. The local model receives the computed profile.")
+            }else Row{
+                Checkbox(docs,{docs=it},enabled=!busy);Text("Search authorized documents")
+            }
+            if(studio=="research"){
+                if(BuildConfig.ORCID=="true")key(workspace){
+                    ResearcherWorks(api,workspace,!busy){doi=it}
+                }
+                Row {
+                    FilterChip(!useDataCite,{useDataCite=false},{Text("Crossref")},enabled=!busy)
+                    FilterChip(useDataCite,{useDataCite=true},{Text("DataCite")},enabled=!busy)
+                }
+                OutlinedTextField(doi,{doi=it.trim()},enabled=!busy,label={Text("Optional public DOI")})
+                Text("Clear private document retrieval to use a public lookup. Only the DOI is sent externally.")
+                if(authorize)AlertDialog(onDismissRequest={authorize=false},title={Text(if(useDataCite)"Authorize one DataCite lookup?" else "Authorize one Crossref lookup?")},
+                    text={Text("Send "+doi+" for bibliographic metadata for this answer only.")},
+                    confirmButton={TextButton({authorize=false;execute("run")}){Text("Authorize")}},
+                    dismissButton={TextButton({authorize=false}){Text("Cancel")}})
+            }
+            Button({if(doi.isEmpty())execute("run") else authorize=true},enabled=!busy&&(doi.isEmpty()||!docs)&&prompt.isNotBlank()&&prompt.toByteArray().size<=4000&&
+                (studio!="data"||csv.toByteArray().size in 1..16384)){Text(if(doi.isEmpty())"Run locally" else "Review public lookup")}
+            reply?.let { response ->
+                response.optJSONObject("tool_activity")?.let{activity->
+                    SelectionContainer{Text(activity.getJSONObject("data").toString(2))}
+                }
+                val result=response.getJSONObject("result")
+                val text=result.getString("text")
+                SelectionContainer{Text(text)}
+                result.optJSONArray("steps")?.let { steps ->
+                    Text((0 until steps.length()).joinToString(" · "){steps.getJSONObject(it).getString("role")})
+                }
+                result.optJSONArray("incomplete_tasks")?.let {Text("Incomplete tasks "+it)}
+                val refs=response.getJSONArray("documents")
+                for(i in 0 until refs.length()){
+                    val ref=refs.getJSONObject(i)
+                    Text(ref.getString("document_id")+" · excerpt "+ref.getInt("ordinal")+" · "+ref.getString("revision"))
+                }
+                response.optJSONObject("data_profile")?.let { profile ->
+                    Text(profile.getInt("rows").toString()+" rows")
+                    val columns=profile.getJSONArray("columns")
+                    for(i in 0 until columns.length()){
+                        val field=columns.getJSONObject(i)
+                        Text(field.getString("name")+" · "+field.getInt("numeric")+" numeric · "+
+                            field.getInt("missing")+" missing · mean "+field.optString("mean","–"))
+                    }
+                }
+                TextButton({draft+=(if(draft.isBlank())"" else "\n\n")+text},enabled=!busy){Text("Append response to draft")}
+            }
+            Text("Private artifact",style=MaterialTheme.typography.titleLarge)
+            OutlinedTextField(project,{if(it.length<=80)project=it},enabled=!busy,label={Text("Project")})
+            OutlinedTextField(title,{if(it.length<=100)title=it},enabled=!busy,label={Text("Title")})
+            OutlinedTextField(draft,{draft=it},minLines=4,maxLines=18,enabled=!busy,label={Text("Draft")})
+            Text(draft.toByteArray().size.toString()+" of 12,000 bytes")
+            TextButton({
+                val intent=Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,draft)
+                context.startActivity(Intent.createChooser(intent,"Export text"))
+            },enabled=draft.toByteArray().size in 1..12000&&!busy){Text("Export text")}
+            Button({execute("save")},enabled=valid){Text("Save new copy")}
+            origin?.let { base ->
+                OutlinedButton({execute("save",base.getString("id"))},enabled=valid&&base.getInt("revision")<100){
+                    Text("Save revision of "+base.getString("title")+" v"+base.getInt("revision"))
+                }
+            }
+            origin?.let { saved ->
+                OutlinedButton({
+                    busy=true;deliveryHost=null
+                    scope.launch{
+                        try{
+                            val actor=saved.getString("actor_id")
+                            val inbox=api.artifactRequest(workspace,actor,JSONObject().put("operation","delivery").put("action","list"))
+                            require(inbox.getString("workspace_id")==workspace&&inbox.getString("actor_id")==actor)
+                            val host=inbox.getString("destination")
+                            require(host.matches(Regex("[a-z0-9.-]{1,253}")))
+                            val allowed=inbox.optJSONArray("enabled_actions")
+                            val actions=if(allowed==null)emptyList()else List(allowed.length()){allowed.getString(it)}
+                            require(actions.size<=2&&actions.all{it in externalActionPaths})
+                            deliveryActions=actions;deliveryEffect=null;deliveryHost=host
+                        }catch(e:CancellationException){throw e}
+                        catch(_:Exception){notice="No approved delivery destination available."}
+                        finally{busy=false}
+                    }
+                },enabled=!busy){Text("Load approved destination")}
+                deliveryHost?.let { host ->
+                    Text("Review saved version "+saved.getInt("revision")+" for "+host+deliveryPath(deliveryEffect))
+                    (listOf<String?>(null)+deliveryActions).forEach{effect->
+                        FilterChip(deliveryEffect==effect,{deliveryEffect=effect},{Text(effect?:"Deliver artifact")},enabled=!busy)
+                    }
+                    SelectionContainer{Text(saved.getJSONObject("content").getString("text"))}
+                    OutlinedTextField(objectiveID,{if(it.length<=36)objectiveID=it},enabled=!busy,label={Text("Objective UUID (required for additional actions)")})
+                    if(objectiveID.isNotEmpty()){
+                        OutlinedTextField(agentID,{if(it.length<=24)agentID=it},enabled=!busy,label={Text("Task ID (answer for final output)")})
+                        Text("The saved text must match the retained task output exactly.")
+                    }
+                    Button({confirmDelivery=true},enabled=!busy&&(deliveryEffect==null||objectiveID.isNotBlank())){Text("Request administrator review")}
+                    if(confirmDelivery)AlertDialog(onDismissRequest={confirmDelivery=false},title={Text("Share this saved version with administrators?")},
+                        text={Text("Destination: https://"+host+deliveryPath(deliveryEffect)+". Sending externally requires separate author consent.")},
+                        confirmButton={TextButton({confirmDelivery=false;busy=true
+                            scope.launch {
+                                try {
+                                    val actor=saved.getString("actor_id")
+                                    val id=UUID.randomUUID().toString()
+                                    val fields=JSONObject().put("operation","delivery").put("action","request").put("id",id)
+                                        .put("artifact",saved.getString("id")).put("revision",saved.getInt("revision")).put("content",saved.getJSONObject("content"))
+                                        .put("host",host).put("consent",true)
+                                    deliveryEffect?.let{effect->
+                                        require(effect in deliveryActions&&objectiveID.isNotEmpty())
+                                        fields.put("external_action",effect)
+                                    }
+                                    if(objectiveID.isNotEmpty()){
+                                        val objective=UUID.fromString(objectiveID).toString()
+                                        require(agentID.matches(Regex("[a-z][a-z0-9_-]{0,23}")))
+                                        fields.put("objective_id",objective).put("agent_id",agentID)
+                                    }
+                                    val inbox=api.artifactRequest(workspace,actor,fields)
+                                    val effectRow=inbox.getJSONArray("entries").getJSONObject(0)
+                                    require((if(effectRow.isNull("external_action"))null else effectRow.getString("external_action"))==deliveryEffect)
+                                    val entries=inbox.getJSONArray("entries");require(entries.length()==1)
+                                    val entry=entries.getJSONObject(0)
+                                    require(inbox.getString("workspace_id")==workspace&&inbox.getString("actor_id")==actor&&
+                                        entry.getString("id")==id&&entry.getString("artifact")==saved.getString("id")&&
+                                        entry.getInt("revision")==saved.getInt("revision")&&entry.getString("host")==host&&entry.getString("author")==actor&&
+                                        entry.getString("state")=="pending"&&entry.optString("objective_id","")==fields.optString("objective_id","")&&
+                                        entry.optString("agent_id","")==fields.optString("agent_id",""))
+                                    notice="Review requested. Open approvals to inspect it."
+                                }catch(e:CancellationException){throw e}
+                                catch(_:Exception){notice="Review request unconfirmed. Refresh approvals before trying again."}
+                                finally{busy=false;deliveryHost=null}
+                            }
+                        }){Text("Request review")}},dismissButton={TextButton({confirmDelivery=false}){Text("Cancel")}})
+                }
+            }
+            OutlinedButton({execute("browse")},enabled=!busy){Text("Browse latest")}
+        }
+        items(rows){row->
+            Text(row.getString("project")+" / "+row.getString("title")+" · v"+row.getInt("revision"))
+            SelectionContainer{Text(row.getJSONObject("content").getString("text"))}
+            TextButton({opening=row},enabled=!busy){Text("Open in editor")}
+            TextButton({execute("history",row.getString("id"))},enabled=!busy){Text("Version history")}
+        }
+        item{
+            val action=if(history==null)"browse" else "history"
+            if(offset>0)TextButton({execute(action,history,offset-30)},enabled=!busy){Text("Previous page")}
+            if(rows.size==30)TextButton({execute(action,history,offset+30)},enabled=!busy){Text("Next page")}
+        }
+    }
+}

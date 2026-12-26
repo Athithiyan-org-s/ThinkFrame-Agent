@@ -6,6 +6,7 @@ import {
   type AiModality,
 } from '@ai-platform/contracts';
 import { z } from 'zod';
+import { privateCoreOrigin } from '../python-core';
 
 export const OPENROUTER_CATALOG = 'https://openrouter.ai/api/v1/models';
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
@@ -25,7 +26,7 @@ const upstreamModelSchema = z.object({
     })
     .optional(),
   context_length: z.number().int().positive().nullish(),
-  pricing: z.record(z.unknown()).optional(),
+  pricing: z.record(z.string(), z.unknown()).optional(),
   expiration_date: z.string().nullish(),
 });
 
@@ -186,6 +187,69 @@ export function createOpenRouterCatalogAdapter(
   };
 }
 
+// The private core accepts only the operator credential, never a user token.
+export function createPythonOpenRouterCatalogAdapter(
+  origin: string,
+  operatorSecret: string | undefined,
+  transport: typeof fetch = fetch,
+): ProviderCatalogAdapter {
+  return {
+    providerId: 'openrouter',
+    async discover(signal) {
+      if (
+        !operatorSecret ||
+        operatorSecret.length < 32 ||
+        operatorSecret.length > 1017 ||
+        !/^[!-~]+$/.test(operatorSecret)
+      ) {
+        throw new Error('Provider catalog unavailable');
+      }
+      const timeout = AbortSignal.timeout(10_000);
+      const response = await transport(
+        new URL('/v1/internal/catalog/openrouter', privateCoreOrigin(origin)),
+        {
+          method: 'GET',
+          headers: { Authorization: 'Bearer ' + operatorSecret },
+          redirect: 'error',
+          cache: 'no-store',
+          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        },
+      );
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error('Provider catalog unavailable');
+      }
+      const catalog = aiCatalogSchema.parse(await boundedJson(response));
+      if (
+        catalog.models.length > MAX_MODELS ||
+        catalog.totalDiscovered !== catalog.models.length ||
+        new Set(catalog.models.map((model) => model.providerModelId)).size !==
+          catalog.totalDiscovered ||
+        catalog.zeroPriceCandidates !==
+          catalog.models.filter((model) => model.catalogZeroPriceCandidate)
+            .length ||
+        catalog.models.some(
+          (model) =>
+            model.evidenceUrl !== OPENROUTER_CATALOG ||
+            model.discoveredAt !== catalog.discoveredAt ||
+            (model.catalogZeroPriceCandidate &&
+              (model.accessClass !== 'unknown' ||
+                !model.providerModelId.endsWith(':free') ||
+                !model.inputModalities.includes('text') ||
+                !model.outputModalities.includes('text'))),
+        )
+      ) {
+        throw new Error('Provider catalog unavailable');
+      }
+      // Match the legacy API ordering before pagination.
+      catalog.models.sort((a, b) =>
+        a.providerModelId.localeCompare(b.providerModelId),
+      );
+      return catalog;
+    },
+  };
+}
+
 // Global public metadata only; do not cache per-user data or failed refreshes.
 // No stale fallback, no credentials, no inference transport.
 export function createCatalogService(adapter: ProviderCatalogAdapter) {
@@ -209,6 +273,26 @@ export function createCatalogService(adapter: ProviderCatalogAdapter) {
   };
 }
 
-export const providerCatalog = createCatalogService(
+const legacyProviderCatalog = createCatalogService(
   createOpenRouterCatalogAdapter(),
 );
+const pythonProviderCatalog = createCatalogService({
+  providerId: 'openrouter',
+  discover(signal) {
+    return createPythonOpenRouterCatalogAdapter(
+      process.env.PYTHON_CORE_URL ?? '',
+      process.env.AI_CATALOG_REFRESH_SECRET,
+    ).discover(signal);
+  },
+});
+
+// A failing enabled Python route must never fall back to an external request.
+export const providerCatalog = {
+  discover() {
+    return (
+      process.env.PYTHON_OPENROUTER_DISCOVERY_ENABLED === 'true'
+        ? pythonProviderCatalog
+        : legacyProviderCatalog
+    ).discover();
+  },
+};

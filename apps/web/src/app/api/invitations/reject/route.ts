@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { pythonInvitationRequest } from '@/server/python-invitations';
 import { createSupabaseServerClient } from '@/server/supabase/server';
 
 export async function POST(request: Request) {
@@ -20,6 +21,12 @@ export async function POST(request: Request) {
       { status: 400 },
     );
   }
+
+  const python = await pythonInvitationRequest(supabase, user.id, {
+    operation: 'reject',
+    token: body.token,
+  });
+  if (python) return python;
 
   const { data: workspaceId, error } = await supabase.rpc(
     'reject_workspace_invitation',

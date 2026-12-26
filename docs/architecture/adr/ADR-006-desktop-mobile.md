@@ -1,6 +1,6 @@
 # ADR-006: Desktop and Mobile
 
-Status: Accepted direction; implementation deferred until Phase 20.
+Status: Mandatory target under [ADR-008](ADR-008-mandatory-polyglot-stack.md); implementation staged in Phase 20.
 
 Target: Tauri desktop with TypeScript UI and narrow Rust bridge; native
 Apple clients using Swift and SwiftUI; native Android clients using Kotlin

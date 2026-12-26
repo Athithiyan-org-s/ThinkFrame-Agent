@@ -1,0 +1,60 @@
+# Optional browser BFF alongside the compatibility service. Use a distinct HTTPS origin.
+services:
+  browser:
+    image: ${THINKFRAME_BROWSER_IMAGE:?Supply the approved standalone Next image digest}
+    profiles: [browser]
+    depends_on: [core]
+    network_mode: host
+    user: "65532:65532"
+    environment:
+      HOSTNAME: 127.0.0.1
+      PORT: "3010"
+      PYTHON_CORE_URL: http://127.0.0.1:8000
+      NEXT_PUBLIC_APP_URL: ${THINKFRAME_BROWSER_ORIGIN:?Set the same HTTPS origin used at build time}
+      NEXT_PUBLIC_SUPABASE_URL: ${THINKFRAME_PROD_SUPABASE_URL:?Supply the Supabase origin}
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${THINKFRAME_PROD_SUPABASE_PUBLIC_KEY:?Supply the publishable key}
+      PYTHON_WORKSPACE_READS_ENABLED: "true"
+      PYTHON_ACTIVE_WORKSPACE_ENABLED: "true"
+      PYTHON_DASHBOARD_READS_ENABLED: "true"
+      PYTHON_ACTIVITY_READS_ENABLED: "true"
+      PYTHON_ORG_ACTIVITY_READS_ENABLED: "true"
+      PYTHON_USAGE_READS_ENABLED: "true"
+    read_only: true
+    tmpfs: ["/tmp", "/app/apps/web/.next/cache:uid=65532,gid=65532,mode=0700,size=134217728"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    pids_limit: 128
+    cpus: 2
+    mem_limit: 768m
+    restart: unless-stopped
+    logging: &rotation
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "4"
+  browser-edge:
+    profiles: [browser]
+    depends_on: [browser]
+    image: ${THINKFRAME_PROD_EDGE_IMAGE:?Supply the approved HAProxy image digest}
+    user: "65532:65532"
+    network_mode: host
+    command: ["haproxy","-W","-db","-f","/etc/thinkframe/browser.cfg"]
+    volumes:
+      - ./infra/edge/browser.cfg:/etc/thinkframe/browser.cfg:ro
+      - type: bind
+        source: ${THINKFRAME_BROWSER_TLS_BUNDLE:?Supply full chain and private key in a restricted PEM}
+        target: /run/tls/browser.pem
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      BROWSER_AUTHORITY: ${THINKFRAME_BROWSER_AUTHORITY:?Exact public host and non-default port}
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    mem_limit: 192m
+    cpus: 1
+    pids_limit: 64
+    restart: unless-stopped
+    logging: *rotation

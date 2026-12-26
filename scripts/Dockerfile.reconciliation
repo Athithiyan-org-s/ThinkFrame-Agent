@@ -1,0 +1,7 @@
+FROM python:3.13-slim
+WORKDIR /app
+RUN python -m pip install --no-cache-dir asyncpg==0.32.0
+COPY reconcile_gemini_chat.py /app/
+USER 65532:65532
+ENTRYPOINT ["python","-B","/app/reconcile_gemini_chat.py","--receipt","/run/evidence/receipt.json","--independent-evidence","/run/evidence/independent"]
+CMD ["--help"]

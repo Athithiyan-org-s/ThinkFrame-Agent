@@ -1,0 +1,6 @@
+FROM python:3.13-slim
+WORKDIR /app
+COPY register_merge.py provenance.py promote.py select_bundle.py change_registry.py ./
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
+USER 65532:65532
+ENTRYPOINT ["python","/app/promote.py"]

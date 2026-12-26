@@ -1,0 +1,33 @@
+# Optional local-only outbox relay. Use with compose.yaml and
+# compose.coordination.yaml after separately applying the generated migration.
+services:
+  dispatch-worker:
+    profiles: ["dispatch"]
+    build:
+      context: ./services/dispatch-worker
+    network_mode: host
+    depends_on: [redis]
+    environment:
+      THINKFRAME_DISPATCH_ENABLED: "true"
+      THINKFRAME_DISPATCH_SUPABASE_URL: ${SUPABASE_URL:-}
+      THINKFRAME_REDIS_NAMESPACE: ${THINKFRAME_REDIS_NAMESPACE:-local}
+    volumes:
+      - type: bind
+        source: ${THINKFRAME_DISPATCH_ROLE_FILE:-./.local-runtime/dispatch-role}
+        target: /run/secrets/dispatch-role
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${THINKFRAME_REDIS_SOCKET_DIR:-./.local-runtime/redis}
+        target: /run/thinkframe/redis
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    pids_limit: 32
+    cpus: 0.5
+    restart: "no"

@@ -1,0 +1,61 @@
+# Explicit operator profile. Never use for automatic production deployment.
+# Core and web are caller-scoped. Worker-only secrets must not be copied to either.
+services:
+  core:
+    environment:
+      THINKFRAME_GEMINI_CHAT_ENABLED: ${THINKFRAME_GEMINI_CHAT_ENABLED:-false}
+      THINKFRAME_GEMINI_CONTEXT_ENABLED: ${THINKFRAME_GEMINI_CONTEXT_ENABLED:-false}
+      PYTHON_GEMINI_BYOK_ENABLED: ${PYTHON_GEMINI_BYOK_ENABLED:-false}
+      AI_GEMINI_MODEL_ID: ${AI_GEMINI_MODEL_ID:-}
+      AI_GEMINI_BYOK_DSN: ${AI_GEMINI_BYOK_DSN:-}
+      AI_GEMINI_LIVE_USER_ID: ${AI_GEMINI_LIVE_USER_ID:-}
+      AI_GEMINI_LIVE_WORKSPACE_ID: ${AI_GEMINI_LIVE_WORKSPACE_ID:-}
+  web:
+    environment:
+      THINKFRAME_GEMINI_CHAT_ENABLED: ${THINKFRAME_GEMINI_CHAT_ENABLED:-false}
+      THINKFRAME_GEMINI_CONTEXT_ENABLED: ${THINKFRAME_GEMINI_CONTEXT_ENABLED:-false}
+      PYTHON_GEMINI_BYOK_ENABLED: ${PYTHON_GEMINI_BYOK_ENABLED:-false}
+  gateway:
+    environment:
+      THINKFRAME_GATEWAY_GEMINI_CONNECTION_ENABLED: ${THINKFRAME_GATEWAY_GEMINI_CONNECTION_ENABLED:-false}
+      THINKFRAME_GATEWAY_GEMINI_CHAT_ENABLED: ${THINKFRAME_GATEWAY_GEMINI_CHAT_ENABLED:-false}
+  gemini-worker:
+    profiles: ["gemini-live"]
+    build:
+      context: ./apps/core-api
+      dockerfile: Dockerfile
+      args:
+        INCLUDE_REDIS: "true"
+    command: ["python","-m","gemini_chat_worker"]
+    network_mode: host
+    environment:
+      THINKFRAME_GEMINI_CHAT_ENABLED: ${THINKFRAME_GEMINI_CHAT_ENABLED:-false}
+      PYTHON_GEMINI_BYOK_ENABLED: ${PYTHON_GEMINI_BYOK_ENABLED:-false}
+      PYTHON_GEMINI_LIVE_EXECUTION_ENABLED: ${PYTHON_GEMINI_LIVE_EXECUTION_ENABLED:-false}
+      PYTHON_VAULT_RUNTIME_ENABLED: ${PYTHON_VAULT_RUNTIME_ENABLED:-false}
+      PYTHON_OFFLINE_EXECUTION_ENABLED: "false"
+      THINKFRAME_GEMINI_WORKER_SUPABASE_URL: ${THINKFRAME_GEMINI_WORKER_SUPABASE_URL:-}
+      THINKFRAME_GEMINI_WORKER_SERVICE_ROLE_KEY: ${THINKFRAME_GEMINI_WORKER_SERVICE_ROLE_KEY:-}
+      AI_RUNTIME_BROKER_DSN: ${AI_RUNTIME_BROKER_DSN:-}
+      AI_GEMINI_MODEL_ID: ${AI_GEMINI_MODEL_ID:-}
+      AI_GEMINI_LIVE_USER_ID: ${AI_GEMINI_LIVE_USER_ID:-}
+      AI_GEMINI_LIVE_WORKSPACE_ID: ${AI_GEMINI_LIVE_WORKSPACE_ID:-}
+      AI_GEMINI_LIVE_ACCOUNT_ID: ${AI_GEMINI_LIVE_ACCOUNT_ID:-}
+      AI_GEMINI_LIVE_CREDENTIAL_ID: ${AI_GEMINI_LIVE_CREDENTIAL_ID:-}
+      THINKFRAME_GEMINI_TOKEN_PROFILE_FILE: /run/evidence/token-profile.json
+      THINKFRAME_REDIS_ENABLED: ${THINKFRAME_REDIS_ENABLED:-false}
+      THINKFRAME_REDIS_NAMESPACE: ${THINKFRAME_REDIS_NAMESPACE:-local}
+    volumes:
+      - type: bind
+        source: ${THINKFRAME_GEMINI_TOKEN_PROFILE_PATH:-./.local-runtime/gemini-token-profile.json}
+        target: /run/evidence/token-profile.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - ${THINKFRAME_REDIS_SOCKET_DIR:-./.local-runtime/redis}:/run/thinkframe/redis:ro
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    pids_limit: 64

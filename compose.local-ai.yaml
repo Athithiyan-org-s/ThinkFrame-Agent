@@ -1,0 +1,88 @@
+# Optional, explicit local model profile. Requires operator-provisioned
+# read-only GGUF and token files, readable by UID 65532. No hosted fallback.
+services:
+  core:
+    build:
+      args:
+        INCLUDE_LANGGRAPH: "true"
+        INCLUDE_AGENT_SDK: ${PYTHON_AGENT_SDK_ENABLED:-false}
+    environment:
+      THINKFRAME_MODEL_CATALOG_ACTORS: ${THINKFRAME_MODEL_CATALOG_ACTORS:-}
+      THINKFRAME_LOCAL_ENGINE: "llama.cpp"
+      THINKFRAME_LOCAL_ARTIFACT_SHA256: ${THINKFRAME_LOCAL_MODEL_SHA256:-}
+      THINKFRAME_LANGGRAPH_ENABLED: ${THINKFRAME_LANGGRAPH_ENABLED:-false}
+      THINKFRAME_LOCAL_DURABLE_ENABLED: ${THINKFRAME_LOCAL_DURABLE_ENABLED:-false}
+      THINKFRAME_SCHEDULED_OBJECTIVES: ${THINKFRAME_SCHEDULED_OBJECTIVES:-false}
+      THINKFRAME_LOCAL_INFERENCE_ENABLED: ${THINKFRAME_LOCAL_INFERENCE_ENABLED:-false}
+      THINKFRAME_LOCAL_INFERENCE_SLOTS: ${THINKFRAME_LOCAL_INFERENCE_SLOTS:-1}
+      PYTHON_AGENT_SDK_ENABLED: ${PYTHON_AGENT_SDK_ENABLED:-false}
+      THINKFRAME_LOCAL_MODEL_TOKEN_FILE: /run/secrets/local-model-token
+    volumes:
+      - ${THINKFRAME_LOCAL_MODEL_TOKEN_PATH:-./.local-runtime/model-token}:/run/secrets/local-model-token:ro
+  web:
+    environment:
+      THINKFRAME_LOCAL_DURABLE_ENABLED: ${THINKFRAME_LOCAL_DURABLE_ENABLED:-false}
+      THINKFRAME_SCHEDULED_OBJECTIVES: ${THINKFRAME_SCHEDULED_OBJECTIVES:-false}
+      THINKFRAME_LOCAL_INFERENCE_ENABLED: ${THINKFRAME_LOCAL_INFERENCE_ENABLED:-false}
+  gateway:
+    environment:
+      THINKFRAME_GATEWAY_LOCAL_AI_ENABLED: ${THINKFRAME_GATEWAY_LOCAL_AI_ENABLED:-false}
+  local-model:
+    profiles: ["local-ai"]
+    build:
+      context: ./services/local-inference
+      dockerfile: Dockerfile
+    network_mode: host
+    environment:
+      THINKFRAME_LOCAL_INFERENCE_SLOTS: ${THINKFRAME_LOCAL_INFERENCE_SLOTS:-1}
+      THINKFRAME_LOCAL_MODEL_SHA256: ${THINKFRAME_LOCAL_MODEL_SHA256:-}
+      THINKFRAME_LOCAL_GPU_LAYERS: "0"
+    volumes:
+      - ${THINKFRAME_LOCAL_GGUF_PATH:-./.local-models/model.gguf}:/models/model.gguf:ro
+      - ${THINKFRAME_LOCAL_MODEL_TOKEN_PATH:-./.local-runtime/model-token}:/run/secrets/local-model-token:ro
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 8g
+    cpus: 4
+    pids_limit: 128
+
+  maintenance:
+    environment:
+      THINKFRAME_LOCAL_RETENTION_ENABLED: ${THINKFRAME_LOCAL_RETENTION_ENABLED:-false}
+      THINKFRAME_LOCAL_RETENTION_SECRET: ${THINKFRAME_LOCAL_RETENTION_SECRET:-}
+  local-ai-worker:
+    profiles: ["local-durable"]
+    build:
+      context: ./apps/core-api
+      dockerfile: Dockerfile
+      args:
+        INCLUDE_LANGGRAPH: "true"
+        INCLUDE_AGENT_SDK: ${PYTHON_AGENT_SDK_ENABLED:-false}
+        INCLUDE_REDIS: "true"
+    command: ["python","-m","local_run_worker"]
+    network_mode: host
+    depends_on: [local-model]
+    environment:
+      THINKFRAME_MODEL_CATALOG_ACTORS: ${THINKFRAME_MODEL_CATALOG_ACTORS:-}
+      THINKFRAME_LOCAL_DURABLE_ENABLED: ${THINKFRAME_LOCAL_DURABLE_ENABLED:-false}
+      THINKFRAME_SCHEDULED_OBJECTIVES: ${THINKFRAME_SCHEDULED_OBJECTIVES:-false}
+      THINKFRAME_LOCAL_INFERENCE_ENABLED: ${THINKFRAME_LOCAL_INFERENCE_ENABLED:-false}
+      THINKFRAME_LANGGRAPH_ENABLED: ${THINKFRAME_LANGGRAPH_ENABLED:-false}
+      THINKFRAME_LOCAL_INFERENCE_SLOTS: ${THINKFRAME_LOCAL_INFERENCE_SLOTS:-1}
+      PYTHON_AGENT_SDK_ENABLED: ${PYTHON_AGENT_SDK_ENABLED:-false}
+      THINKFRAME_LOCAL_MODEL_TOKEN_FILE: /run/secrets/local-model-token
+      THINKFRAME_LOCAL_WORKER_SUPABASE_URL: ${THINKFRAME_LOCAL_WORKER_SUPABASE_URL:-}
+      THINKFRAME_LOCAL_WORKER_SERVICE_ROLE_KEY: ${THINKFRAME_LOCAL_WORKER_SERVICE_ROLE_KEY:-}
+      THINKFRAME_REDIS_ENABLED: ${THINKFRAME_REDIS_ENABLED:-false}
+      THINKFRAME_REDIS_NAMESPACE: ${THINKFRAME_REDIS_NAMESPACE:-local}
+    volumes:
+      - ${THINKFRAME_LOCAL_MODEL_TOKEN_PATH:-./.local-runtime/model-token}:/run/secrets/local-model-token:ro
+      - ${THINKFRAME_REDIS_SOCKET_DIR:-./.local-runtime/redis}:/run/thinkframe/redis:ro
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    pids_limit: 64

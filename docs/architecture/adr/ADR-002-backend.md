@@ -1,17 +1,5 @@
 # ADR-002: Backend/API Runtime
 
-Status: Accepted direction; migration in progress. The 2026-11-28 Next.js
-BFF decision is revised by the owner's Python-first architecture request.
+Status: Accepted; revised by [ADR-008](ADR-008-mandatory-polyglot-stack.md).
 
-Decision: Python 3.13 and FastAPI are the target core API and business
-logic runtime. Retain Next.js Route Handlers as a thin browser-facing BFF
-for secure session cookies and streaming. Migrate endpoints incrementally
-behind explicit server-only opt-ins, with contract parity and rollback
-before cutover. Supabase Auth, Postgres, RLS and storage remain authoritative.
-
-Separate durable workers from request handling. Introduce Go for gateway
-or concurrency bottlenecks only after measurement, and Rust for isolated
-execution where justified. No additional service is a release prerequisite
-until its acceptance criteria are met. Edge Functions remain short glue.
-
-See [Python-first migration](../PYTHON_FIRST_MIGRATION.md).
+Python/FastAPI/Pydantic owns domain logic and AI execution. Next.js retains rendering, browser sessions and transitional streaming routes. Go/gRPC is the mandatory ingress and high-concurrency target. Use public HTTPS and private gRPC without bypassing identity, RLS or policy. Python/Go workers and Redis coordination retain PostgreSQL durable state; Rust owns isolated execution. Migrate routes with opt-in switches, contract parity, no ambiguous-write fallback, tests and rollback. Preserve Supabase Auth, Postgres, RLS and Storage. No substitute core runtime without approval.

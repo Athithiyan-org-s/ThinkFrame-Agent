@@ -1,0 +1,30 @@
+[Unit]
+Description=ThinkFrame bounded expired knowledge retention
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=thinkframe-maintenance
+Group=thinkframe-maintenance
+UMask=0077
+LoadCredential=knowledge-retention:/etc/thinkframe/maintenance/knowledge-retention
+Environment=THINKFRAME_KNOWLEDGE_RETENTION_SECRET_FILE=%d/knowledge-retention
+Environment=THINKFRAME_MAINTENANCE_ORIGIN=http://127.0.0.1:8020
+ExecStart=/usr/bin/python3 /opt/thinkframe/infra/maintenance/knowledge-retention.py
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+TimeoutStartSec=60s
+MemoryMax=64M
+TasksMax=8

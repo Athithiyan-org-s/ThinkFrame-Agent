@@ -1,0 +1,21 @@
+# Merge with the local durable and coordination profiles after the grant migration.
+services:
+  core:
+    environment:
+      THINKFRAME_MCP_ENABLED: ${THINKFRAME_MCP_ENABLED:-false}
+      THINKFRAME_DURABLE_TOOL_GRANTS: ${THINKFRAME_DURABLE_TOOL_GRANTS:-false}
+  web:
+    environment:
+      THINKFRAME_DURABLE_TOOL_GRANTS: ${THINKFRAME_DURABLE_TOOL_GRANTS:-false}
+      THINKFRAME_RUST_TOOLS_ENABLED: ${THINKFRAME_RUST_TOOLS_ENABLED:-false}
+  local-ai-worker:
+    environment:
+      THINKFRAME_DURABLE_TOOL_GRANTS: ${THINKFRAME_DURABLE_TOOL_GRANTS:-false}
+      THINKFRAME_RUST_TOOLS_ENABLED: ${THINKFRAME_RUST_TOOLS_ENABLED:-false}
+    volumes:
+      - type: bind
+        source: ${THINKFRAME_TOOL_SOCKET_DIR:-./.local-runtime/tools}
+        target: /run/thinkframe/tools
+        read_only: true
+        bind:
+          create_host_path: false

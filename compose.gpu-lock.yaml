@@ -1,0 +1,12 @@
+# Use the same host inode across workloads sharing a device. Never rotate an active lock.
+services:
+  local-model:
+    environment:
+      THINKFRAME_GPU_LOCK_FILE: /run/thinkframe/device.lock
+    volumes:
+      - type: bind
+        source: ${THINKFRAME_GPU_LOCK_HOST_FILE:?Supply the approved device lock file}
+        target: /run/thinkframe/device.lock
+        read_only: true
+        bind:
+          create_host_path: false

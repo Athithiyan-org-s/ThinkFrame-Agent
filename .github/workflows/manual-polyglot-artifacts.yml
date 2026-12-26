@@ -1,0 +1,214 @@
+name: Optional polyglot build artifacts
+
+# Separate from existing CI. No push, PR, schedule, deployment or release.
+on:
+  workflow_dispatch:
+    inputs:
+      component:
+        description: Select one build-only artifact family
+        required: true
+        type: choice
+        options:
+          - core
+          - web
+          - maintenance
+          - gateway
+          - gateway-grpc
+          - core-grpc
+          - dispatch
+          - rust-sandbox
+          - embeddings
+          - llama-cpu
+          - llama-cuda
+          - torch-cpu
+          - torch-cuda
+          - training-cpu
+          - training-cuda
+          - desktop
+          - apple
+          - android
+          - infrastructure
+      confirmation:
+        description: Type BUILD_ONLY to authorize resource use
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: manual-polyglot-artifacts-${{ github.ref }}-${{ inputs.component }}
+  cancel-in-progress: false
+jobs:
+  image:
+    if: inputs.confirmation == 'BUILD_ONLY' && !contains(fromJSON('["desktop","apple","android","infrastructure"]'), inputs.component)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build selected isolated image
+        env:
+          COMPONENT: ${{ inputs.component }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$COMPONENT" in
+            core) args=(--build-arg INCLUDE_LANGGRAPH=true --build-arg INCLUDE_REDIS=true --build-arg INCLUDE_AGENT_SDK=true -f apps/core-api/Dockerfile apps/core-api) ;;
+            web) args=(-f apps/core-api/Dockerfile.public-web apps/core-api) ;;
+            maintenance) args=(-f apps/core-api/Dockerfile.maintenance apps/core-api) ;;
+            gateway) args=(-f services/api-gateway/Dockerfile services/api-gateway) ;;
+            gateway-grpc) args=(-f services/api-gateway/Dockerfile.grpc .) ;;
+            core-grpc) args=(-f apps/core-api/Dockerfile.grpc .) ;;
+            dispatch) args=(-f services/dispatch-worker/Dockerfile services/dispatch-worker) ;;
+            rust-sandbox) args=(-f services/tool-sandbox/Dockerfile services/tool-sandbox) ;;
+            embeddings) args=(-f apps/core-api/Dockerfile.semantic apps/core-api) ;;
+            llama-cpu) args=(-f services/local-inference/Dockerfile services/local-inference) ;;
+            llama-cuda) args=(--build-arg BASE_IMAGE=nvidia/cuda:12.8.1-devel-ubuntu24.04 --build-arg ENABLE_CUDA=ON --build-arg CUDA_ARCHITECTURES=86 -f services/local-inference/Dockerfile services/local-inference) ;;
+            torch-cpu) args=(--build-arg TORCH_VARIANT=cpu -f services/model-training/Dockerfile.inference services/model-training) ;;
+            torch-cuda) args=(--build-arg TORCH_VARIANT=cu128 -f services/model-training/Dockerfile.inference services/model-training) ;;
+            training-cpu) args=(--build-arg TORCH_VARIANT=cpu -f services/model-training/Dockerfile services/model-training) ;;
+            training-cuda) args=(--build-arg TORCH_VARIANT=cu128 -f services/model-training/Dockerfile services/model-training) ;;
+            *) exit 2 ;;
+          esac
+          mkdir -p artifact
+          image="thinkframe-build/$COMPONENT:$GITHUB_SHA"
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$image" "${args[@]}"
+          docker image inspect --format='{{.Id}}' "$image" > artifact/image-id.txt
+          docker save "$image" | gzip -1 > "artifact/$COMPONENT.tar.gz"
+          printf 'source=%s\ncomponent=%s\nrunner=%s\n' "$GITHUB_SHA" "$COMPONENT" "$RUNNER_OS" > artifact/source.txt
+          (cd artifact && sha256sum *.tar.gz image-id.txt source.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ inputs.component }}-${{ github.sha }}
+          path: artifact/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+  desktop:
+    if: inputs.confirmation == 'BUILD_ONLY' && inputs.component == 'desktop'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    env:
+      RUSTUP_TOOLCHAIN: 1.94.0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev pkg-config patchelf
+      - name: Install Rust toolchain
+        shell: bash
+        run: rustup toolchain install 1.94.0 --profile minimal
+      - name: Build desktop executable only
+        working-directory: native/desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --no-audit --no-fund
+          npm run tauri -- icon ../../apps/web/public/brand/thinkframe.svg
+          npm run tauri -- build --no-bundle
+          mkdir -p ../../artifact
+          executable=src-tauri/target/release/thinkframe-desktop
+          if [ "$RUNNER_OS" = Windows ]; then executable="$executable.exe"; fi
+          cp "$executable" ../../artifact/
+          cp package-lock.json src-tauri/Cargo.lock ../../artifact/
+          printf 'source=%s\ncomponent=desktop\nrunner=%s\n' "$GITHUB_SHA" "$RUNNER_OS" > ../../artifact/source.txt
+          (cd ../../artifact && if [ "$RUNNER_OS" = macOS ]; then shasum -a 256 thinkframe-desktop* package-lock.json Cargo.lock source.txt > SHA256SUMS; else sha256sum thinkframe-desktop* package-lock.json Cargo.lock source.txt > SHA256SUMS; fi)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-${{ matrix.os }}-${{ github.sha }}
+          path: artifact/
+          if-no-files-found: error
+          retention-days: 3
+  apple:
+    if: inputs.confirmation == 'BUILD_ONLY' && inputs.component == 'apple'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Generate project and build unsigned iOS simulator application
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone https://github.com/yonaskolb/XcodeGen.git "$RUNNER_TEMP/xcodegen"
+          git -C "$RUNNER_TEMP/xcodegen" checkout --detach 21ac9944b0ab546a07422dbed86f33dd2ebd76f8
+          swift build --package-path "$RUNNER_TEMP/xcodegen" -c release --product xcodegen
+          cd native/apple
+          "$RUNNER_TEMP/xcodegen/.build/release/xcodegen" generate
+          xcodebuild -project ThinkFrame.xcodeproj -scheme ThinkFrame -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/thinkframe-ios" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          mkdir -p ../../artifact
+          ditto -c -k --keepParent "$RUNNER_TEMP/thinkframe-ios/Build/Products/Debug-iphonesimulator/ThinkFrame.app" ../../artifact/ThinkFrame-simulator.zip
+          printf 'source=%s\ncomponent=apple-simulator\nrunner=%s\n' "$GITHUB_SHA" "$RUNNER_OS" > ../../artifact/source.txt
+          (cd ../../artifact && shasum -a 256 *.zip source.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: apple-simulator-${{ github.sha }}
+          path: artifact/
+          if-no-files-found: error
+          retention-days: 3
+  android:
+    if: inputs.confirmation == 'BUILD_ONLY' && inputs.component == 'android'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.11.1'
+          cache-disabled: true
+      - name: Build unsigned Android release APK
+        working-directory: native/android
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon :app:assembleRelease
+          mkdir -p ../../artifact
+          cp app/build/outputs/apk/release/app-release-unsigned.apk ../../artifact/
+          printf 'source=%s\ncomponent=android-unsigned\nrunner=%s\n' "$GITHUB_SHA" "$RUNNER_OS" > ../../artifact/source.txt
+          (cd ../../artifact && sha256sum *.apk source.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: android-unsigned-${{ github.sha }}
+          path: artifact/
+          if-no-files-found: error
+          retention-days: 3
+  infrastructure:
+    if: inputs.confirmation == 'BUILD_ONLY' && inputs.component == 'infrastructure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Package tracked configuration without applying it
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifact
+          git archive --format=tar.gz --output=artifact/infrastructure.tar.gz "$GITHUB_SHA" infra scripts contracts compose*.yaml
+          printf 'source=%s\ncomponent=infrastructure\n' "$GITHUB_SHA" > artifact/source.txt
+          (cd artifact && sha256sum *.tar.gz source.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: infrastructure-${{ github.sha }}
+          path: artifact/
+          if-no-files-found: error
+          retention-days: 3

@@ -113,6 +113,117 @@ select:disabled {
   font-weight: 650;
 }
 
+/* The public homepage fits standard viewports without clipping content. */
+.landing-page {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+body:has(.landing-page) {
+  min-height: 100dvh;
+}
+.landing-frame {
+  min-height: inherit;
+  padding-block: clamp(0.75rem, 3vh, 2rem);
+}
+.landing-header {
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.landing-hero {
+  padding-block: clamp(0.75rem, 4vh, 3rem);
+}
+.landing-heading {
+  margin-top: clamp(0.5rem, 2vh, 1.5rem);
+  font-size: clamp(2rem, min(7vw, 9vh), 4.5rem);
+  line-height: 1.06;
+}
+.landing-description {
+  margin-top: clamp(0.5rem, 2.2vh, 1.75rem);
+  font-size: clamp(0.875rem, 2.5vh, 1.125rem);
+  line-height: 1.5;
+}
+.landing-actions {
+  margin-top: clamp(0.625rem, 2.5vh, 2.25rem);
+}
+.landing-features {
+  margin-top: clamp(0.75rem, 3vh, 3rem);
+  gap: clamp(0.5rem, 2vh, 1.25rem);
+}
+.landing-features p {
+  margin-top: 0.25rem;
+  line-height: 1.4;
+}
+.landing-footer {
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  padding-block: clamp(0.5rem, 1.5vh, 1.25rem);
+}
+@media (max-width: 639px) {
+  .landing-frame {
+    padding-inline: 1rem;
+  }
+  .landing-header {
+    justify-content: center;
+  }
+  .landing-features > div {
+    display: grid;
+    grid-template-columns: minmax(0, 6.5rem) minmax(0, 1fr);
+    align-items: start;
+    gap: 0.5rem;
+  }
+  .landing-features p {
+    margin-top: 0;
+  }
+}
+@media (max-width: 639px) and (max-height: 650px) {
+  .landing-frame,
+  .landing-hero {
+    padding-block: 0.5rem;
+  }
+  .landing-heading {
+    font-size: clamp(1.75rem, 8vw, 2.5rem);
+  }
+  .landing-description {
+    font-size: 0.875rem;
+    line-height: 1.35;
+  }
+  .landing-heading,
+  .landing-description,
+  .landing-actions {
+    margin-top: 0.5rem;
+  }
+  .landing-features {
+    gap: 0.375rem;
+    margin-top: 0.75rem;
+  }
+  .landing-features > div {
+    grid-template-columns: minmax(0, 5.5rem) minmax(0, 1fr);
+    padding-left: 0.5rem;
+  }
+  .landing-features p {
+    font-size: 0.8125rem;
+    line-height: 1.35;
+  }
+  .landing-footer {
+    padding-block: 0.375rem;
+  }
+}
+@media (max-height: 480px) and (min-width: 640px) {
+  .landing-frame,
+  .landing-hero {
+    padding-block: 0.5rem;
+  }
+  .landing-heading,
+  .landing-description,
+  .landing-actions,
+  .landing-features {
+    margin-top: 0.5rem;
+  }
+  .landing-footer {
+    padding-block: 0.375rem;
+  }
+}
+
 .auth-card > .brand {
   width: fit-content;
   margin-bottom: 1rem;

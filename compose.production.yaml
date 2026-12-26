@@ -1,0 +1,94 @@
+# Definition only. Run on a dedicated, owner-approved Linux host with a
+# separate Supabase environment and provisioned immutable images and secrets.
+name: thinkframe-production
+services:
+  core:
+    image: ${THINKFRAME_PROD_CORE_IMAGE:?Supply an approved core image digest}
+    user: '65532:65532'
+    network_mode: host
+    command: ['python', '-m', 'uvicorn', 'main:app', '--host', '127.0.0.1', '--port', '8000', '--no-access-log', '--no-proxy-headers']
+    environment:
+      SUPABASE_URL: ${THINKFRAME_PROD_SUPABASE_URL:?Supply an approved Supabase HTTPS origin}
+      SUPABASE_PUBLIC_KEY: ${THINKFRAME_PROD_SUPABASE_PUBLIC_KEY:?Supply the publishable Auth key}
+      PYTHON_WORKSPACE_READS_ENABLED: 'true'
+      PYTHON_ACTIVE_WORKSPACE_ENABLED: 'true'
+      PYTHON_ACTIVITY_READS_ENABLED: 'true'
+      PYTHON_DASHBOARD_READS_ENABLED: 'true'
+      PYTHON_ORG_ACTIVITY_READS_ENABLED: 'true'
+      PYTHON_USAGE_READS_ENABLED: 'true'
+      PYTHON_CORE_WRITES_ENABLED: 'false'
+      PYTHON_OFFLINE_EXECUTION_ENABLED: 'false'
+      PYTHON_GEMINI_BYOK_ENABLED: 'false'
+      PYTHON_GEMINI_LIVE_EXECUTION_ENABLED: 'false'
+      PYTHON_VAULT_RUNTIME_ENABLED: 'false'
+    read_only: true
+    tmpfs: ['/tmp']
+    cap_drop: ['ALL']
+    security_opt: ['no-new-privileges:true']
+    restart: unless-stopped
+    mem_limit: 512m
+    pids_limit: 128
+
+  web:
+    image: ${THINKFRAME_PROD_WEB_IMAGE:?Supply an approved web image digest}
+    user: '65532:65532'
+    network_mode: host
+    depends_on: [core]
+    command: ['python', '-m', 'uvicorn', 'python_web:app', '--host', '127.0.0.1', '--port', '8010', '--no-proxy-headers', '--no-access-log', '--ssl-keyfile', '/run/tls/key.pem', '--ssl-certfile', '/run/tls/cert.pem']
+    environment:
+      SUPABASE_URL: ${THINKFRAME_PROD_SUPABASE_URL:?Supply an approved Supabase HTTPS origin}
+      SUPABASE_PUBLIC_KEY: ${THINKFRAME_PROD_SUPABASE_PUBLIC_KEY:?Supply the publishable Auth key}
+      PYTHON_WEB_ORIGIN: ${THINKFRAME_PROD_WEB_ORIGIN:?Supply the exact HTTPS web origin}
+      PYTHON_WEB_CORE_URL: http://127.0.0.1:8000
+      PYTHON_WEB_HTTPS_ENABLED: 'true'
+      PYTHON_WEB_SESSION_SHARED_DB: /var/lib/thinkframe-session/sessions.sqlite3
+      PYTHON_WEB_SESSION_KEY_FILE: /run/secrets/session-key
+      PYTHON_USAGE_READS_ENABLED: 'true'
+    volumes:
+      - type: bind
+        source: ${THINKFRAME_PROD_TLS_CERT:?Supply the fullchain certificate file}
+        target: /run/tls/cert.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${THINKFRAME_PROD_TLS_KEY:?Supply the restricted TLS key file}
+        target: /run/tls/key.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${THINKFRAME_PROD_SESSION_KEY:?Supply a private session key file}
+        target: /run/secrets/session-key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${THINKFRAME_PROD_SESSION_DIR:?Supply a mode-0700 session directory}
+        target: /var/lib/thinkframe-session
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs: ['/tmp']
+    cap_drop: ['ALL']
+    security_opt: ['no-new-privileges:true']
+    restart: unless-stopped
+    mem_limit: 512m
+    pids_limit: 128
+
+  edge:
+    profiles: ['edge']
+    image: ${THINKFRAME_PROD_EDGE_IMAGE:?Supply an approved HAProxy image digest}
+    user: '65532:65532'
+    network_mode: host
+    command: ['haproxy', '-W', '-db', '-f', '/usr/local/etc/haproxy/haproxy.cfg']
+    depends_on: [web]
+    volumes:
+      - ./infra/edge/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    read_only: true
+    tmpfs: ['/tmp']
+    cap_drop: ['ALL']
+    security_opt: ['no-new-privileges:true']
+    restart: unless-stopped
+    mem_limit: 128m
+    pids_limit: 64

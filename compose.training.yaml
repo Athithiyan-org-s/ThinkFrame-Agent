@@ -1,0 +1,61 @@
+# Operator-only workloads. No automatic training or downloads at runtime.
+x-training: &training
+  network_mode: none
+  read_only: true
+  tmpfs: ["/tmp:size=256m"]
+  cap_drop: ["ALL"]
+  security_opt: ["no-new-privileges:true"]
+  user: "65532:65532"
+  pids_limit: 128
+  cpus: 4
+  mem_limit: 12g
+  volumes:
+    - type: bind
+      source: ${THINKFRAME_TRAIN_MODEL_DIR:-./.local-models/training}
+      target: /inputs/model
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${THINKFRAME_TRAIN_DATA_DIR:-./.local-runtime/training/data}
+      target: /inputs/data
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${THINKFRAME_TRAIN_OUTPUT_DIR:-./.local-runtime/training/output}
+      target: /outputs
+      bind:
+        create_host_path: false
+  environment: &training_environment
+    HF_HUB_OFFLINE: "1"
+    TRANSFORMERS_OFFLINE: "1"
+    HF_HUB_DISABLE_TELEMETRY: "1"
+    TOKENIZERS_PARALLELISM: "false"
+  # Require operator-provided CLI arguments to start training.
+  command: []
+services:
+  train-cpu:
+    <<: *training
+    profiles: ["train-cpu"]
+    build:
+      context: ./services/model-training
+      args:
+        TORCH_VARIANT: cpu
+  train-cuda:
+    <<: *training
+    profiles: ["train-cuda"]
+    environment:
+      <<: *training_environment
+      THINKFRAME_GPU_UUID: ${THINKFRAME_TRAIN_GPU_UUID:-}
+    build:
+      context: ./services/model-training
+      args:
+        TORCH_VARIANT: cu128
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${THINKFRAME_TRAIN_GPU_ID:-unconfigured}"]
+              capabilities: [gpu]

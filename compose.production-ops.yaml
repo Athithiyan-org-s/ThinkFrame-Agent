@@ -1,0 +1,20 @@
+# Optional private host metrics. No public proxy route or port is added.
+x-log-policy: &bounded
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "4"
+services:
+  core:
+    logging: *bounded
+    cpus: 2
+    environment:
+      THINKFRAME_METRICS_ENABLED: "true"
+      THINKFRAME_METRICS_TOKEN_FILE: /run/secrets/metrics-token
+    secrets: [metrics-token]
+  web:
+    logging: *bounded
+    cpus: 2
+secrets:
+  metrics-token:
+    file: ${THINKFRAME_PROD_METRICS_HOST_FILE:?Supply a private metrics bearer file}

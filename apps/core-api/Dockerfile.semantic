@@ -1,0 +1,9 @@
+FROM python:3.13-slim
+WORKDIR /app
+COPY requirements.txt requirements-semantic.txt ./
+RUN python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.9.1 && \
+    python -m pip install --no-cache-dir -r requirements.txt -r requirements-semantic.txt
+COPY semantic_embeddings.py semantic_service.py semantic_artifacts.py semantic_process.py semantic_compute.py ./
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HOME=/tmp
+USER 65532:65532
+CMD ["python", "-m", "uvicorn", "semantic_service:app", "--host", "127.0.0.1", "--port", "8030", "--workers", "1", "--timeout-graceful-shutdown", "20", "--no-access-log", "--no-proxy-headers"]

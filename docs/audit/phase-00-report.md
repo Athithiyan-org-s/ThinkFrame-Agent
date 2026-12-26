@@ -31,7 +31,7 @@ The audit was performed through GitHub remote tools. Local git status, complete 
 ## Required outputs
 
 - Repository inventory, current status, product requirements, technology evaluation, architecture review, database review, security review, MVP backlog and risk register are created in `docs/audit/`.
-- `docs/roadmap.md` updated with Phase 00 evidence and status.
+- `docs/ROADMAP.md` updated with Phase 00 evidence and status.
 - `docs/PROGRESS.md` created to track phase evidence.
 - README updated only to link audit results and reflect the verified planning status.
 

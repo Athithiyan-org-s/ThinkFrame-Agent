@@ -1,0 +1,47 @@
+{
+  "userId": "11111111-1111-4111-8111-111111111111",
+  "personal": {
+    "workspace": {
+      "id": "22222222-2222-4222-8222-222222222222",
+      "name": "Personal",
+      "kind": "personal",
+      "organization_id": null,
+      "created_by": "11111111-1111-4111-8111-111111111111",
+      "updated_at": "2026-12-06T00:00:00Z"
+    },
+    "organization": null
+  },
+  "organization": {
+    "workspace": {
+      "id": "33333333-3333-4333-8333-333333333333",
+      "name": "Team workspace",
+      "kind": "organization",
+      "organization_id": "44444444-4444-4444-8444-444444444444",
+      "created_by": "11111111-1111-4111-8111-111111111111",
+      "updated_at": "2026-12-06T00:00:00Z"
+    },
+    "organization": {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "name": "Example organization",
+      "slug": "example-org"
+    }
+  },
+  "members": {
+    "members": [
+      {
+        "id": "55555555-5555-4555-8555-555555555555",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "role": "owner",
+        "status": "active",
+        "joined_at": "2026-12-06T00:00:00Z"
+      },
+      {
+        "id": "66666666-6666-4666-8666-666666666666",
+        "user_id": "77777777-7777-4777-8777-777777777777",
+        "role": "viewer",
+        "status": "pending",
+        "joined_at": null
+      }
+    ]
+  }
+}

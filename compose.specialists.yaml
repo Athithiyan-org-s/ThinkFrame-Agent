@@ -1,0 +1,44 @@
+# Merge with compose.local-ai.yaml on the same isolated local host.
+services:
+  local-ai-worker:
+    environment:
+      THINKFRAME_DISTRIBUTED_SPECIALISTS: ${THINKFRAME_DISTRIBUTED_SPECIALISTS:-false}
+  local-specialist:
+    profiles: ["local-specialists"]
+    build:
+      context: ./apps/core-api
+      dockerfile: Dockerfile
+      args:
+        INCLUDE_AGENT_SDK: ${PYTHON_AGENT_SDK_ENABLED:-false}
+    command: ["python", "-m", "specialist_worker"]
+    network_mode: host
+    environment:
+      PYTHON_AGENT_SDK_ENABLED: ${PYTHON_AGENT_SDK_ENABLED:-false}
+      THINKFRAME_LOCAL_DURABLE_ENABLED: ${THINKFRAME_LOCAL_DURABLE_ENABLED:-false}
+      THINKFRAME_LOCAL_INFERENCE_ENABLED: ${THINKFRAME_LOCAL_INFERENCE_ENABLED:-false}
+      THINKFRAME_DISTRIBUTED_SPECIALISTS: ${THINKFRAME_DISTRIBUTED_SPECIALISTS:-false}
+      THINKFRAME_LOCAL_MODEL_TOKEN_FILE: /run/secrets/local-model-token
+      THINKFRAME_LOCAL_WORKER_SUPABASE_URL: ${THINKFRAME_LOCAL_WORKER_SUPABASE_URL:-}
+      THINKFRAME_LOCAL_WORKER_SERVICE_ROLE_KEY_FILE: /run/secrets/worker-key
+    volumes:
+      - type: bind
+        source: ${THINKFRAME_LOCAL_MODEL_TOKEN_PATH:-./.local-runtime/model-token}
+        target: /run/secrets/local-model-token
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${THINKFRAME_SPECIALIST_WORKER_KEY_PATH:-./.local-runtime/local-worker-key}
+        target: /run/secrets/worker-key
+        read_only: true
+        bind:
+          create_host_path: false
+    user: "65532:65532"
+    read_only: true
+    tmpfs: ["/tmp:size=16m"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: on-failure:3
+    cpus: 1
+    mem_limit: 384m
+    pids_limit: 48
