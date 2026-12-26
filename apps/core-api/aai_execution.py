@@ -22,6 +22,7 @@ import httpx
 from fastapi import HTTPException, Response
 from aai_deliverables import DeliverableQuery, dashboard_run, project, publish, read_artifacts, run_summary
 from local_run_contracts import local_database
+from durable_worker import JobFailure
 from pydantic import BaseModel, ConfigDict, Field
 
 try:  # redis is an optional dispatch-coordination dependency
@@ -50,6 +51,8 @@ async def _dispatch_step(scope, step):
         raise PermissionError("AAI_TOOL_DENIED")
     try:
         await authorize(step, scope.workspace)
+    except JobFailure:
+        raise
     except Exception:
         raise PermissionError("AAI_TOOL_DENIED") from None
     return await execute_mcp_tool(
@@ -188,34 +191,17 @@ class TeamAllocator:
                 return await self._execute_step(agent, step, integrations)
 
         tasks = []
-        task_ids = []
         for step_id, agents in step_allocations.items():
             if agents:
-                agent = agents[0]  # Use first assigned agent
                 step = next(s for s in plan.steps if s["id"] == step_id)
-                task_ids.append(step_id)
-                tasks.append(run(agent, step))
+                tasks.append(run(agents[0], step))
 
-        if not tasks:
-            return []
-
+        # Drain this wave before propagating cancellation or loss of ownership.
         results = await asyncio.gather(*tasks, return_exceptions=True)
-        
-        results_list = []
-        for i, result in enumerate(results):
-            if isinstance(result, asyncio.CancelledError):
+        for result in results:
+            if isinstance(result, BaseException):
                 raise result
-            if isinstance(result, Exception):
-                step_id = task_ids[i]
-                results_list.append(ExecutionResult(
-                    step_id=step_id,
-                    success=False,
-                    error=str(result),
-                ))
-            else:
-                results_list.append(result)
-
-        return results_list
+        return results
 
     async def _execute_step(
         self,
@@ -223,43 +209,43 @@ class TeamAllocator:
         step: dict,
         integrations: ExecutorIntegrations,
     ) -> ExecutionResult:
-        """Execute a single step with the assigned agent."""
+        """Only confirmed, within-budget outcomes can release descendants."""
         start_time = datetime.now(timezone.utc)
         step_id = step["id"]
-        capability = step.get("capability", "")
-        arguments = step.get("arguments", {})
+
+        def outcome(success, **fields):
+            elapsed = datetime.now(timezone.utc) - start_time
+            return ExecutionResult(step_id=step_id, success=success,
+                                   execution_time_ms=max(0, int(elapsed.total_seconds() * 1000)), **fields)
 
         try:
             result = await _dispatch_step(integrations, step)
+            error = getattr(result, "error", None)
+            if result.success is False:
+                safe_errors = ("AAI_TOOL_DENIED", "AAI_TOOL_UNAVAILABLE", "INVALID_INPUT",
+                               "INVALID_JSON", "JSON_OBJECT_REQUIRED", "JSON_KEYS_EXCEED_BOUND",
+                               "TOOL_NOT_ALLOWED", "INVALID_MEDIA_SAMPLE", "INVALID_MEDIA_DESIGN")
+                return outcome(False, error=error if error in safe_errors else "AAI_TOOL_FAILED")
+            if result.success is not True or result.result is None or error is not None:
+                return outcome(False, error="AAI_INVALID_TOOL_RESULT")
 
-            exec_time = int((datetime.now(timezone.utc) - start_time).total_seconds() * 1000)
-
-            if result.success:
-                tokens = result.result.get("tokens_used", 0) if isinstance(result.result, dict) else 0
-                vram = result.result.get("vram_used_mb", 0) if isinstance(result.result, dict) else 0
-                return ExecutionResult(
-                    step_id=step_id,
-                    success=True,
-                    result=result.result,
-                    tokens_used=tokens,
-                    vram_used_mb=vram,
-                    execution_time_ms=exec_time,
-                )
-            else:
-                return ExecutionResult(
-                    step_id=step_id,
-                    success=False,
-                    error=result.error,
-                    execution_time_ms=exec_time,
-                )
-        except Exception as exc:
-            exec_time = int((datetime.now(timezone.utc) - start_time).total_seconds() * 1000)
-            return ExecutionResult(
-                step_id=step_id,
-                success=False,
-                error=str(exc),
-                execution_time_ms=exec_time,
-            )
+            data = result.result if isinstance(result.result, dict) else {}
+            tokens = data.get("tokens_used", 0)
+            vram = data.get("vram_used_mb", 0)
+            if any(type(n) is not int or not 0 <= n <= 2147483647 for n in (tokens, vram)):
+                return outcome(False, error="AAI_INVALID_TOOL_USAGE")
+            if (tokens > step.get("estimated_tokens", 0)
+                    or vram > step.get("estimated_vram_mb", 0)):
+                return outcome(False, error="AAI_STEP_BUDGET_EXCEEDED",
+                               tokens_used=tokens, vram_used_mb=vram)
+            return outcome(True, result=result.result, tokens_used=tokens, vram_used_mb=vram)
+        except JobFailure:
+            raise
+        except PermissionError:
+            return outcome(False, error="AAI_TOOL_DENIED")
+        except Exception:
+            # Never copy backend exceptions into the ledger or user-facing drafts.
+            return outcome(False, error="AAI_TOOL_FAILED")
 
 
 class SequentialExecutor:
@@ -358,6 +344,40 @@ class DelegationManager:
     def __init__(self, integrations: ExecutorIntegrations):
         self._integrations = integrations
         self._active_delegations: dict[str, Delegation] = {}
+
+    async def record_join(self, plan_id, step_id, predecessors, seen):
+        """Record the barrier for a multi-input step without repeating its children.
+
+        Only the prerequisite step receipts are aggregated. Success here
+        means the inputs were confirmed, not that the downstream step ran.
+        """
+        key = str(uuid4())
+        success = all(item["success"] for item in predecessors)
+        try:
+            delegation = await self._integrations.record_delegation(
+                plan_id=plan_id, delegation_id=key, parent_step_id=step_id,
+                child_steps=[item["step_id"] for item in predecessors],
+                delegation_type="synthesis", condition=None,
+                status="completed" if success else "failed",
+            )
+            if (not isinstance(delegation, dict) or delegation.get("state") != "recorded"
+                    or delegation.get("plan_id") != plan_id or delegation.get("delegation_id_str") != key
+                    or delegation.get("delegation_type") != "synthesis"
+                    or not _claim_receipt(delegation.get("delegation_id"), seen)):
+                raise ExecutionReceiptError("AAI_DELEGATION_UNCONFIRMED")
+            receipt = await self._integrations.record_fan_in_result(
+                delegation_id=delegation["delegation_id"], child_results=predecessors,
+                aggregated_result={"plan_id": plan_id, "step_id": step_id,
+                                   "confirmed_inputs": len(predecessors)}, success=success,
+            )
+        except (TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError):
+            raise ExecutionReceiptError("AAI_JOIN_UNCONFIRMED") from None
+        if (not isinstance(receipt, dict) or receipt.get("state") != "recorded"
+                or receipt.get("delegation_id") != delegation["delegation_id"]
+                or receipt.get("success") is not success
+                or not _claim_receipt(receipt.get("fan_in_id"), seen)):
+            raise ExecutionReceiptError("AAI_JOIN_UNCONFIRMED")
+        return receipt["fan_in_id"]
 
     async def create_delegation(
         self,
@@ -881,6 +901,12 @@ class AAIExecutionEngine:
         if (plan.workspace_id != str(self._integrations.workspace)
                 or plan.actor_id != str(self._integrations.actor)):
             raise ValueError("Execution scope mismatch")
+        if plan.status != PlanStatus.validated or any(step.get("executable") is False for step in plan.steps):
+            raise ValueError("Plan is not approved for execution")
+        if (len({agent.agent_id for agent in agents}) != len(agents)
+                or any(type(n) is not int or n < 0 for agent in agents
+                       for n in (agent.budget_tokens, agent.budget_vram_mb))):
+            raise ValueError("Invalid execution agents")
         if any(type(step.get(key, 0)) is not int or step.get(key, 0) < 0
                for step in plan.steps for key in ("estimated_tokens", "estimated_vram_mb")):
             raise ValueError("Invalid execution estimate")
@@ -893,11 +919,15 @@ class AAIExecutionEngine:
 
         dependencies = {step["id"]: step.get("depends_on", []) for step in plan.steps}
         edges = [(parent, child) for child, parents in dependencies.items() for parent in parents]
-        if (plan.dependencies != dependencies or dependency_graph.plan_id != plan.plan_id
+        if (len(set(edges)) != len(edges) or plan.dependencies != dependencies
+                or dependency_graph.plan_id != plan.plan_id
                 or dependency_graph.nodes != {step["id"]: step for step in plan.steps}
                 or sorted(dependency_graph.edges) != sorted(edges)
                 or any(parent not in dependencies for parent, _ in edges)
                 or budget.plan_id != plan.plan_id
+                or type(budget.total_tokens) is not int or type(budget.total_vram_mb) is not int
+                or (budget.total_tokens, budget.total_vram_mb) !=
+                   (plan.total_estimated_tokens, plan.total_estimated_vram_mb)
                 or sum(step.get("estimated_tokens", 0) for step in plan.steps) > budget.total_tokens
                 or max(step.get("estimated_vram_mb", 0) for step in plan.steps) > budget.total_vram_mb):
             raise ValueError("Execution graph or budget mismatch")
@@ -920,10 +950,17 @@ class AAIExecutionEngine:
             # Release descendants only after all parents have finished successfully.
             results = []
             succeeded = set()
-            step_receipts = set()
+            seen_receipts = set()
+            evidence = {}
+            joins = {}
             steps = {step["id"]: step for step in plan.steps}
             while pending.is_active():
                 ready = pending.get_ready()
+                for key in ready:
+                    if len(dependencies[key]) > 1:
+                        joins[key] = await self._delegation_manager.record_join(
+                            plan.plan_id, key, [evidence[parent] for parent in dependencies[key]], seen_receipts
+                        )
                 wave = {key: allocations[key] for key in ready
                         if key in allocations and succeeded.issuperset(dependencies[key])}
                 batch = await self._team_allocator.execute_parallel(wave, plan, self._integrations)
@@ -938,8 +975,10 @@ class AAIExecutionEngine:
                             error="DEPENDENCY_BLOCKED" if key in allocations else "NO_AGENT_ASSIGNED",
                         )
                     # Persist the whole wave before releasing any descendants.
-                    await self._record_step(plan, steps[key], allocations.get(key, []),
-                                            result, step_receipts)
+                    receipt_id = await self._record_step(
+                        plan, steps[key], allocations.get(key, []), result, seen_receipts
+                    )
+                    evidence[key] = {"step_id": key, "receipt_id": receipt_id, "success": result.success}
                     results.append(result)
                     if result.success:
                         succeeded.add(key)
@@ -954,7 +993,8 @@ class AAIExecutionEngine:
             # Evaluate completion
             evaluation = await self._observability.evaluate_completion(plan, results)
 
-            evaluation["recorded_steps"] = len(step_receipts)
+            evaluation["recorded_steps"] = len(evidence)
+            evaluation["join_receipts"] = joins
 
             saved = await self._synthesize_artifacts(plan, results)
             evaluation["artifacts_saved"] = saved
@@ -993,6 +1033,7 @@ class AAIExecutionEngine:
                 or receipt.get("status") != status
                 or not _claim_receipt(receipt.get("step_id"), seen)):
             raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+        return receipt["step_id"]
 
     async def _synthesize_artifacts(self, plan: StructuredPlan, results: list) -> bool:
         """Persist deliverable-associated artifacts from actual execution

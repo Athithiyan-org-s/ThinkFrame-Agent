@@ -193,6 +193,14 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 await check_ownership()
                 return await super().record_execution_step(*args, **kwargs)
 
+            async def record_delegation(self, *args, **kwargs):
+                await check_ownership()
+                return await super().record_delegation(*args, **kwargs)
+
+            async def record_fan_in_result(self, *args, **kwargs):
+                await check_ownership()
+                return await super().record_fan_in_result(*args, **kwargs)
+
             async def record_deliverable_artifact(self, *args, **kwargs):
                 await check_ownership()
                 return await super().record_deliverable_artifact(*args, **kwargs)
@@ -302,9 +310,12 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
             execution = await engine.execute_plan(
                 bundle["plan"], bundle["agents"], bundle["dependency_graph"], bundle["budget"]
             )
-        except ExecutionReceiptError:
+        except ExecutionReceiptError as exc:
             # A step may already have run. Do not automatically repeat its effects.
-            raise JobFailure("AAI_STEP_UNCONFIRMED") from None
+            code = str(exc)
+            if code not in ("AAI_DELEGATION_UNCONFIRMED", "AAI_JOIN_UNCONFIRMED"):
+                code = "AAI_STEP_UNCONFIRMED"
+            raise JobFailure(code) from None
         await check_ownership()
         if transient_failure and all(s.get("source") == "rust" for s in bundle["plan"].steps):
             raise JobFailure("AAI_TOOL_UNAVAILABLE", retryable=True)

@@ -363,6 +363,10 @@ class PlanBuilder:
         unresolvable deliverable yields an explicit unavailable reason so an
         unsupported plan is never mistaken for an executable one.
         """
+        # A draft tool output is not a released graph outcome. Never drop a
+        # conditional predicate and run the optional branch unconditionally.
+        if deliverable.get("when") is not None:
+            return None, "unavailable", "requires a released specialist outcome"
         operation = deliverable.get("operation")
         if isinstance(operation, dict) and operation.get("action") == "tool":
             tool = operation.get("tool")
@@ -672,7 +676,8 @@ class AAIOrchestrator:
         context, intent = await self._assess_intent(objective, workspace_id, actor_id)
 
         # Check if simple enough for fast path
-        if intent.complexity == IntentComplexity.simple and intent.estimated_steps <= 2:
+        if (not self._extract_deliverables(objective) and intent.complexity == IntentComplexity.simple
+                and intent.estimated_steps <= 2):
             return await self._execute_fast_path(objective, intent, context)
 
         plan = await self._plan_builder.build_plan(
