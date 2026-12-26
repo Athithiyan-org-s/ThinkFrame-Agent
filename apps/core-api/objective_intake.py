@@ -830,9 +830,16 @@ def review_notes(plan):
         notes.append(f"{scope} · {item['id']} · {', '.join(item['intents'])}{evidence}")
     if staged := (plan.get("compaction") or {}).get("groups"):
         notes.append("Alternative local evidence groups require a new revision. Keep every original source and instruction.")
+        destinations = {f"work_{index}": item["id"] for index, item in enumerate(plan.get("requirements", []))
+                        if index and item.get("required")}
         for group in staged:
-            notes.append(f"Assign source positions {group['positions']} to {group['assigned_to']} via assigned_to. "
-                         "Add a required local deliverable for this group and join its released evidence in synthesis.")
+            target = group["assigned_to"]
+            if target not in destinations:
+                notes.append("Review required local outputs before assigning these sources.")
+                continue
+            output = destinations[target]
+            notes.append(f"Assign source positions {group['positions']} to {output} ({target}). "
+                         "Review the revised plan before running it.")
     for source in plan.get("sources", []):
         if source.get("assigned_to"):
             notes.append(f"{source['assigned_to']} only · {source['id']} · revision {source['version']} · exact input review before execution")

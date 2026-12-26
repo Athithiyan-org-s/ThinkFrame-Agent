@@ -859,41 +859,56 @@ async def record_specialist_alternative(upstream, headers, actor, workspace, obj
     return {"recorded": True}
 
 
-async def multi_stage_compaction(source_observations, max_stage_bytes=1050, max_stages=4):
-    """Build bounded multi-stage compaction groups from source observations.
+def _evidence_stages(observations, max_bytes, targets, strategy=None):
+    """Keep original one-based positions through ordering, packing and omission."""
+    indexed = list(enumerate(observations, 1))
+    sizes = {i: row["encoded_bytes"] + 200 for i, row in indexed
+             if type(row.get("encoded_bytes")) is int and row["encoded_bytes"] > 0}
+    candidates = [(i, row) for i, row in indexed if i in sizes and sizes[i] <= max_bytes]
+    if strategy == "intent":
+        candidates.sort(key=lambda pair: (pair[1].get("intent", ""), -sizes[pair[0]]))
+    elif strategy == "dependency":
+        candidates.sort(key=lambda pair: -len(pair[1].get("after", [])))
+    elif strategy == "size":
+        candidates.sort(key=lambda pair: -sizes[pair[0]])
+    elif strategy is not None:
+        raise ValueError("Unknown evidence ordering")
 
-    Returns groups for each stage plus omitted sources and alternatives.
-    Never rewrites released evidence; only offers alternatives for revision.
-    """
+    def omissions():
+        return [{"position": i, "id": row.get("id"), "kind": row.get("kind")}
+                for i, row in indexed if i not in placed]
+
+    placed = set()
     stages = []
-    remaining = list(source_observations)
-    stage_index = 0
-    while remaining and stage_index < max_stages:
-        groups = []
-        stage_bytes = 0
-        for position, row in enumerate(remaining, 1):
-            size = row.get("encoded_bytes", 0) + 200
-            if stage_bytes + size > max_stage_bytes:
-                break
-            if not groups or groups[-1]["estimated_bytes"] + size > max_stage_bytes:
-                groups.append({"assigned_to": f"work_{len(groups) + 1}", "positions": [], "estimated_bytes": 0})
-            groups[-1]["positions"].append(position)
-            groups[-1]["estimated_bytes"] += size
-            stage_bytes += size
-        if not groups:
+    cursor = 0
+    for index, target in enumerate(targets):
+        if cursor == len(candidates):
             break
-        omitted = remaining[len(groups):] if len(groups) < len(remaining) else []
-        stages.append({
-            "stage_index": stage_index,
-            "method": "complete_local_groups_v1",
-            "groups": groups,
-            "omitted": [{"id": r.get("id"), "kind": r.get("kind")} for r in omitted],
-            "alternatives": ["sequential_review", "intermediate_synthesis"],
-            "requires_revision": True,
-        })
-        remaining = omitted
-        stage_index += 1
-    return stages
+        positions = []
+        used = 0
+        while cursor < len(candidates):
+            position = candidates[cursor][0]
+            if used + sizes[position] > max_bytes:
+                break
+            positions.append(position)
+            placed.add(position)
+            used += sizes[position]
+            cursor += 1
+        group = {"assigned_to": target, "positions": positions, "estimated_bytes": used}
+        stage = {"stage_index": index, "method": "complete_local_groups_v1", "groups": [group],
+                 "omitted": omissions(), "alternatives": ["sequential_review", "intermediate_synthesis"],
+                 "requires_revision": True, "stage_bytes": used}
+        if strategy:
+            stage.update(method=f"weighted_complete_local_groups_{strategy}_v1", weight_strategy=strategy)
+            stage["alternatives"].append("parallel_merge")
+        stages.append(stage)
+    return stages, omissions()
+
+
+async def multi_stage_compaction(source_observations, max_stage_bytes=1050, max_stages=4):
+    """Offer bounded groups for review without altering any released evidence."""
+    targets = (f"work_{i+1}" for i in range(min(max_stages, 11)))
+    return _evidence_stages(source_observations, max_stage_bytes, targets)[0]
 
 
 async def propose_intake(upstream, headers, actor, workspace, root, version, intake: "Intake", answers):
@@ -1175,20 +1190,10 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
         if (not grouped and len(source_observations) > 1 and all(
                 row.get("encoded_bytes") and row["state"] == "retained_exact_reference"
                 and not row.get("excerpt") for row in source_observations)):
-            groups = []
-            for position, row in enumerate(source_observations, 1):
-                size = row["encoded_bytes"] + 200
-                if size > 1050:
-                    groups = []
-                    break
-                if not groups or groups[-1]["estimated_bytes"] + size > 1050:
-                    groups.append({"assigned_to": f"work_{len(groups)+1}", "positions": [], "estimated_bytes": 0})
-                groups[-1]["positions"].append(position)
-                groups[-1]["estimated_bytes"] += size
-            targets = list(evidence_targets(intake, root))
-            if 2 <= len(groups) <= min(4, len(targets)):
-                for group, target in zip(groups, targets):
-                    group["assigned_to"] = target
+            targets = list(evidence_targets(intake, root))[:4]
+            stages, omitted = _evidence_stages(source_observations, 1050, targets)
+            if not omitted and len(stages) >= 2:
+                groups = [stage["groups"][0] for stage in stages]
                 plan["compaction"] = {"method": "complete_local_groups_v1", "requires_revision": True,
                     "digest": sha256(canonical([str(workspace), str(root), version, source_observations, groups]).encode()).hexdigest(),
                     "groups": groups, "omitted": [], "alternatives": ["sequential_review", "intermediate_synthesis"]}
@@ -1919,50 +1924,12 @@ async def weighted_multi_stage_compaction(source_observations, max_stage_bytes=1
     Supports up to 8 stages with weighting by size, intent, or dependency.
     Never rewrites released evidence; only offers alternatives for revision.
     """
-    if not source_observations:
-        return {"stages": [], "omitted": [], "alternatives": ["sequential_review"]}
-    remaining = list(source_observations)
-    stages = []
-    stage_index = 0
-    while remaining and stage_index < max_stages:
-        groups = []
-        stage_bytes = 0
-        # Sort by weight strategy for deterministic grouping
-        if weight_strategy == "intent":
-            remaining.sort(key=lambda r: (r.get("intent", ""), -r.get("encoded_bytes", 0)))
-        elif weight_strategy == "dependency":
-            remaining.sort(key=lambda r: len(r.get("after", [])), reverse=True)
-        else:  # size
-            remaining.sort(key=lambda r: -r.get("encoded_bytes", 0))
-        for position, row in enumerate(remaining, 1):
-            size = row.get("encoded_bytes", 0) + 200
-            if stage_bytes + size > max_stage_bytes:
-                break
-            if not groups or groups[-1]["estimated_bytes"] + size > max_stage_bytes:
-                groups.append({"assigned_to": f"work_{len(groups) + 1}", "positions": [], "estimated_bytes": 0})
-            groups[-1]["positions"].append(position)
-            groups[-1]["estimated_bytes"] += size
-            stage_bytes += size
-        if not groups:
-            break
-        omitted = remaining[len(groups):] if len(groups) < len(remaining) else []
-        stages.append({
-            "stage_index": stage_index,
-            "method": f"weighted_complete_local_groups_{weight_strategy}_v1",
-            "weight_strategy": weight_strategy,
-            "groups": groups,
-            "omitted": [{"id": r.get("id"), "kind": r.get("kind")} for r in omitted],
-            "alternatives": ["sequential_review", "intermediate_synthesis", "parallel_merge"],
-            "requires_revision": True,
-            "stage_bytes": stage_bytes,
-        })
-        remaining = omitted
-        stage_index += 1
+    targets = (f"work_{i+1}" for i in range(min(max_stages, 11)))
+    stages, omitted = _evidence_stages(source_observations, max_stage_bytes, targets, weight_strategy)
     return {
-        "stages": stages,
-        "omitted": [{"id": r.get("id"), "kind": r.get("kind")} for r in remaining],
-        "total_stages": len(stages),
-        "alternatives": ["weighted_rebalance", "intent_based_grouping", "dependency_aware_chain"],
+        "stages": stages, "omitted": omitted, "total_stages": len(stages),
+        "alternatives": ["weighted_rebalance", "intent_based_grouping", "dependency_aware_chain"]
+                        if source_observations else ["sequential_review"],
     }
 
 

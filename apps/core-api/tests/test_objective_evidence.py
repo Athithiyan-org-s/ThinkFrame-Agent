@@ -235,6 +235,7 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
                   observed_at="2026-01-01T00:00:00Z", active_leases=0, own_pending=0, own_running=0)
     scope = dict(workspace_id=WORKSPACE, actor_id=ACTOR)
     measured = []
+    content = CONTENT
 
     def respond(request):
         params = json.loads(request.content)
@@ -256,7 +257,7 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
         return dict(execution_policy=policy, denied=["neural_media"], listeners=[])
 
     async def references(*args, **kwargs):
-        ref = SimpleNamespace(content=CONTENT, content_digest=DIGEST,
+        ref = SimpleNamespace(content=content, content_digest=sha256(content.encode()).hexdigest(),
                               created_at=datetime.fromisoformat(data["sources"][1]["version"]))
         return SimpleNamespace(documents=[ref], memories=[ref])
 
@@ -277,6 +278,7 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
     monkeypatch.setattr(hybrid_routes, "local_candidates", candidates)
 
     async def check():
+        nonlocal content
         async with httpx.AsyncClient(base_url="https://example.test", transport=httpx.MockTransport(respond)) as client:
             async def propose():
                 return await planning.propose_intake(client, {}, UUID(ACTOR), UUID(WORKSPACE), UUID(ROOT),
@@ -294,4 +296,41 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
             data.update(instructions="Answer directly")
             assert "required_local_evidence_graph_missing" in (await propose())["blockers"]
             assert len(measured) == 2
+
+            # A new ungrouped proposal may suggest a split, but only when every
+            # reference fits and there is a real required output for each group.
+            from objective_intake import review_notes
+            data.update(contract())
+            content = "é" * 200
+            for source in data["sources"]:
+                source.update(digest=sha256(content.encode()).hexdigest())
+            split = await propose()
+            groups = split["compaction"]["groups"]
+            assert [(g["assigned_to"], g["positions"]) for g in groups] == [("work_1", [1]), ("work_3", [2])]
+            assert any("second (work_3)" in note for note in review_notes(split))
+            assert split["compaction"]["requires_revision"] and not split["execution_authorized"]
+            data["deliverables"][3]["required"] = False
+            assert not (await propose()).get("compaction", {}).get("groups")
     asyncio.run(check())
+
+
+def test_compaction_counts_original_positions_not_groups():
+    from objective_planning import multi_stage_compaction
+    observations = [dict(id=DOC, kind="document", encoded_bytes=n) for n in (50, 50, 70, 30, 500)]
+    stages = asyncio.run(multi_stage_compaction(observations, max_stage_bytes=500))
+    assert [s["groups"][0]["positions"] for s in stages] == [[1, 2], [3, 4]]
+    assert [s["stage_bytes"] for s in stages] == [500, 500]
+    assert [[row["position"] for row in s["omitted"]] for s in stages] == [[3, 4, 5], [5]]
+    assert all(s["requires_revision"] for s in stages)
+
+
+@pytest.mark.parametrize("strategy,expected", [("size", [3, 1]), ("intent", [4, 3]), ("dependency", [4, 1])])
+def test_weighted_groups_keep_identity_and_report_unmeasured_and_oversized(strategy, expected):
+    from objective_planning import weighted_multi_stage_compaction
+    observations = [dict(id=DOC, kind="document", encoded_bytes=n, intent=i, after=["a"] * deps)
+                    for n, i, deps in [(10, "c", 2), (5000, "a", 4), (20, "b", 1), (5, "a", 3), (None, "d", 0)]]
+    result = asyncio.run(weighted_multi_stage_compaction(observations, 225, 2, strategy))
+    assert result["total_stages"] == 2
+    assert [s["groups"][0]["positions"][0] for s in result["stages"]] == expected
+    assert [row["position"] for row in result["omitted"]] == sorted(set(range(1, 6)) - set(expected))
+    assert [row["encoded_bytes"] for row in observations] == [10, 5000, 20, 5, None]
