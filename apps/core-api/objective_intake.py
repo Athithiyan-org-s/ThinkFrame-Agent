@@ -15,7 +15,7 @@ from knowledge_context import authorize_workspace
 from local_run_contracts import local_database
 from objective_assessment import EXTRACTION_KINDS, extraction_domains, followup_reference, interpretation_constraint, validate_interpretation, assess_objective, explicit_requirement_conflict, missing_objective_details
 from objective_candidates import candidate_scope, read_candidates, review_candidates, turn_choices
-from objective_planning import evidence_targets, finalize_direct_route, propose_intake
+from objective_planning import evidence_targets, finalize_direct_route, propose_intake, retained_compaction
 from offline_api import Bearer, rpc
 
 Key = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
@@ -746,10 +746,28 @@ def scoped_plan(result, actor, body):
     ):
         raise HTTPException(502, "Plan review response scope changed")
     for proposal in result.get("proposals", []):
+        proposal.pop("compaction_review", None)
         if proposal.get("plan"):
             # Keep derived presentation outside the immutable reviewed digest.
             try:
-                proposal["review_notes"] = review_notes(proposal["plan"])
+                plan = proposal["plan"]
+                notes = []
+                if plan.get("compaction"):
+                    try:
+                        stage = retained_compaction(body.workspace_id, body.id, proposal["intake_version"], plan)
+                        proposal["compaction_review"] = stage
+                        if "groups" in stage:
+                            notes.append(f"Proposed split keeps all {stage['source_count']} sources in "
+                                         f"{len(stage['groups'])} groups. Largest estimated input "
+                                         f"{stage['peak_group_bytes']} bytes before instructions.")
+                        else:
+                            for span in stage["ranges"]:
+                                notes.append(f"Source {span['position']} · proposed excerpt keeps {span['kept']} "
+                                             f"characters and omits {span['omitted']}. Review the full source first.")
+                    except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+                        plan = {**plan, "compaction": None}
+                        notes.append("Source measurements unavailable. Request a fresh proposal before revising evidence.")
+                proposal["review_notes"] = notes + review_notes(plan)
             except (KeyError, TypeError, AttributeError, IndexError):
                 proposal["review_notes"] = ["Review details unavailable for this revision."]
     return result

@@ -353,6 +353,10 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
             assert [(g["assigned_to"], g["positions"]) for g in groups] == [("work_1", [1]), ("work_3", [2])]
             assert any("second (work_3)" in note for note in review_notes(split))
             assert split["compaction"]["requires_revision"] and not split["execution_authorized"]
+            stage = planning.retained_compaction(WORKSPACE, ROOT, 2, split)
+            assert stage["groups"] == groups and stage["peak_group_bytes"] == 602
+            with pytest.raises(ValueError):
+                planning.retained_compaction(WORKSPACE, ROOT, 3, split)
             data["deliverables"][3]["required"] = False
             assert not (await propose()).get("compaction", {}).get("groups")
     asyncio.run(check())
@@ -378,3 +382,45 @@ def test_weighted_groups_keep_identity_and_report_unmeasured_and_oversized(strat
     assert [s["groups"][0]["positions"][0] for s in result["stages"]] == expected
     assert [row["position"] for row in result["omitted"]] == sorted(set(range(1, 6)) - set(expected))
     assert [row["encoded_bytes"] for row in observations] == [10, 5000, 20, 5, None]
+
+
+def test_compaction_review_tracks_unicode_omissions_per_visible_revision():
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from objective_intake import scoped_plan
+    from objective_planning import compaction_digest
+
+    source = contract()["sources"][0]
+    source.update(state="retained_exact_reference", characters=800, encoded_bytes=1602,
+                  suggestion=dict(start=0, end=525, digest=sha256(("é" * 525).encode()).hexdigest()))
+    record = dict(method="utf8_prefix_review_v1", requires_revision=True,
+                  digest=compaction_digest(WORKSPACE, ROOT, 2, [source]))
+    plan = dict(sources=[source], compaction=record)
+    original = deepcopy(plan)
+    stale = deepcopy(plan)
+    stale["sources"][0]["suggestion"]["end"] = 500
+    rows = [dict(state="superseded", plan=plan, intake_version=2),
+            dict(state="awaiting_review", plan=stale, intake_version=2),
+            dict(state="expired", plan=None, compaction_review=record)]
+    result = scoped_plan(dict(SCOPE, execution_authorized=False, proposals=rows), ACTOR, SimpleNamespace(**REQUEST))
+    assert not result["execution_authorized"] and plan == original
+    assert rows[0]["compaction_review"]["ranges"] == [dict(position=1, kept=525, omitted=275)]
+    assert "omits 275" in rows[0]["review_notes"][0]
+    assert "compaction_review" not in rows[1] and "compaction_review" not in rows[2]
+    assert "unavailable" in rows[1]["review_notes"][0]
+    assert not any("add excerpt" in note for note in rows[1]["review_notes"])
+
+
+@pytest.mark.parametrize("positions", [[2], [1, 2], [True], []])
+def test_rejected_compaction_replay_even_with_recomputed_digest(positions):
+    from objective_planning import compaction_digest, retained_compaction
+    data = contract()
+    sources = data["sources"]
+    for item in sources:
+        item.update(state="retained_exact_reference", encoded_bytes=400)
+    groups = [dict(positions=positions, assigned_to="work_1", estimated_bytes=600),
+              dict(positions=[2], assigned_to="work_3", estimated_bytes=600)]
+    record = dict(method="complete_local_groups_v1", requires_revision=True, groups=groups, omitted=[],
+                  digest=compaction_digest(WORKSPACE, ROOT, 2, sources, groups))
+    with pytest.raises(ValueError, match="Incomplete source grouping"):
+        retained_compaction(WORKSPACE, ROOT, 2, dict(sources=sources, requirements=data["deliverables"], compaction=record))

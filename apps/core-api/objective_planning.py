@@ -922,6 +922,53 @@ def _evidence_stages(observations, max_bytes, targets, strategy=None):
     return stages, omissions()
 
 
+def compaction_digest(workspace, root, version, sources, *details):
+    return sha256(canonical([str(workspace), str(root), version, sources, *details]).encode()).hexdigest()
+
+
+def retained_compaction(workspace, root, version, plan):
+    """Reconstruct review stages from a visible proposal without copying its private evidence."""
+    record = plan["compaction"]
+    sources = plan["sources"]
+    if (record["requires_revision"] is not True or type(version) is not int or not 1 <= version <= 15
+            or not isinstance(sources, list) or not 1 <= len(sources) <= 12):
+        raise ValueError("Invalid compaction scope")
+    if record["method"] == "complete_local_groups_v1":
+        targets = [f"work_{i}" for i, item in enumerate(plan["requirements"]) if i and item["required"] is True]
+        stages, omitted = _evidence_stages(sources, 1050, targets[:4])
+        groups = [stage["groups"][0] for stage in stages]
+        if (omitted or len(groups) < 2 or record["omitted"] != []
+                or canonical(groups) != canonical(record["groups"])
+                or any(s.get("excerpt") or s.get("assigned_to") for s in sources)):
+            raise ValueError("Incomplete source grouping")
+        measured = sources
+        digest = compaction_digest(workspace, root, version, sources, groups)
+        summary = {"groups": groups, "peak_group_bytes": max(g["estimated_bytes"] for g in groups)}
+    elif record["method"] == "utf8_prefix_review_v1" and not record.get("groups"):
+        from objective_intake import ReviewedExcerpt
+        measured = []
+        ranges = []
+        for position, source in enumerate(sources, 1):
+            if not source.get("suggestion"):
+                continue
+            excerpt = ReviewedExcerpt.model_validate(source["suggestion"])
+            length = source["characters"]
+            if (source.get("excerpt") or type(length) is not int or excerpt.start != 0
+                    or not excerpt.end < length or excerpt.end > max(64, 1050 // len(sources))):
+                raise ValueError("Invalid suggested prefix")
+            measured.append(source)
+            ranges.append({"position": position, "kept": excerpt.end, "omitted": length - excerpt.end})
+        digest = compaction_digest(workspace, root, version, measured)
+        summary = {"ranges": ranges}
+    else:
+        raise ValueError("Unknown compaction method")
+    if (not measured or digest != record["digest"] or any(s["state"] != "retained_exact_reference"
+            or s["kind"] not in ("document", "memory") for s in measured)):
+        raise ValueError("Compaction measurements changed")
+    return {"method": record["method"], "digest": digest, "intake_version": version,
+            "requires_revision": True, "source_count": len(sources), **summary}
+
+
 async def multi_stage_compaction(source_observations, max_stage_bytes=1050, max_stages=4):
     """Offer bounded groups for review without altering any released evidence."""
     targets = (f"work_{i+1}" for i in range(min(max_stages, 11)))
@@ -1206,7 +1253,7 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
         excerpts = [row for row in source_observations if row.get("suggestion")]
         if excerpts:
             plan["compaction"] = {"method": "utf8_prefix_review_v1", "requires_revision": True,
-                                  "digest": sha256(canonical([str(workspace), str(root), version, excerpts]).encode()).hexdigest(),
+                                  "digest": compaction_digest(workspace, root, version, excerpts),
                                   "alternatives": ["select_exact_ranges", "review_smaller_source_groups"]}
         if (not grouped and len(source_observations) > 1 and all(
                 row.get("encoded_bytes") and row["state"] == "retained_exact_reference"
@@ -1216,7 +1263,7 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
             if not omitted and len(stages) >= 2:
                 groups = [stage["groups"][0] for stage in stages]
                 plan["compaction"] = {"method": "complete_local_groups_v1", "requires_revision": True,
-                    "digest": sha256(canonical([str(workspace), str(root), version, source_observations, groups]).encode()).hexdigest(),
+                    "digest": compaction_digest(workspace, root, version, source_observations, groups),
                     "groups": groups, "omitted": [], "alternatives": ["sequential_review", "intermediate_synthesis"]}
     eligible = [item for item in routes if item["state"] == "eligible"]
     parallel_capacity = max((item.get("slots") or 0 for item in eligible), default=0)
