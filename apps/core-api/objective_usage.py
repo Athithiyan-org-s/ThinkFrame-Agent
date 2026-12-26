@@ -136,6 +136,12 @@ class Edit(BaseModel, extra="forbid"):
     applied_version: StrictInt = Field(ge=2, le=15)
 
 
+class Release(BaseModel, extra="forbid"):
+    node: str = Field(pattern=r"^(finish|work_([1-9]|10|11))$")
+    parents: list[str] = Field(min_length=1, max_length=11)
+    prompt: Prompt
+
+
 class EvidenceUsage(BaseModel, extra="forbid"):
     workspace_id: UUID
     actor_id: UUID
@@ -145,6 +151,47 @@ class EvidenceUsage(BaseModel, extra="forbid"):
     intake_version: StrictInt = Field(ge=1, le=16)
     edits: list[Edit] = Field(max_length=6)
     receipts: list[Receipt] = Field(min_length=1, max_length=12)
+
+    release_chain: list[Release] | None = Field(default=None, max_length=12)
+
+    def released_coverage(self, plan, targets):
+        """Follow confirmed inputs, never inferred edges from the planned DAG."""
+        definitions = plan["route_graph"]["tasks"]
+        order = {item["id"]: index for index, item in enumerate(definitions)}
+        if (not definitions or len(order) != len(definitions) or definitions[-1]["id"] != "finish"
+                or "root" in targets or not set(targets).issubset(order)):
+            raise ValueError("Unexpected local release graph")
+        inputs = {receipt.node: receipt.prompt for receipt in self.receipts}
+        coverage = {"planner": set()}
+        previous = -1
+        notes = []
+        for release in self.release_chain:
+            index = order[release.node]
+            definition = definitions[index]
+            parents = release.parents
+            expected = definition["after"] or ["planner"]
+            if (index <= previous or definition["action"] != "local" or release.prompt.state != "settled"
+                    or len(set(parents)) != len(parents) or not set(parents).issubset(coverage)
+                    or [name for name in expected if name in parents] != parents
+                    or release.node != "finish" and parents != expected
+                    or release.node in inputs and inputs[release.node] != release.prompt):
+                raise ValueError("Inconsistent released evidence")
+            previous = index
+            covered = set(targets.get(release.node, []))
+            for parent in parents:
+                covered.update(coverage[parent])
+            coverage[release.node] = covered
+            position_text = ", ".join(map(str, sorted(covered))) or "none"
+            notes.append(f"{release.node} released · received from {', '.join(parents)} · "
+                         f"linked source positions {position_text} · {release.prompt.input_tokens} input and "
+                         f"{release.prompt.output_tokens} output tokens")
+        if "finish" not in coverage:
+            return "no confirmed synthesis chain", notes
+        missing = set().union(*targets.values()) - coverage["finish"]
+        if missing:
+            notes.append("No confirmed path to synthesis for positions " + ", ".join(map(str, sorted(missing))))
+        notes.append("Links show which released results reached synthesis. They do not establish factual accuracy.")
+        return f"{len(coverage['finish'])} of {len(plan['sources'])} sources linked to synthesis", notes
 
     def describe(self, usage, proposals):
         latest = proposals[-1]
@@ -202,4 +249,8 @@ class EvidenceUsage(BaseModel, extra="forbid"):
             summary += (f" · {sum(p.input_tokens for p in settled)} input and "
                         f"{sum(p.output_tokens for p in settled)} output tokens settled")
         notes.append("Counts cover whole local prompts. Settlement alone does not confirm a released result.")
+        if self.release_chain is not None:
+            coverage, details = self.released_coverage(latest["plan"], targets)
+            summary += " · " + coverage
+            notes.extend(details)
         return summary, notes
