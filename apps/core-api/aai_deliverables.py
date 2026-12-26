@@ -238,23 +238,32 @@ def counted_unit(value: int, plural: str, *, signed: bool = False) -> str:
     return f"{value:+d} {unit}" if signed else f"{value} {unit}"
 
 
-def result_text(tool, data):
+def result_text(tool, data, *, source=None):
     """Format only typed sandbox output. Never interpret a result as markup or instructions."""
-    from tool_registry import valid_tool_result
-    if tool not in {"text_stats", "line_diff", "sha256"} or not valid_tool_result(tool, data):
-        raise ValueError("Unexpected sandbox result")
+    from tool_registry import valid_tool_result, verify_tool_result
+    if tool not in {"text_stats", "line_diff", "sha256"}:
+        raise ValueError("Unexpected sandbox tool")
+    if source is not None:
+        changes = verify_tool_result(tool, data, source)
+    else:
+        # Historical revisions lack their original inputs. Preserve the read-only
+        # counts without deriving ranges from a later version of the objective.
+        if not valid_tool_result(tool, data):
+            raise ValueError("Unexpected sandbox result")
+        changes = []
     if tool == "text_stats":
         return " · ".join(counted_unit(data[key], "UTF-8 bytes" if key == "bytes" else key)
                           for key in ("words", "characters", "lines", "bytes"))
     if tool == "line_diff":
-        return (f"{counted_unit(data['added'], 'lines')} added · {data['removed']} removed · "
-                f"{data['unchanged']} unchanged")
+        totals = (f"{counted_unit(data['added'], 'lines')} added · {data['removed']} removed · "
+                  f"{data['unchanged']} unchanged")
+        return "\n".join([totals, *changes])
     return "SHA-256 · " + data["sha256"]
 
 
 def revision_delta(operations, parts):
     """Only compare counts for the two exact inputs of a linked line comparison."""
-    from objective_intake import REVISION_SEPARATOR
+    from text_evidence import REVISION_SEPARATOR
 
     if len(operations) != 3:
         return None
@@ -319,13 +328,21 @@ def tool_results(rows, activity, version, *, releasable=False, operations=()):
                 "publishable": releasable and allowed and item.status == "draft" and item.objective_version == version,
                 "receipt": item.publication_receipt_digest}
 
+    reviewed = {op["id"]: op["operation"] for op in operations} if activity.version == version else {}
     outputs, lines = [], []
     for step in activity.steps:
         item = parts.get(step.id)
         if not item:
             continue
         if step.status == "completed":
-            answer = result_text(step.tool, item.content.get("result"))
+            source = None
+            if activity.version == version:
+                operation = reviewed.get(step.id)
+                if (not operation or operation.get("tool") != step.tool
+                        or not isinstance(operation.get("input"), str)):
+                    raise ValueError("Missing reviewed input")
+                source = operation["input"]
+            answer = result_text(step.tool, item.content.get("result"), source=source)
         else:
             answer = "Skipped" if step.status == "skipped" else "Failed"
         lines.append(f"{step.id} · {answer}")

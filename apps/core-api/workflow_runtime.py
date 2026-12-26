@@ -7,7 +7,7 @@ from uuid import UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator, StrictInt, StrictStr
 from durable_worker import JobFailure, JobOutcomeUnknown, WorkerUnavailable
-from tool_registry import ToolName, ToolRegistry, ToolRequest, ToolUnavailable, enabled as tools_enabled, valid_tool_result
+from tool_registry import ToolName, ToolRegistry, ToolRequest, ToolUnavailable, enabled as tools_enabled, valid_tool_result, verify_tool_result
 from media_render_contracts import DESIGN
 from operation_resources import observe_operation
 
@@ -118,6 +118,12 @@ def skipped(node, results):
                 or (node.from_node and results[node.from_node].get("skipped") is True))
 
 
+def node_input(node, results):
+    return node.input if node.input is not None else json.dumps(
+        results[node.from_node], sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+
+
 def restore(context, snapshot):
     if not isinstance(snapshot, dict) or set(snapshot) - {node.id for node in context.plan}:
         raise JobFailure("INVALID_WORKFLOW_CHECKPOINT")
@@ -132,8 +138,11 @@ def restore(context, snapshot):
         if skipped(node, accepted):
             if not isinstance(output,dict) or set(output)!={"skipped"} or output["skipped"] is not True:
                 raise JobFailure("INVALID_WORKFLOW_SKIP")
-        elif not valid_tool_result(node.tool, output):
-            raise JobFailure("INVALID_WORKFLOW_OUTPUT")
+        else:
+            try:
+                verify_tool_result(node.tool, output, node_input(node, accepted))
+            except (ValueError, TypeError):
+                raise JobFailure("INVALID_WORKFLOW_OUTPUT") from None
         accepted[node.id] = output
     if len(json.dumps(accepted,ensure_ascii=True).encode())>48000:
         raise JobFailure("WORKFLOW_RESULT_LIMIT")
@@ -183,9 +192,7 @@ def make_workflow_handler(rpc,store,worker_id,*,allow_media_render=False):
         async def execute(node):
             if skipped(node, results):
                 return {"skipped": True}
-            raw = node.input if node.input is not None else json.dumps(
-                results[node.from_node],sort_keys=True,separators=(",",":"),ensure_ascii=False
-            )
+            raw = node_input(node, results)
             if len(raw.encode())>16384:
                 raise JobFailure("WORKFLOW_INPUT_LIMIT")
             if node.tool=="graph_advance":

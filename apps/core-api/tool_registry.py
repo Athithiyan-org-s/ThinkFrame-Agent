@@ -9,6 +9,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 from media_render_contracts import validate_artifact
+from text_evidence import check_text_receipt
 
 SOCKET = "/run/thinkframe/tools/tool.sock"
 MAX_FRAME = 64 * 1024
@@ -117,10 +118,7 @@ class ToolRegistry:
                         raise ValueError("Invalid tool error")
                 else:
                     data = result.data
-                    valid = valid_tool_result(request.name, data)
-                    if (not valid or (request.name == "sha256" and data["sha256"] != sha256(input_bytes).hexdigest())
-                            or (request.name == "text_stats" and data["bytes"] != len(input_bytes))):
-                        raise ValueError("Invalid tool result")
+                    verify_tool_result(request.name, data, request.input)
                 # A validated response is accounting evidence even if the
                 # following authorization check prevents its publication.
                 if on_response is not None:
@@ -163,6 +161,15 @@ def valid_media_result(data: dict) -> bool:
         type(metadata[key]) is int and low <= metadata[key] <= high
         for key, (low, high) in ranges.items()
     )
+
+
+def verify_tool_result(name: ToolName, data: object, source: str) -> list[str]:
+    """Check the wire shape before comparing values (bool equals int in Python)."""
+    if not valid_tool_result(name, data):
+        raise ValueError("Invalid tool result")
+    if name in ("text_stats", "sha256", "line_diff"):
+        return check_text_receipt(name, source, data)
+    return []
 
 
 def valid_tool_result(name: ToolName, data: object) -> bool:

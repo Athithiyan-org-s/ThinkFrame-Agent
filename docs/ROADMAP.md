@@ -44,6 +44,11 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Text result verification.** Reviewed text
+results and workflow checkpoints now require counts and digests that match
+their inputs. Comparison summaries identify changed line ranges without
+repeating source text. See the [checks and limits](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--text-result-verification).
+
 **2026-12-27 · In Progress · Dependency impact in run review.** All five
 clients can show which required and optional steps depend on an unsuccessful
 step or an unconfirmed dispatch. The report follows the current attempt's

@@ -308,7 +308,7 @@ def combined_outcomes(steps, pending, snapshot, results, current, recovered):
         key = step["id"]
         source = "original run" if key in retained else "recovery run"
         content = parts[key].content
-        answer = (result_text(step["operation"]["tool"], content["result"])
+        answer = (result_text(step["operation"]["tool"], content["result"], source=step["operation"]["input"])
                   if key in completed else content["step_status"])
         lines.append(f"{key} · {source} · {answer}")
     return "\n".join(lines)

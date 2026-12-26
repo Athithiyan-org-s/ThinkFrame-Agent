@@ -2127,3 +2127,24 @@ desktop DOM check with simulated Tauri IPC rendered escaped text and cleared
 the impact summary on refresh. SwiftUI and Compose changes received source
 review only. Native build and device acceptance, real sandbox execution,
 GPU workloads, multi-host recovery and rollout remain open.
+
+## PR #90 · Text result verification
+
+2026-12-27 · In Progress · S5-01, S5-02, S5-05, S5-06 · AAI-04–09
+
+The goal was to reject plausible but incorrect results before accounting,
+checkpoint reuse or reviewed publication. Core API checks UTF-8 counts,
+Unicode whitespace, Rust line boundaries, SHA-256 and longest common
+subsequence totals for the exact inputs. It uses the same serialization for
+derived workflow inputs during execution and restoration. A disputed reply
+after dispatch stays unconfirmed and cannot trigger another write.
+
+Original and recovered comparisons show up to six groups of changed line
+numbers. Repeated lines can have multiple optimal alignments. Historical
+versions without matching inputs retain read-only counts without inferred
+ranges. The existing text projections carry the result to the five clients.
+
+51 targeted tests passed, including an exhaustive comparison with the
+sandbox recurrence over 3,969 pairs of short sequences, 512-line cases,
+workflow restoration and rejection of disputed publication. Worker tests
+used framed synthetic responses. Live Rust sandbox acceptance remains open.

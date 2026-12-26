@@ -109,13 +109,21 @@ def test_review_revision_and_refuse_disputed_publish(monkeypatch):
         final = response.json()["tool_review"]["results"][0]
         assert final["publishable"] and "Net change · +1 word · +2 characters · -1 line · +2 bytes" in final["answer"]
         assert "b c d" not in final["answer"]
+        assert "Original lines 1–2 → revised line 1" in final["answer"]
+        # A structurally plausible comparison with matching line totals can
+        # nevertheless claim an unchanged line that the inputs do not share.
+        results[2].update(added=0, removed=1, unchanged=1)
+        assert "results" not in api.post(PATH, json=read).json()["tool_review"]
+        command = dict(read, operation="publish_tool_result", plan_id=PLAN, artifact_id=final["id"],
+                       artifact_version=1, digest=final["digest"], confirmed=True)
+        assert api.post(PATH, json=command).status_code == 502
+        assert "publish_reviewed_tool_result" not in calls
+        results[2].update(added=1, removed=2, unchanged=0)
         results[2]["removed"] = 1
         assert "results" not in api.post(PATH, json=read).json()["tool_review"]
         results[2]["removed"] = 2
         # Both counters completed, but the timing receipts were swapped.
         snapshot["timeline"][0]["duration_ms"], snapshot["timeline"][1]["duration_ms"] = 1, 0
-        command = dict(read, operation="publish_tool_result", plan_id=PLAN, artifact_id=final["id"],
-                       artifact_version=1, digest=final["digest"], confirmed=True)
         assert api.post(PATH, json=command).status_code == 502
         assert calls[-1] == "objective_tool_review"
 

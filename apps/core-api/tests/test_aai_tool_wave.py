@@ -14,7 +14,7 @@ from objective_intake import SaveToolDraft, stored_intake
 
 
 @pytest.mark.parametrize("scenario", ["success", "before_write", "lost_reply", "partial", "text", "interpret",
-                                      "report", "blocked", "missing_draft"])
+                                      "report", "blocked", "missing_draft", "wrong_counts"])
 def test_tool_wave(monkeypatch, scenario):
     worker = uuid4()
     job = SimpleNamespace(id=uuid4(), workspace_id=uuid4(), actor_id=uuid4(), resource_id=uuid4(), fence=2)
@@ -56,6 +56,8 @@ def test_tool_wave(monkeypatch, scenario):
                 return
             data = dict(bytes=1, characters=1, words=1, lines=1)
             error = None
+            if scenario == "wrong_counts":
+                data["words"] = 9
             if request["name"] == "line_diff":
                 assert set(receipts) == {"original", "revised"} and "record_fan_in_result" in calls
                 data = dict(added=1, removed=1, unchanged=0)
@@ -140,8 +142,8 @@ def test_tool_wave(monkeypatch, scenario):
             rpc = AAIRPC(client, worker)
             return await make_aai_handler(client, {}, WorkerStore(rpc), worker, rpc)(job)
 
-    if scenario in ("lost_reply", "missing_draft"):
-        code = "AAI_DISPATCH_UNCONFIRMED" if scenario == "lost_reply" else "AAI_STEP_UNCONFIRMED"
+    if scenario in ("lost_reply", "missing_draft", "wrong_counts"):
+        code = "AAI_DISPATCH_UNCONFIRMED" if scenario != "missing_draft" else "AAI_STEP_UNCONFIRMED"
         with pytest.raises(JobFailure, match=code) as caught:
             asyncio.run(run())
         assert not caught.value.retryable and not retries and not artifacts

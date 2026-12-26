@@ -111,6 +111,7 @@ def test_reconstruct_confirmed_results_in_original_order(records):
     answer = review(records)
     assert "Net change · +1 word · +2 characters · -1 line · +2 bytes" in answer
     assert answer.index("original · original run") < answer.index("revised · recovery run") < answer.index("line_diff · recovery run")
+    assert "Original lines 1–2 → revised line 1" in answer
     assert "b c d" not in answer and "Private draft" not in answer
     for _, snapshot, _ in records.values():
         assert snapshot["activity"]["plan_id"] in answer
@@ -118,7 +119,7 @@ def test_reconstruct_confirmed_results_in_original_order(records):
 
 @pytest.mark.parametrize("case", [
     "edited", "new_version", "foreign", "wrong_snapshot", "wrong_request", "wrong_attempt", "foreign_artifact",
-    "missing_final", "mismatched_link", "line_totals", "dispatch", "cancelled", "recursive", "duplicate", "marked",
+    "missing_final", "mismatched_link", "line_totals", "wrong_words", "dispatch", "cancelled", "recursive", "duplicate", "marked",
 ])
 def test_unconfirmed_successor_keeps_original_history(records, case):
     saved, snapshot, artifacts = records[CHILD]
@@ -140,6 +141,8 @@ def test_unconfirmed_successor_keeps_original_history(records, case):
         artifacts.pop()
     elif case == "mismatched_link":
         artifacts[0]["content_digest"] = "a"*64
+    elif case == "wrong_words":
+        artifacts[0]["content"]["result"]["words"] = 12
     elif case == "line_totals":
         artifacts[1]["content"]["result"]["removed"] = 1
     elif case == "dispatch":

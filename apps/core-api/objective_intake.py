@@ -22,6 +22,7 @@ from objective_planning import (
 from objective_usage import attach_usage
 from objective_tools import PermitTool, PublishToolResult, QueueTools, ReviewTools, SaveRemaining, StopTools, tool_controls
 from offline_api import Bearer, rpc
+from text_evidence import REVISION_SEPARATOR
 
 Key = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
 Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
@@ -31,9 +32,6 @@ ModelId = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._:/-]{0,95}$")]
 
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
-
-
-REVISION_SEPARATOR = "\n--- revised ---\n"
 
 
 class ToolOutput(Strict):
