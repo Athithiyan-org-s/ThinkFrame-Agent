@@ -162,7 +162,9 @@ class TeamAllocator:
             if agent.plan_id != plan.plan_id:
                 raise ValueError("Foreign agent assignment")
             assigned = [step for step in plan.steps if step["id"] in agent.assigned_steps]
-            if (len(assigned) != len(agent.assigned_steps)
+            if (not assigned or len(assigned) != len(agent.assigned_steps)
+                    or len({item.get("source") for item in assigned}) != 1
+                    or agent.capabilities != [agent.role]
                     or sum(s.get("estimated_tokens", 0) for s in assigned) > agent.budget_tokens
                     or max((s.get("estimated_vram_mb", 0) for s in assigned), default=0) > agent.budget_vram_mb):
                 raise ValueError("Invalid agent budget or assignment")
@@ -897,7 +899,13 @@ class AAIExecutionEngine:
                 or sorted(dependency_graph.edges) != sorted(edges)
                 or any(parent not in dependencies for parent, _ in edges)
                 or budget.plan_id != plan.plan_id
-                or type(budget.total_tokens) is not int or type(budget.total_vram_mb) is not int
+                or any(type(n) is not int or n < 0 for n in (
+                    budget.total_tokens, budget.total_vram_mb, budget.allocated_tokens,
+                    budget.allocated_vram_mb, budget.shared_reserve_tokens, budget.shared_reserve_vram_mb))
+                or sum(a.budget_tokens for a in agents) != budget.allocated_tokens
+                or max((a.budget_vram_mb for a in agents), default=0) != budget.allocated_vram_mb
+                or budget.allocated_tokens + budget.shared_reserve_tokens != budget.total_tokens
+                or budget.allocated_vram_mb + budget.shared_reserve_vram_mb != budget.total_vram_mb
                 or (budget.total_tokens, budget.total_vram_mb) !=
                    (plan.total_estimated_tokens, plan.total_estimated_vram_mb)
                 or sum(step.get("estimated_tokens", 0) for step in plan.steps) > budget.total_tokens

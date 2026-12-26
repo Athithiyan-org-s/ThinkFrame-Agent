@@ -882,25 +882,47 @@ class AAIOrchestrator:
             edges=[(dep, step_id) for step_id, deps in plan.dependencies.items() for dep in deps],
             topological_order=self._topological_sort(plan.dependencies),
         )
+        # The engine drains each ready wave before advancing. Reuse an
+        # identity across waves, never across capability or backend boundaries.
+        # GPU steps already serialize on the shared device lock.
+        slots = max(1, min(4, getattr(self._integrations, "parallel_limit", 1)))
+        depth = {}
+        demand = {}
+        groups = {}
+        for key in dep_graph.topological_order:
+            step = dep_graph.nodes[key]
+            depth[key] = 1 + max((depth[parent] for parent in plan.dependencies[key]), default=0)
+            scope = (step.get("source"), step["capability"])
+            wave = (scope, depth[key])
+            width = 1 if step.get("estimated_vram_mb", 0) else slots
+            slot = demand.get(wave, 0) % width
+            demand[wave] = demand.get(wave, 0) + 1
+            groups.setdefault((scope, slot), []).append(step)
+
+        agents = []
+        for i, ((scope, _), steps) in enumerate(groups.items()):
+            capability = scope[1]
+            agents.append(AgentIdentity(
+                agent_id=f"agent_{plan.plan_id[:8]}_{i}",
+                plan_id=plan.plan_id,
+                role=capability,
+                capabilities=[capability],
+                assigned_steps=[s["id"] for s in steps],
+                budget_tokens=sum(s.get("estimated_tokens", 0) for s in steps),
+                budget_vram_mb=max(s.get("estimated_vram_mb", 0) for s in steps),
+            ))
+        allocated = sum(a.budget_tokens for a in agents)
+        peak = max((a.budget_vram_mb for a in agents), default=0)
         budget = RootBudget(
             budget_id=str(uuid4()),
             plan_id=plan.plan_id,
             total_tokens=plan.total_estimated_tokens,
             total_vram_mb=plan.total_estimated_vram_mb,
-            shared_reserve_tokens=plan.total_estimated_tokens // 10,
-            shared_reserve_vram_mb=plan.total_estimated_vram_mb // 10,
+            allocated_tokens=allocated,
+            allocated_vram_mb=peak,
+            shared_reserve_tokens=plan.total_estimated_tokens - allocated,
+            shared_reserve_vram_mb=plan.total_estimated_vram_mb - peak,
         )
-        agents = []
-        for i, step in enumerate(plan.steps):
-            agents.append(AgentIdentity(
-                agent_id=f"agent_{plan.plan_id[:8]}_{i}",
-                plan_id=plan.plan_id,
-                role=step.get("capability", "worker"),
-                capabilities=[step.get("capability", "")],
-                assigned_steps=[step["id"]],
-                budget_tokens=step.get("estimated_tokens", 0),
-                budget_vram_mb=step.get("estimated_vram_mb", 0),
-            ))
         return dep_graph, budget, agents
 
     async def _execute_fast_path(

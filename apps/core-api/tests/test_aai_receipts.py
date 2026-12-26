@@ -230,3 +230,44 @@ def test_reservation_required_before_dispatch_and_completion(fault, code):
     else:
         claim, release = ledger.reservations
         assert claim[:3] == release[:3] and claim[-1] and not release[-1]
+
+
+@pytest.mark.parametrize(("slots", "vram", "expected"), [
+    (1, 0, [["a", "b", "c", "join", "tail"]]),
+    (2, 0, [["a", "c", "join", "tail"], ["b"]]),
+    (4, 0, [["a", "join", "tail"], ["b"], ["c"]]),
+    (4, 128, [["a", "b", "c", "join", "tail"]]),
+])
+def test_team_reuses_identity_across_waves_and_accounts_once(slots, vram, expected):
+    ledger = Ledger()
+    ledger.parallel_limit = slots
+    deps = {"a": [], "b": [], "c": [], "join": ["a", "b", "c"], "tail": ["join"]}
+    steps = [dict(id=k, depends_on=parents, source="rust", capability="text_stats",
+                  estimated_tokens=2, estimated_vram_mb=vram) for k, parents in deps.items()]
+    plan = StructuredPlan(str(uuid4()), str(uuid4()), str(ledger.workspace), str(ledger.actor),
+                          steps, deps, 10, vram, status=PlanStatus.validated)
+    graph, budget, agents = AAIOrchestrator(ledger)._build_execution_objects(plan)
+    assert [a.assigned_steps for a in agents] == expected
+    assert sum(a.budget_tokens for a in agents) == budget.allocated_tokens == 10
+    assert budget.allocated_vram_mb == vram
+    assert budget.shared_reserve_tokens == budget.shared_reserve_vram_mb == 0
+    engine = AAIExecutionEngine(ledger)
+    for forged in (replace(budget, shared_reserve_tokens=1), replace(budget, allocated_vram_mb=True)):
+        with pytest.raises(ValueError):
+            asyncio.run(engine.execute_plan(plan, agents, graph, forged))
+    assert not ledger.reservations
+
+
+def test_specialists_do_not_cross_authority_boundaries():
+    ledger = Ledger()
+    deps = {"a": [], "b": ["a"], "c": ["b"]}
+    steps = [dict(id=k, depends_on=parents, source="mcp" if k == "b" else "rust",
+                  capability="sha256" if k == "c" else "text_stats") for k, parents in deps.items()]
+    plan = StructuredPlan(str(uuid4()), str(uuid4()), str(ledger.workspace), str(ledger.actor),
+                          steps, deps, 0, 0, status=PlanStatus.validated)
+    graph, budget, agents = AAIOrchestrator(ledger)._build_execution_objects(plan)
+    assert [a.assigned_steps for a in agents] == [["a"], ["b"], ["c"]]
+    forged = [replace(agents[0], assigned_steps=["a", "b"]), agents[2]]
+    with pytest.raises(ValueError):
+        asyncio.run(AAIExecutionEngine(ledger).execute_plan(plan, forged, graph, budget))
+    assert not ledger.reservations
