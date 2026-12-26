@@ -1177,7 +1177,8 @@ def install_aai_execution_routes(
         objective_id: str
 
     @app.post("/v1/aai/execute-plan")
-    async def aai_execute_plan(command: ExecutePlanCommand, authorization: Bearer):
+    async def aai_execute_plan(command: ExecutePlanCommand, authorization: Bearer, response: Response):
+        response.headers["Cache-Control"] = "no-store"
         origin, headers = credentials(authorization)
         try:
             async with asyncio.timeout(30), client(origin) as upstream:
@@ -1185,8 +1186,8 @@ def install_aai_execution_routes(
                 workspace = UUID(command.workspace_id)
                 orchestrator = await get_aai_orchestrator(upstream, headers, workspace, actor)
                 result = await orchestrator.process_objective(
-                    objective_id=command.objective_id,
-                    workspace_id=command.workspace_id,
+                    objective_id=str(UUID(command.objective_id)),
+                    workspace_id=str(workspace),
                     actor_id=str(actor),
                 )
                 return result

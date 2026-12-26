@@ -1854,6 +1854,80 @@ async def _resident_preview(context, text, *, selection=False):
             "context_limit": decision.selected_model.context_length, "capacity_reserved": False}
 
 
+@dataclass(frozen=True)
+class LocalRouteReview:
+    preview: dict
+    route: dict
+    subject: str
+    switch_digest: str | None
+
+
+async def review_local_route(context: ExecutionContext, objective: ObjectiveRecord, origin: str) -> LocalRouteReview:
+    """Measure a caller-bound route without requesting residency or executing it."""
+    actor = context.actor
+    if (objective.workspace_id, objective.actor_id) != (str(context.workspace), str(actor)):
+        raise HTTPException(409, "Objective scope changed")
+    try:
+        decision = await _resident_preview(context, objective.objective_text, selection=True)
+        route = decision.route.model_dump(mode="json")
+        terms = [str(actor), str(context.workspace), objective.id,
+                 objective.version, route, decision.prompt_digest,
+                 decision.input_tokens, decision.output_reserved]
+        token = hashlib.sha256(json.dumps(terms, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        intake = objective.intake or {}
+        eligible = (objective.state == "ready_for_planning"
+                    and decision.input_tokens + decision.output_reserved <= 4096
+                    and len(objective.objective_text.encode()) <= 4000
+                    and not any(intake.get(k) for k in (
+                        "deliverables", "sources", "models", "constraints", "exclusions",
+                        "missing_inputs", "interpretation_only", "deadline", "conversation_anchor",
+                        "followup_model", "continue_after_interpretation"))
+                    and not any((intake.get("ceilings") or {}).values()))
+        from local_registry import inventory, objective_candidate, routing_subject
+        from objective_assessment import assess_objective
+        from objective_intake import Intake
+        subject = routing_subject(objective)
+        assessment = assess_objective(subject)
+        # A complex task needs the existing durable proposal, budget and
+        # launch review. Preparing the listener never grants those rights.
+        requires_plan = not eligible or assessment.strategy == "assess_team"
+        eligible = eligible and not requires_plan
+        preparable = eligible
+        if requires_plan and objective.state == "ready_for_planning":
+            contract = Intake.model_validate(intake)
+            preparable = (contract.privacy == "local_only" and not contract.models
+                          and not contract.missing_inputs and not contract.interpretation_only
+                          and not contract.followup_model and not contract.continue_after_interpretation
+                          and not contract.deadline and not contract.conversation_anchor
+                          and not any(d.operation or d.hosted_model or d.when for d in contract.deliverables)
+                          and all(s.kind in {"document", "memory"} for s in contract.sources))
+        candidate = objective_candidate(context.workspace, actor, subject)
+        switch = bool(preparable and candidate and candidate.digest != route["artifact_digest"]
+                      and local_database(origin) and durable_enabled())
+        transition_token = hashlib.sha256((token + candidate.digest).encode()).hexdigest() if switch else None
+        active = next((item for item in inventory(context.workspace)
+                       if item.digest == route["artifact_digest"]
+                       and item.revision == route["revision"]), None)
+        if active is None:
+            raise HTTPException(409, "Model approval changed")
+        preview = {
+            "active_model": active.name, "active_revision": active.revision,
+            "suggested_model": candidate.name if switch else None,
+            "transition_token": transition_token,
+            "engine": decision.selected_model.engine, "device": decision.device,
+            "input_tokens": decision.input_tokens, "output_reserved": decision.output_reserved,
+            "context_limit": decision.selected_model.context_length, "capacity_reserved": False,
+            "objective_version": objective.version, "route_token": token,
+            "plan_required": requires_plan and objective.state == "ready_for_planning",
+            "dispatch_allowed": eligible and local_database(origin) and durable_enabled(),
+        }
+        return LocalRouteReview(preview, route, subject, candidate.digest if switch else None)
+    except PermissionError:
+        raise HTTPException(403, "Local catalog permission required") from None
+    except (ValueError, OSError, KeyError, LocalUnavailable, httpx.HTTPError, TimeoutError):
+        raise HTTPException(409, "Approved local route unavailable") from None
+
+
 def install_autonomous_executor_routes(app, credentials, authenticated_user, client):
     """Preview and confirm durable local execution. Legacy actions stay outside the registered API."""
     @app.post("/v1/autonomous/model-route")
@@ -1922,72 +1996,25 @@ def install_autonomous_executor_routes(app, credentials, authenticated_user, cli
                 if isinstance(command, TransitionQuery):
                     from local_registry import transition_status
                     return {"state": await transition_status(command, actor, objective)}
-                decision = await _resident_preview(context, objective.objective_text, selection=True)
-                route = decision.route.model_dump(mode="json")
-                terms = [str(actor), str(command.workspace_id), str(command.objective_id),
-                         objective.version, route, decision.prompt_digest,
-                         decision.input_tokens, decision.output_reserved]
-                token = hashlib.sha256(json.dumps(terms, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-                intake = objective.intake or {}
-                eligible = (objective.state == "ready_for_planning"
-                            and decision.input_tokens + decision.output_reserved <= 4096
-                            and len(objective.objective_text.encode()) <= 4000
-                            and not any(intake.get(k) for k in (
-                                "deliverables", "sources", "models", "constraints", "exclusions",
-                                "missing_inputs", "interpretation_only", "deadline", "conversation_anchor",
-                                "followup_model", "continue_after_interpretation"))
-                            and not any((intake.get("ceilings") or {}).values()))
-                from local_registry import inventory, objective_candidate, request_residency, routing_subject
-                from objective_assessment import assess_objective
-                from objective_intake import Intake
-                subject = routing_subject(objective)
-                assessment = assess_objective(subject)
-                # A complex task needs the existing durable proposal, budget and
-                # launch review. Preparing the listener never grants those rights.
-                requires_plan = not eligible or assessment.strategy == "assess_team"
-                eligible = eligible and not requires_plan
-                preparable = eligible
-                if requires_plan and objective.state == "ready_for_planning":
-                    contract = Intake.model_validate(intake)
-                    preparable = (contract.privacy == "local_only" and not contract.models
-                                  and not contract.missing_inputs and not contract.interpretation_only
-                                  and not contract.followup_model and not contract.continue_after_interpretation
-                                  and not contract.deadline and not contract.conversation_anchor
-                                  and not any(d.operation or d.hosted_model or d.when for d in contract.deliverables)
-                                  and all(s.kind in {"document", "memory"} for s in contract.sources))
-                candidate = objective_candidate(command.workspace_id, actor, subject)
-                switch = bool(preparable and candidate and candidate.digest != route["artifact_digest"]
-                              and local_database(origin) and durable_enabled())
-                transition_token = hashlib.sha256((token + candidate.digest).encode()).hexdigest() if switch else None
-                if isinstance(command, PrepareModel):
-                    if (not switch or command.objective_version != objective.version
-                            or not hmac.compare_digest(command.route_token, transition_token)):
-                        raise HTTPException(409, "Review the selected model again")
-                    ticket = request_residency(command.workspace_id, actor, subject, candidate.digest,
-                                               command.objective_id, objective.version, route["artifact_digest"])
-                    return {"state": "requested", "transition_id": ticket}
+                review = await review_local_route(context, objective, origin)
+                preview = review.preview
                 if not committing:
-                    active = next((item for item in inventory(command.workspace_id)
-                                   if item.digest == route["artifact_digest"]
-                                   and item.revision == route["revision"]), None)
-                    if active is None:
-                        raise HTTPException(409, "Model approval changed")
-                    return {"active_model": active.name, "active_revision": active.revision,
-                            "suggested_model": candidate.name if switch else None,
-                            "transition_token": transition_token,
-                            "engine": decision.selected_model.engine, "device": decision.device,
-                            "input_tokens": decision.input_tokens, "output_reserved": decision.output_reserved,
-                            "context_limit": decision.selected_model.context_length, "capacity_reserved": False,
-                            "objective_version": objective.version, "route_token": token,
-                            "plan_required": requires_plan and objective.state == "ready_for_planning",
-                            "dispatch_allowed": eligible and local_database(origin) and durable_enabled()}
-                if (not eligible or command.objective_version != objective.version
-                        or not hmac.compare_digest(command.route_token, token)):
+                    return preview
+                if isinstance(command, PrepareModel):
+                    from local_registry import request_residency
+                    if (not review.switch_digest or command.objective_version != objective.version
+                            or not hmac.compare_digest(command.route_token, preview["transition_token"])):
+                        raise HTTPException(409, "Review the selected model again")
+                    ticket = request_residency(command.workspace_id, actor, review.subject, review.switch_digest,
+                                               command.objective_id, objective.version, review.route["artifact_digest"])
+                    return {"state": "requested", "transition_id": ticket}
+                if (not preview["dispatch_allowed"] or command.objective_version != objective.version
+                        or not hmac.compare_digest(command.route_token, preview["route_token"])):
                     raise HTTPException(409, "Review the current objective and route")
                 result = await rpc(upstream, headers, "dispatch_objective_model", {
                     "p_workspace": str(command.workspace_id), "p_objective": str(command.objective_id),
-                    "p_version": objective.version, "p_route": route,
-                    "p_input": decision.input_tokens, "p_output": decision.output_reserved,
+                    "p_version": objective.version, "p_route": review.route,
+                    "p_input": preview["input_tokens"], "p_output": preview["output_reserved"],
                 }, dict)
                 return {"id": str(UUID(result["id"])), "state": result["state"]}
         except PermissionError:

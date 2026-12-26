@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from autonomous_executor_integrations import ExecutorIntegrations, get_executor_integrations
 from objective_intake import Intake, ObjectiveRecord, read_objective as read_objective_record
 from memory_system import search_memory_content as search_persistent_memory
-from mcp_tools import execute_mcp_tool, list_mcp_tools
+from mcp_tools import list_mcp_tools
 
 
 class IntentComplexity(StrEnum):
@@ -676,16 +676,14 @@ class AAIOrchestrator:
         """Process an objective through the full AAI pipeline.
 
         Reads the retained objective through the authoritative user-scoped
-        intake RPC, then runs the pipeline. A trusted service-role worker that
-        reads the objective across the worker boundary calls
-        ``process_objective_with_intake`` directly instead.
+        intake RPC. The durable worker uses prepare_execution separately.
         """
         objective = await read_objective_record(
             self._integrations.client, self._integrations.headers,
             self._integrations.actor, workspace_id, objective_id
         )
         if not objective:
-            return {"error": "Objective not found", "objective_id": objective_id}
+            raise HTTPException(404, "Objective unavailable")
         return await self.process_objective_with_intake(objective, workspace_id, actor_id)
 
     async def process_objective_with_intake(
@@ -700,14 +698,15 @@ class AAIOrchestrator:
         path and the trusted service-role worker path share one implementation
         rather than duplicating it.
         """
+        if (objective.workspace_id, objective.actor_id) != (workspace_id, actor_id):
+            raise HTTPException(409, "Objective scope changed")
+        if objective.state != "ready_for_planning" or not objective.intake:
+            raise HTTPException(409, "Review the current objective")
         deliverables = self._extract_deliverables(objective)
+        if not deliverables:
+            return await self._review_text_route(objective)
+
         context, intent = await self._assess_intent(objective, workspace_id, actor_id)
-
-        # Check if simple enough for fast path
-        if (not deliverables and intent.complexity == IntentComplexity.simple
-                and intent.estimated_steps <= 2):
-            return await self._execute_fast_path(objective, intent, context)
-
         plan = await self._plan_builder.build_plan(
             objective_id=str(objective.id),
             workspace_id=workspace_id,
@@ -960,29 +959,28 @@ class AAIOrchestrator:
         )
         return dep_graph, budget, agents
 
-    async def _execute_fast_path(
-        self,
-        objective: ObjectiveRecord,
-        intent: IntentAssessment,
-        context: list[dict],
-    ) -> dict:
-        """Execute simple objective via one-agent fast path."""
-        # For simple objectives, execute directly via MCP
+    async def _review_text_route(self, objective: ObjectiveRecord) -> dict:
+        """A plan can supply a review token. Only confirmed model dispatch can use it."""
+        from autonomous_executor import ExecutionContext, review_local_route
+        from local_run_contracts import local_database
+
+        scope = self._integrations
+        origin = str(scope.client.base_url)
+        if not local_database(origin):
+            raise HTTPException(404, "Private model review unavailable")
         try:
-            result = await self._integrations.execute_mcp_tool(
-                tool_id="simple_execution",
-                arguments={"objective": objective.objective_text, "context": context},
-                workspace_id=objective.workspace_id,
-                actor_id=objective.actor_id,
-            )
-            
-            return {
-                "status": "completed",
-                "fast_path": True,
-                "result": result.result if result.success else result.error,
-            }
-        except Exception as exc:
-            return {"error": f"Fast path failed: {exc}", "fast_path": True}
+            Intake.model_validate(objective.intake)
+        except ValueError:
+            raise HTTPException(409, "Refresh the retained objective") from None
+        context = ExecutionContext(scope.client, scope.headers, scope.workspace, scope.actor)
+        review = await review_local_route(context, objective, origin)
+        return {
+            "status": "plan_required" if review.preview["plan_required"] else "review_required",
+            "objective_id": objective.id,
+            "fast_path": not review.preview["plan_required"],
+            "execution_authorized": False,
+            "preview": review.preview,
+        }
 
     def _topological_sort(self, dependencies: dict[str, list[str]]) -> list[str]:
         """Topological sort of dependency graph."""
