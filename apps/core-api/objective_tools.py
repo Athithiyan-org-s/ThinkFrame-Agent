@@ -1,6 +1,6 @@
 """Scoped review of saved sandbox inputs, worker capacity and durable requests."""
 from hashlib import sha256
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -48,7 +48,49 @@ class Pool(BaseModel, extra="forbid"):
     observed_at: AwareDatetime
 
 
+StepId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
+Remedy = Literal["permission", "input", "budget", "availability", "review"]
+
+
+class Recovery(BaseModel, extra="forbid"):
+    version: StrictInt = Field(ge=1, le=16)
+    retained: list[StepId] = Field(max_length=12)
+    actions: dict[StepId, Remedy] = Field(min_length=1, max_length=12)
+    blocked: dict[StepId, list[StepId]] = Field(max_length=12)
+
+    def describe(self, request, version, intake):
+        from graphlib import TopologicalSorter
+        ids = [*self.retained, *self.actions, *self.blocked]
+        if (not request or self.version != request.get("objective_version")
+                or request.get("job_state") != "succeeded" or request.get("execution_status") != "executed"
+                or request.get("execution_success") is not False
+                or len(ids) > 12 or len(ids) != len(set(ids))
+                or any(not 1 <= len(parents) <= 8 or len(set(parents)) != len(parents)
+                       or set(parents) - self.actions.keys() - self.blocked.keys()
+                       for parents in self.blocked.values())):
+            raise ValueError("Unconfirmed recovery scope")
+        if version == self.version:
+            expected = {d.id: [key for key in d.after if key not in self.retained] for d in intake.deliverables}
+            if set(ids) != expected.keys() or {k: v for k, v in expected.items() if v} != self.blocked:
+                raise ValueError("Unconfirmed recovery edges")
+        labels = {
+            "permission": "review permission", "input": "correct input", "budget": "review budget",
+            "availability": "check tool availability", "review": "inspect the recorded outcome",
+        }
+        notes = ["Recovery review for revision " + str(self.version)]
+        if self.retained:
+            notes.append("Completed · " + ", ".join(self.retained))
+        for step in TopologicalSorter({**dict.fromkeys(self.actions, ()), **self.blocked}).static_order():
+            if step in self.actions:
+                notes.append(step + " · " + labels[self.actions[step]])
+            else:
+                notes.append(step + " waits for " + ", ".join(self.blocked[step]))
+        notes.append("No automatic replay.")
+        return " · ".join(notes)
+
+
 class Snapshot(BaseModel, extra="forbid"):
+    recovery: Recovery | None = None
     id: UUID
     actor_id: UUID
     workspace_id: UUID
@@ -180,6 +222,10 @@ async def tool_controls(upstream, headers, actor, command):
                                     f" · {snapshot.recorded_steps} recorded step outcomes")
             if snapshot.recorded_steps < snapshot.dispatch_markers:
                 controls["summary"] += " · missing outcomes cannot be assumed successful"
+        if snapshot.recovery:
+            controls["summary"] += " · " + snapshot.recovery.describe(snapshot.request, command.version, intake)
+        elif snapshot.request and snapshot.request.get("execution_success") is False:
+            controls["summary"] += " · no confirmed recovery proposal"
         if not snapshot.request and not blocker and view["state"] == "ready_for_planning":
             controls["digest"] = digest
         if cancellable:

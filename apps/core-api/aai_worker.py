@@ -244,6 +244,10 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 await check_ownership()
                 return await super().record_execution_step(*args, **kwargs)
 
+            async def record_replan_trigger(self, **kwargs):
+                await check_ownership()
+                return await super().record_replan_trigger(**kwargs)
+
             async def record_delegation(self, *args, **kwargs):
                 await check_ownership()
                 return await super().record_delegation(*args, **kwargs)
@@ -260,11 +264,6 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
 
         integrations = OwnedIntegrations(client, headers, job.workspace_id, job.actor_id)
         dispatched = False
-
-        def on_dispatch():
-            nonlocal dispatched
-            check_deadline()
-            dispatched = True
 
         from copy import deepcopy
         from mcp_tools import get_mcp_tool_definition, ToolStatus, AuthType
@@ -305,6 +304,7 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 raise PermissionError("AAI_LEASE_LOST")
 
         async def run_sandbox(step):
+            marker_started = False
             denied = SimpleNamespace(success=False, result=None, error="AAI_TOOL_DENIED")
             try:
                 operation = ToolOutput.model_validate(step["arguments"]["operation"])
@@ -320,9 +320,9 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 async def before_dispatch():
                     # PostgreSQL serializes the first effect marker and all sibling
                     # receipts. An uncertain reply cannot authorize a socket write.
-                    nonlocal dispatched
+                    nonlocal dispatched, marker_started
                     check_deadline()
-                    dispatched = True
+                    marker_started = dispatched = True
                     expected = {"job": str(job.id), "worker": str(worker_id), "fence": job.fence,
                                 "plan": bundle["plan"].plan_id, "step": step["id"],
                                 "invocation": str(invocation), "capability": operation.tool}
@@ -341,16 +341,22 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                     ToolRequest(invocation_id=invocation, payload_digest=digest,
                                 workspace_id=job.workspace_id, name=operation.tool,
                                 input=operation.input),
-                    authorize=authorize, on_dispatch=on_dispatch, before_dispatch=before_dispatch,
+                    authorize=authorize, on_dispatch=check_deadline, before_dispatch=before_dispatch,
                 )
                 return SimpleNamespace(success=reply.error is None and reply.data is not None,
                                        result=reply.data, error=reply.error)
             except (PermissionError, ValueError, KeyError, TypeError):
+                if marker_started:
+                    raise JobFailure("AAI_DISPATCH_UNCONFIRMED") from None
                 return denied
             except ToolUnavailable as exc:
+                if marker_started:
+                    raise JobFailure("AAI_DISPATCH_UNCONFIRMED") from None
                 error = "INVALID_INPUT" if str(exc) == "INVALID_INPUT" else "AAI_TOOL_UNAVAILABLE"
                 return SimpleNamespace(success=False, result=None, error=error)
             except (TimeoutError, WorkerUnavailable, httpx.HTTPError):
+                if marker_started:
+                    raise JobFailure("AAI_DISPATCH_UNCONFIRMED") from None
                 return SimpleNamespace(success=False, result=None, error="AAI_TOOL_UNAVAILABLE")
 
         integrations.run_sandbox = run_sandbox
@@ -409,6 +415,11 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                         for r in outcomes)
                 and all(s.get("source") == "rust" for s in approved_steps.values())):
             raise JobFailure("AAI_TOOL_UNAVAILABLE", retryable=True)
+        if not execution["evaluation"]["complete"]:
+            execution["evaluation"]["recovery"] = await engine.review_recovery(
+                bundle["plan"], objective.version, outcomes, execution["evidence"]
+            )
+            await check_ownership()
         return {
             "status": "executed",
             "plan_id": bundle["plan"].plan_id,

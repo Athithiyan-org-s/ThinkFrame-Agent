@@ -620,7 +620,6 @@ class ObservabilityManager:
 
     def __init__(self, integrations: ExecutorIntegrations):
         self._integrations = integrations
-        self._execution_state: dict[str, dict] = {}
 
     async def observe_step(
         self,
@@ -667,87 +666,61 @@ class ObservabilityManager:
             "total_steps": total_steps,
         }
 
-    async def trigger_replan(
-        self,
-        trigger: ReplanTrigger,
-        plan: StructuredPlan,
-        integrations: ExecutorIntegrations,
-    ) -> StructuredPlan | None:
-        """Trigger replanning based on trigger."""
-        # Record replan trigger for audit through the authoritative RPC.
-        await self._record_replan_trigger(trigger, plan, integrations)
-
-        # Use replan_on_validation_failure or handle_dependency_cancellation/recovery
-        try:
-            if trigger.trigger_type == "failure":
-                result = await integrations.handle_dependency_cancellation(
-                    objective_id="",  # Would use actual objective
-                    intake_version=1,
-                    cancelled_task_id=trigger.failed_step_id or "",
-                    plan={"steps": plan.steps, "dependencies": plan.dependencies},
-                )
-            elif trigger.trigger_type == "recovery":
-                result = await integrations.handle_dependency_recovery(
-                    objective_id="",
-                    intake_version=1,
-                    recovered_task_id=trigger.failed_step_id or "",
-                    plan={"steps": plan.steps, "dependencies": plan.dependencies},
-                )
+    async def review_recovery(self, plan, version, results, evidence):
+        """Compute one review-only residual DAG from the committed step receipts."""
+        by_id = {r.step_id: r for r in results}
+        if (len(results) != len(by_id) or by_id.keys() != plan.dependencies.keys()
+                or by_id.keys() != evidence.keys() or not 1 <= len(results) <= 12
+                or type(version) is not int or not 1 <= version <= 16):
+            raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+        retained, actions, blocked = [], {}, {}
+        seen = set()
+        for key in TopologicalSorter(plan.dependencies).static_order():
+            result = by_id[key]
+            receipt = evidence[key]
+            if (receipt["step_id"] != key or receipt["success"] is not result.success
+                    or not _claim_receipt(receipt["receipt_id"], seen)):
+                raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+            parents = [parent for parent in plan.dependencies[key] if not by_id[parent].success]
+            if bool(parents) != (result.error == "DEPENDENCY_BLOCKED"):
+                raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+            if parents:
+                blocked[key] = parents
+            elif result.success:
+                retained.append(key)
+            elif result.error in ("AAI_TOOL_DENIED", "TOOL_NOT_ALLOWED"):
+                actions[key] = "permission"
+            elif result.error in ("INVALID_INPUT", "INVALID_JSON", "JSON_OBJECT_REQUIRED", "JSON_KEYS_EXCEED_BOUND"):
+                actions[key] = "input"
+            elif result.error == "AAI_STEP_BUDGET_EXCEEDED":
+                actions[key] = "budget"
+            elif result.error in ("AAI_TOOL_UNAVAILABLE", "OPTIONAL_UNAVAILABLE", "NO_AGENT_ASSIGNED"):
+                actions[key] = "availability"
             else:
-                # Generic replan
-                result = await integrations.replan_on_validation_failure(
-                    plan={"steps": plan.steps, "dependencies": plan.dependencies},
-                    failed_validation={"errors": [trigger.reason]},
-                )
-            return result
-        except Exception:
-            return None
-
-    async def handle_cancellation(
-        self,
-        execution_id: str,
-        reason: str,
-    ) -> dict:
-        """Handle execution cancellation."""
-        return {
-            "cancelled": True,
-            "execution_id": execution_id,
-            "reason": reason,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+                actions[key] = "review"
+        if not actions:
+            raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+        # No tool input, output, private text or credential belongs in this audit.
+        context = {
+            "objective_id": plan.objective_id, "version": version,
+            "retained": retained, "actions": actions, "blocked": blocked,
+            "receipts": {key: item["receipt_id"] for key, item in evidence.items()},
         }
-
-    async def handle_recovery(
-        self,
-        failed_step_id: str,
-        plan: StructuredPlan,
-        integrations: ExecutorIntegrations,
-    ) -> StructuredPlan | None:
-        """Handle recovery from step failure."""
-        trigger = ReplanTrigger(
-            trigger_type="recovery",
-            failed_step_id=failed_step_id,
-            reason="Step failed, attempting recovery",
-        )
-        return await self.trigger_replan(trigger, plan, integrations)
-
-    async def _record_replan_trigger(
-        self, trigger: ReplanTrigger, plan: StructuredPlan, integrations: ExecutorIntegrations
-    ) -> None:
-        """Record replan trigger for audit through the authoritative RPC.
-
-        A persistence rejection is recorded, not raised, so replanning is
-        never aborted by the audit boundary.
-        """
+        kind = "budget_exceeded" if "budget" in actions.values() else "failure"
+        first = next(key for key in actions if kind == "failure" or actions[key] == "budget")
         try:
-            await integrations.record_replan_trigger(
-                plan_id=plan.plan_id,
-                trigger_type=trigger.trigger_type,
-                failed_step_id=trigger.failed_step_id,
-                reason=trigger.reason,
-                context=trigger.context,
+            saved = await self._integrations.record_replan_trigger(
+                plan_id=plan.plan_id, trigger_type=kind, failed_step_id=first,
+                reason="Incomplete tool execution requires review", context=context,
             )
-        except Exception:
+            if (isinstance(saved, dict) and saved.get("state") == "recorded"
+                    and saved.get("plan_id") == plan.plan_id and saved.get("trigger_type") == kind
+                    and _claim_receipt(saved.get("trigger_id"), seen)):
+                return {"state": "review", "trigger_id": saved["trigger_id"]}
+        except (httpx.HTTPError, TimeoutError, ValueError, RecursionError):
             pass
+        # A missing audit acknowledgement cannot justify repeating the wave.
+        return {"state": "unconfirmed"}
 
 
 class ExecutionFence:
@@ -881,6 +854,9 @@ class AAIExecutionEngine:
         self._fence = ExecutionFence(integrations)
         self._redis_dispatcher = RedisDispatcher()
 
+    async def review_recovery(self, plan, version, results, evidence):
+        return await self._observability.review_recovery(plan, version, results, evidence)
+
     async def execute_plan(
         self,
         plan: StructuredPlan,
@@ -1012,6 +988,7 @@ class AAIExecutionEngine:
         return {
             "results": results,
             "observations": observations,
+            "evidence": evidence,
             "evaluation": evaluation,
             "success": evaluation["complete"] and saved,
         }
