@@ -31,6 +31,9 @@ REPAIRED_BLOBS = {
 # statements and change only the identified function delimiters in an unapplied
 # offline copy. The complete original blob must match before touching bytes.
 WORKSPACE_REPLAY_SOURCES = {
+    "20261216011200_objective_specialist_registry_coverage.sql": "b29534db474f36d967649272b9e09887de037c6a",
+    "20261216011300_objective_connector_authorization.sql": "3618d7d262cf345d91cc16d27b12b7b93b143fb8",
+    "20261216011500_objective_staged_storage_aggregate.sql": "1545d7fa82cf9bc45762a28c9c5141ac9b3092f9",
     "20261216012000_objective_capability_registry.sql": "d29d52d5137585fb6a33f671460f180f9a0deaaf",
     "20261216012800_agent_team_coordination.sql": "12e1711e2f07533cfdab186a485f0d33253e138e",
     "20261216012900_hf_model_registry.sql": "64a1cb1c65ac5e219ad709a3a0ddf028bd1aeb0a",
@@ -193,6 +196,132 @@ class StagedSource:
     source_repair: str | None = None
 
 
+def repair_scoped_wrappers(data: bytes) -> bytes:
+    """Preserve public request parameters while calling the declared private ABI."""
+    # These wrappers pass a public request UUID to implementations which
+    # generate their own identifiers. Keep actor and workspace in position.
+    for name, args in re.findall(rb"create function private\.(\w+_impl)\(([^)]*)\)", data):
+        params = [p.strip().split()[0] for p in args.split(b",")]
+        if params[:2] != [b"p_workspace", b"p_actor"]:
+            continue
+        call = re.compile(rb"(select private\." + name + rb"\(\s*)p_id,\s*p_workspace,\s*p_actor\b")
+        if name in (b"register_agent_team_impl", b"authorize_agent_team_member_impl", b"validate_hf_model_impl"):
+            data = call.sub(rb"\g<1>p_workspace, p_actor, p_id", data)
+        else:
+            data = call.sub(rb"\g<1>p_workspace, p_actor", data)
+    return data
+
+
+def repair_child_policies(data: bytes) -> bytes:
+    # Child rows carry only a parent key. Scope through the existing owner
+    # column on the parent, with active membership required for the workspace.
+    for child, parent, foreign_key, owner in (
+        (b"agent_team_members", b"agent_teams", b"team_id", b"actor_id"),
+        (b"agent_team_results", b"agent_teams", b"team_id", b"actor_id"),
+        (b"context_component_allocations", b"context_budget_allocations", b"budget_id", b"actor_id"),
+        (b"artifact_versions", b"artifacts", b"artifact_id", b"owner_id"),
+    ):
+        policy = b"create policy " + child + b"_owner_policy on private." + child
+        if policy not in data:
+            continue
+        start = data.index(policy) + len(policy)
+        end = data.index(b";", start)
+        data = (data[:start] + b"\n    for all to authenticated using (exists (\n"
+                b"        select 1 from private." + parent + b" p where p.id = " + child + b"." + foreign_key +
+                b"\n        and p." + owner + b" = auth.uid() and private.is_workspace_member(p.workspace_id)\n    ))"
+                + data[end:])
+    return data
+
+
+def repair_memory_declarations(data: bytes) -> bytes:
+    """Fix variable scope and types for the pinned memory migration."""
+    data = data.replace(b"surviving_ids text[] := '{}';\n    mem_record jsonb;",
+                        b"surviving_ids uuid[] := '{}';\n    similar_ids uuid[];\n    mem jsonb;\n    other jsonb;")
+    data = data.replace(b"for mem_record in\n        select row_to_json(t) as mem",
+                        b"for mem in\n        select row_to_json(t) as mem")
+    data = data.replace(b"similar_ids text[] :=", b"similar_ids :=")
+    data = data.replace(b"deduplicated_count integer := 0;", b"removed_count integer := 0;\n    mem_record record;")
+    data = data.replace(b"removed_ids text[]", b"removed_ids uuid[]").replace(b"kept_ids text[]", b"kept_ids uuid[]")
+    data = data.replace(b"content_hash := encode(digest(content,", b"content_hash := encode(digest(mem_record.content,")
+    data = data.replace(b"encode(digest(", b"encode(extensions.digest(")
+    # Keep the first live row, ordered deterministically even on timestamp ties.
+    data = data.replace(b"select id, content, workspace_id, actor_id", b"select id, content, workspace_id, actor_id, created_at")
+    data = data.replace(b"and id <> mem_record.id",
+                        b"and (created_at,id) < (mem_record.created_at,mem_record.id) and not consolidated")
+    data = data.replace(b"order by created_at\n", b"order by created_at,id\n")
+    data = data.replace(b"and expires_at > statement_timestamp()\n            order by created_at,id",
+                        b"and expires_at > statement_timestamp() and not consolidated\n            order by created_at,id")
+    data = data.replace(b"    update private.persistent_memories\n    set consolidated = true,\n        provenance",
+                        b"    with expired as (update private.persistent_memories\n    set consolidated = true,\n        provenance")
+    return data.replace(b"returning id into expired_ids;\n\n    get diagnostics expired_count = row_count;",
+                        b"returning id)\n    select count(*), coalesce(array_agg(id::text),'{}') "
+                        b"into expired_count,expired_ids from expired;")
+
+
+def repair_pinned_sql(name: str, data: bytes) -> bytes:
+    """Handle syntax and declaration errors in the hash-checked first-replay files."""
+    version = name.split("_", 1)[0]
+    if version == "20261216012800":
+        data = data.replace(b"select value from jsonb_array_elements(p_members) as m(member)",
+                            b"select member from jsonb_array_elements(p_members) as m(member)")
+        data = data.replace(b"member->", b"member_record->")
+        data = data.replace(b"member_record->'capabilities'", b"array(select jsonb_array_elements_text(member_record->'capabilities'))")
+    elif version == "20261216012900":
+        data = data.replace(b"p_format text,p_size_bytes", b"p_format text,p_path text,p_size_bytes")
+        data = data.replace(b"p_format,p_size_bytes", b"p_format,p_path,p_size_bytes")
+    elif version == "20261216013000":
+        data = data.replace(b"model_id", b"profile_id")
+    elif version == "20261216013300":
+        data = repair_memory_declarations(data)
+    elif version == "20261216013600":
+        data = data.replace(b"    workspace_id uuid not null,\n    owner_id uuid not null,\n    version integer",
+                            b"    version integer")
+        data = data.replace(b"encode(digest(", b"encode(extensions.digest(")
+    elif version == "20261216013700":
+        data = data.replace(b"p_min_val", b"p_min").replace(b"p_max_val", b"p_max").replace(b"p_unique_count", b"p_unique")
+    elif version in ("20261216013800", "20261216013900"):
+        data = data.replace(b"declare\n    model_id uuid;", b"declare\n    cap text;\n    model_id uuid;")
+        data = data.replace(b"for cap in select value from jsonb_array_elements_text(p_capabilities) loop",
+                            b"foreach cap in array p_capabilities loop")
+        data = data.replace(b"raise exception 'Invalid capability: ' || cap",
+                            b"raise exception 'Invalid capability: %', cap")
+        data = data.replace(b"where model_id = p_model_id and workspace_id = p_workspace",
+                            b"as m where m.model_id = p_model_id and m.workspace_id = p_workspace")
+    elif version == "20261216014400":
+        data = data.replace(b"end if.\n", b"end if;\n")
+    return repair_rpc_signatures(repair_scoped_wrappers(repair_child_policies(data)))
+
+
+def repair_rpc_signatures(data: bytes) -> bytes:
+    """Match paired ACL statements to the definitions in a pinned offline copy.
+
+    Only the simple unoverloaded declarations in these historical files are
+    supported. Keep function bodies, grantees and the order of grants intact.
+    """
+    functions = re.findall(rb"create function ([a-z_]+\.[a-z_]+)\(([^)]*)\)\s*returns", data)
+    for name, arguments in functions:
+        types = []
+        for argument in arguments.split(b","):
+            match = re.fullmatch(rb"p_\w+ ([a-z]+(?:\[\]| precision)?)", argument.strip())
+            if not match:
+                break
+            types.append(match[1])
+        else:
+            signature = b",".join(types)
+            acl = re.compile(rb"(?m)^((?:revoke all|grant execute) on function " +
+                             re.escape(name) + rb"\()([^)]*)(\))")
+            selectors = acl.findall(data)
+            if not selectors or all(args == signature for _, args, _ in selectors):
+                continue
+            if (len(selectors) != 2
+                    or not selectors[0][0].startswith(b"revoke all")
+                    or not selectors[1][0].startswith(b"grant execute")
+                    or sum(candidate == name for candidate, _ in functions) != 1):
+                raise ValueError(f"Ambiguous replay grants for {name!r}")
+            data = acl.sub(lambda m: m[1] + signature + m[3], data)
+    return data
+
+
 def prepare_sources(migrations: Path, history: History | None, empty: bool) -> list[StagedSource]:
     if migrations.is_symlink() or not migrations.is_dir():
         raise ValueError("Migration source directory is unavailable")
@@ -234,6 +363,14 @@ def prepare_sources(migrations: Path, history: History | None, empty: bool) -> l
             raise ValueError(f"Workspace replay source changed: {name}")
         data = sources[name].replace(b"\r\n", b"\n")
         data = data.replace(b"references private.workspaces(id)", b"references public.workspaces(id)")
+        # These three service-only routines have no auth.uid(). Check the
+        # explicit actor and active membership, never an undefined table alias.
+        data = data.replace(
+            b"select into existing row_to_json(t)\n    from private.workspaces w\n"
+            b"    where w.id = p_workspace and w.actor_id = p_actor\n    limit 1;",
+            b"select to_jsonb(w.id) into existing from public.workspaces w\n"
+            b"    where w.id = p_workspace and private.job_actor_allowed(w.id, p_actor);",
+        )
         data = data.replace(
             b"from private.workspaces w\n        where w.id = p_workspace and w.actor_id = p_actor",
             b"from public.workspaces w\n        where w.id = p_workspace and private.is_workspace_member(w.id)",
@@ -245,8 +382,12 @@ def prepare_sources(migrations: Path, history: History | None, empty: bool) -> l
         )
         if b"private.workspaces" in data:
             raise ValueError(f"Unexpected workspace reference: {name}")
+        data = repair_pinned_sql(name, data)
+        # PL/pgSQL requires five-character SQLSTATE, not HTTP status codes.
+        for code, state in ((b"403", b"42501"), (b"404", b"P0002"), (b"409", b"23505"), (b"422", b"22023")):
+            data = data.replace(b"errcode='" + code + b"'", b"errcode='" + state + b"'")
         patched[name] = data
-        source_repairs[name] = "canonical-workspace-replay-v1"
+        source_repairs[name] = "canonical-workspace-rpc-replay-v2"
     # The original media file contains an interrupted seed predicate and
     # a second complete media arm. Check the history-selected output identity,
     # including the case where credentials already occupy the original slot.
