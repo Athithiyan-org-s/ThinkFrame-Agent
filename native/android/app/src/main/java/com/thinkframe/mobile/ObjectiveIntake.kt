@@ -39,11 +39,17 @@ private fun deliverableSummary(page: JSONObject, workspace: String, actor: Strin
         require(scoped(item) && status in setOf("draft", "published"))
         val plan = UUID.fromString(item.getString("plan_id"))
         var line = (item.get("title") as String) + " · $status · plan $plan"
-        if (item.has("steps_total")) {
+        if (listOf("steps_total", "steps_succeeded", "steps_failed", "steps_skipped").any { item.has(it) }) {
             val total = item.get("steps_total") as Int
             val passed = item.get("steps_succeeded") as Int
             require(total in 1..50 && passed in 0..total)
             line += " · $passed of $total linked steps succeeded"
+            if (item.has("steps_failed") || item.has("steps_skipped")) {
+                val failed = item.get("steps_failed") as Int
+                val skipped = item.get("steps_skipped") as Int
+                require(failed in 0..total && skipped in 0..total && passed + failed + skipped == total)
+                line += " · $failed failed · $skipped skipped"
+            }
         }
         if (status == "published") {
             val receipt = item.getString("publication_receipt_digest")

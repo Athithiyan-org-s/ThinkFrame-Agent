@@ -146,3 +146,38 @@ def test_compatibility_review_escapes_titles_and_checks_identity(service):
         deliverable_review(page, WORKSPACE, OWNER, OBJECTIVE, 3)
     rows.clear()
     assert "No recent results" in deliverable_review(api.post(PATH, json=QUERY).json(), WORKSPACE, OWNER, OBJECTIVE, 3)
+
+
+@pytest.mark.parametrize("status", ["skipped", "failed", "completed"])
+def test_each_status_needs_matching_step_and_synthesis_evidence(service, status):
+    from fastapi import HTTPException
+    from web_ai import deliverable_review
+
+    api, rows, *_ = service
+    summary, step = (row["content"] for row in rows)
+    detail = summary["deliverable_outcomes"][0]
+    success = status == "completed"
+    summary.update(steps_succeeded=int(success), execution_complete=success)
+    detail.update(step_status=status, success=success)
+    step.update(step_status=status, success=success)
+    page = api.post(PATH, json=QUERY).json()
+    item = page["items"][0]
+    failed, skipped = int(status == "failed"), int(status == "skipped")
+    assert (item["steps_failed"], item["steps_skipped"]) == (failed, skipped)
+    assert "content" not in item and "step_status" not in item
+    assert f"{failed} failed · {skipped} skipped" in deliverable_review(page, WORKSPACE, OWNER, OBJECTIVE, 3)
+    item["steps_skipped"] = True
+    with pytest.raises(HTTPException):
+        deliverable_review(page, WORKSPACE, OWNER, OBJECTIVE, 3)
+    detail.update(step_status="completed" if not success else "failed")
+    assert "steps_total" not in api.post(PATH, json=QUERY).json()["items"][0]
+    step["step_status"] = detail["step_status"]
+    assert "steps_skipped" not in api.post(PATH, json=QUERY).json()["items"][0]
+
+
+def test_legacy_or_missing_status_cannot_invent_skip_counts(service):
+    api, rows, *_ = service
+    old = api.post(PATH, json=QUERY).json()["items"][0]
+    assert old["steps_total"] == 1 and "steps_skipped" not in old and "steps_failed" not in old
+    rows[1]["content"]["step_status"] = "failed"
+    assert "steps_total" not in api.post(PATH, json=QUERY).json()["items"][0]

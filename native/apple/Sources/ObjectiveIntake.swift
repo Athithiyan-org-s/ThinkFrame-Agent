@@ -5,7 +5,7 @@ private struct DeliverablePage: Decodable {
         let workspace_id, actor_id, objective_id, plan_id: UUID
         let title, status: String
         let publication_receipt_digest: String?
-        let steps_succeeded, steps_total: Int?
+        let steps_succeeded, steps_total, steps_failed, steps_skipped: Int?
     }
     let workspace_id, actor_id, objective_id: UUID
     let version: Int
@@ -26,10 +26,16 @@ private struct DeliverablePage: Decodable {
             guard item.workspace_id == workspace_id, item.actor_id == actor_id, item.objective_id == objective_id,
                   ["published", "draft"].contains(item.status) else { throw APIError.invalidResponse }
             var line = item.title + " · " + item.status + " · plan " + item.plan_id.uuidString
-            if let total = item.steps_total {
-                guard (1...50).contains(total), let passed = item.steps_succeeded,
+            if item.steps_total != nil || item.steps_succeeded != nil || item.steps_failed != nil || item.steps_skipped != nil {
+                guard let total = item.steps_total, (1...50).contains(total), let passed = item.steps_succeeded,
                       (0...total).contains(passed) else { throw APIError.invalidResponse }
                 line += " · \(passed) of \(total) linked steps succeeded"
+                if item.steps_failed != nil || item.steps_skipped != nil {
+                    guard let failed = item.steps_failed, let skipped = item.steps_skipped,
+                          (0...total).contains(failed), (0...total).contains(skipped),
+                          passed + failed + skipped == total else { throw APIError.invalidResponse }
+                    line += " · \(failed) failed · \(skipped) skipped"
+                }
             }
             if item.status == "published" {
                 guard let receipt = item.publication_receipt_digest, receipt.utf8.count == 64,

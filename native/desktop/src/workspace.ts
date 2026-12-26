@@ -232,10 +232,16 @@ function objectiveIntake(){
             if(!scoped(item)||typeof item.title!=="string"||typeof item.plan_id!=="string"||
               !["draft","published"].includes(item.status))throw Error();
             let line=item.title+" · "+item.status+" · plan "+item.plan_id;
-            if(item.steps_total!==undefined){
+            if([item.steps_total,item.steps_succeeded,item.steps_failed,item.steps_skipped].some(n=>n!==undefined)){
               if(!Number.isInteger(item.steps_total)||!Number.isInteger(item.steps_succeeded)||
-                item.steps_succeeded<0||item.steps_succeeded>item.steps_total||item.steps_total>50)throw Error();
+                item.steps_succeeded<0||item.steps_succeeded>item.steps_total||item.steps_total<1||item.steps_total>50)throw Error();
               line+=" · "+item.steps_succeeded+" of "+item.steps_total+" linked steps succeeded";
+              if(item.steps_failed!==undefined||item.steps_skipped!==undefined){
+                if(!Number.isInteger(item.steps_failed)||!Number.isInteger(item.steps_skipped)||
+                  item.steps_failed<0||item.steps_skipped<0||
+                  item.steps_succeeded+item.steps_failed+item.steps_skipped!==item.steps_total)throw Error();
+                line+=" · "+item.steps_failed+" failed · "+item.steps_skipped+" skipped";
+              }
             }
             if(item.status==="published"){
               if(!/^[a-f0-9]{64}$/.test(item.publication_receipt_digest))throw Error();

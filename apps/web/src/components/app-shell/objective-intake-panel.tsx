@@ -500,6 +500,7 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
 
 type ObjectiveArtifact = {
   plan_id: string; version: number; content_digest: string; steps_total?: number; steps_succeeded?: number;
+  steps_failed?: number; steps_skipped?: number;
   id: string; title: string; status: string; content: unknown; created_at: string; receipt?: string };
 
 function ObjectiveResults({ workspace, objective, version }: { workspace: string; objective: string; version: number }) {
@@ -553,7 +554,9 @@ function ObjectiveResults({ workspace, objective, version }: { workspace: string
     {items?.map(item => <details key={item.id}>
       <summary>{item.title} · {item.status} · {new Date(item.created_at).toLocaleString()}</summary>
       <p>Plan <code>{item.plan_id}</code> · result version {item.version}</p>
-      {item.steps_total !== undefined && <p>{item.steps_succeeded} of {item.steps_total} linked steps succeeded.</p>}
+      {item.steps_total !== undefined && <p>{item.steps_succeeded} of {item.steps_total} linked steps succeeded.
+        {item.steps_failed !== undefined && <> {item.steps_failed} failed · {item.steps_skipped} skipped.</>}
+      </p>}
       <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
         {JSON.stringify(item.content, null, 2)}
       </pre>
@@ -581,7 +584,7 @@ function ObjectiveRun({ workspace, objective, version }: { workspace: string; ob
   async function send(operation: 'read' | 'submit' | 'cancel') {
     if (active.current) return;
     if (operation === 'submit' && !window.confirm(
-      'Authorize one autonomous run for revision ' + version + ' using available agent tools?'
+      'Authorize one autonomous run for revision ' + version + ' using available agent tools? Unavailable optional work and its dependents will be skipped.'
     )) return;
     const controller = new AbortController();
     active.current = controller;

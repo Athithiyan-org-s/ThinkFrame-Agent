@@ -7,6 +7,15 @@ const headers = { 'Cache-Control': 'no-store' };
 const unavailable = (status: number) =>
   Response.json({ error: 'Objective results unavailable' }, { status, headers });
 
+function validCounts(row: Record<string, unknown>) {
+  const { steps_total: total, steps_succeeded: passed, steps_failed: failed, steps_skipped: skipped } = row;
+  const count = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 50;
+  if (failed === undefined && skipped === undefined && total === undefined && passed === undefined) return true;
+  if (!count(total) || !total || !count(passed) || passed > total) return false;
+  if (failed === undefined && skipped === undefined) return true;
+  return count(failed) && count(skipped) && passed + failed + skipped === total;
+}
+
 export async function POST(request: Request) {
   if (!configuredSameOrigin(request, process.env.NEXT_PUBLIC_APP_URL)) return unavailable(403);
   if (request.headers.get('content-type')?.split(';')[0]?.trim() !== 'application/json')
@@ -52,15 +61,15 @@ export async function POST(request: Request) {
       return Response.json({ id: receipt.artifact_id, receipt: receipt.receipt_digest }, { headers });
     }
     const value = JSON.parse(await boundedText(response, 1024 * 1024));
-    if (!Array.isArray(value) || value.length > 50 || value.some(row => !row || row.actor_id !== user.id ||
+    if (!Array.isArray(value) || value.length > 50 || value.some(row => !row || !validCounts(row) || row.actor_id !== user.id ||
         row.workspace_id !== command.workspace_id || row.objective_id !== command.objective_id ||
         typeof row.id !== 'string' || typeof row.title !== 'string' || typeof row.plan_id !== 'string' ||
         !Number.isSafeInteger(row.version) || typeof row.content_digest !== 'string' ||
         !/^[a-f0-9]{64}$/.test(row.content_digest) || !['draft', 'published'].includes(row.status) ||
         (row.status === 'published' && !/^[a-f0-9]{64}$/.test(row.publication_receipt_digest)))) return unavailable(502);
     return Response.json(value.map(({ id, title, status, content, created_at, plan_id, version,
-      content_digest, steps_total, steps_succeeded, publication_receipt_digest }) => ({
-      id, title, status, content, created_at, plan_id, version, content_digest, steps_total, steps_succeeded,
+      content_digest, steps_total, steps_succeeded, steps_failed, steps_skipped, publication_receipt_digest }) => ({
+      id, title, status, content, created_at, plan_id, version, content_digest, steps_total, steps_succeeded, steps_failed, steps_skipped,
       receipt: publication_receipt_digest,
     })), { headers });
   } catch {

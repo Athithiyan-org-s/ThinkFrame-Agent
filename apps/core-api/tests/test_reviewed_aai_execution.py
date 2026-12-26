@@ -83,6 +83,7 @@ def test_no_unversioned_fallback_or_foreign_receipt(service, change):
     ({"job_state": "succeeded", "execution_success": True}, "review execution outcome"),
     ({"job_state": "succeeded", "execution_status": "executed", "execution_success": 1}, "review execution outcome"),
     ({"job_state": "succeeded", "execution_status": "executed", "execution_success": True}, "execution succeeded"),
+    ({"job_state": "succeeded", "execution_status": "executed", "execution_success": False}, "execution incomplete"),
     ({"objective_version": None, "job_state": "succeeded", "execution_status": "executed",
       "execution_success": True}, "revision unconfirmed · review execution outcome"),
 ])

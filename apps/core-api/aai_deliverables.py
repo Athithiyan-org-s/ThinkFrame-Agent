@@ -41,7 +41,7 @@ class Artifact(BaseModel):
         return sha256(f"{self.id}:{self.content_digest}:{self.version}".encode()).hexdigest()
 
 
-def linked_steps(final: Artifact, visible: dict[UUID, Artifact]) -> int | None:
+def linked_steps(final: Artifact, visible: dict[UUID, Artifact]) -> dict[str, int] | None:
     """Only count successes backed by distinct visible step receipts in this plan.
 
     Older syntheses and truncated pages can lack references. Never treat a
@@ -57,7 +57,7 @@ def linked_steps(final: Artifact, visible: dict[UUID, Artifact]) -> int | None:
             or len(outcomes) != total or type(content.get("steps_succeeded")) is not int):
         return None
     seen = set()
-    successes = 0
+    successes = skipped = classified = 0
     for outcome in outcomes:
         if not isinstance(outcome, dict) or type(outcome.get("success")) is not bool:
             return None
@@ -72,11 +72,26 @@ def linked_steps(final: Artifact, visible: dict[UUID, Artifact]) -> int | None:
                 or step.content.get("step_id") != step.step_id
                 or step.content.get("success") is not outcome["success"]):
             return None
+        if "step_status" in outcome or "step_status" in step.content:
+            status = outcome.get("step_status")
+            if (status not in ("completed", "failed", "skipped")
+                    or step.content.get("step_status") != status
+                    or (status == "completed") != outcome["success"]):
+                return None
+            classified += 1
+            skipped += int(status == "skipped")
         seen.add(step.step_id)
         successes += int(outcome["success"])
     if content["steps_succeeded"] != successes or content.get("execution_complete") is not (successes == total):
         return None
-    return successes
+    # Earlier syntheses recorded success only. Do not infer which of their
+    # unsuccessful steps ran, or mix receipts from different formats.
+    if classified not in (0, total):
+        return None
+    counts = {"steps_succeeded": successes, "steps_total": total}
+    if classified:
+        counts.update(steps_skipped=skipped, steps_failed=total - successes - skipped)
+    return counts
 
 
 def project(rows: list[Artifact], *, details=False):
@@ -86,7 +101,7 @@ def project(rows: list[Artifact], *, details=False):
         item = row.model_dump(mode="json", exclude={"content", "step_id", "deliverable_id"})
         linked = linked_steps(row, visible)
         if linked is not None:
-            item.update(steps_succeeded=linked, steps_total=row.content["steps_total"])
+            item.update(linked)
         if details:
             item["content"] = row.content
         result.append(item)
@@ -171,6 +186,8 @@ def run_summary(row, workspace, actor, objective_id, request_id):
                 label = "capability unavailable"
             elif version and row.get("execution_status") == "executed" and row.get("execution_success") is True:
                 label = "execution succeeded"
+            elif version and row.get("execution_status") == "executed" and row.get("execution_success") is False:
+                label = "execution incomplete"
             else:
                 label = "review execution outcome"
         elif state in ("queued", "running") and row.get("cancel_requested") is True:

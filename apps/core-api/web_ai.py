@@ -136,11 +136,17 @@ def deliverable_review(value, workspace, actor, objective, version):
         if item.get("status") not in ("draft", "published") or not isinstance(item.get("title"), str):
             bad_core()
         label = item["title"] + " · " + item["status"] + " · plan " + plan
-        if "steps_total" in item:
-            total, passed = item["steps_total"], item.get("steps_succeeded")
-            if type(total) is not int or type(passed) is not int or not 0 <= passed <= total <= 50:
+        if "steps_total" in item or "steps_succeeded" in item or "steps_failed" in item or "steps_skipped" in item:
+            total, passed = item.get("steps_total"), item.get("steps_succeeded")
+            if type(total) is not int or type(passed) is not int or not 1 <= total <= 50 or not 0 <= passed <= total:
                 bad_core()
             label += f" · {passed} of {total} linked steps succeeded"
+            if "steps_failed" in item or "steps_skipped" in item:
+                failed, skipped = item.get("steps_failed"), item.get("steps_skipped")
+                if (type(failed) is not int or type(skipped) is not int or min(failed, skipped) < 0
+                        or passed + failed + skipped != total):
+                    bad_core()
+                label += f" · {failed} failed · {skipped} skipped"
         if item["status"] == "published":
             receipt = item.get("publication_receipt_digest")
             if not isinstance(receipt, str) or not re.fullmatch("[a-f0-9]{64}", receipt):

@@ -66,3 +66,19 @@ it('requires reviewed content and version before contacting Core', async () => {
   expect((await send({ ...publish, version: true })).status).toBe(400);
   expect(fetcher).not.toHaveBeenCalled();
 });
+
+it('keeps skipped work separate from failures and preserves legacy counts', async () => {
+  fetcher.mockResolvedValueOnce(Response.json([row, { ...row, id: 'second', steps_skipped: 1, steps_failed: 0 }]));
+  const [prior, current] = await (await send()).json();
+  expect(prior).not.toHaveProperty('steps_skipped');
+  expect(current).toMatchObject({ steps_succeeded: 2, steps_total: 3, steps_skipped: 1, steps_failed: 0 });
+});
+
+it.each([
+  { steps_total: 0 }, { steps_total: 51 }, { steps_succeeded: 4 }, { steps_succeeded: false },
+  { steps_skipped: 1 }, { steps_failed: 1 }, { steps_skipped: 1, steps_failed: 1 },
+  { steps_skipped: -1, steps_failed: 2 }, { steps_skipped: true, steps_failed: 0 },
+])('rejects inconsistent linked counts %j', async fields => {
+  fetcher.mockResolvedValueOnce(Response.json([{ ...row, ...fields }]));
+  expect((await send()).status).toBe(502);
+});
