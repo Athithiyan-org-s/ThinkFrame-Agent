@@ -20,6 +20,9 @@ type Intake = {
   reference_choices?: {label: string; reference: string}[]; reference_notice?: string;
   tool_run_blocker?: string | null;
   tool_review?: {
+    activity?: { plan: string; summary: string; usage: string; timing: string; steps: string[]; events: string[] };
+    results?: { id: string; plan: string; title: string; status: string; answer: string; digest: string;
+      version: number; publishable: boolean; receipt: string | null }[];
     capacity: string; summary: string; timeline?: string[]; receipt?: string; blocker?: string; steps: string[];
     owner: boolean; permissions: { name: string; active: boolean; label: string }[];
     digest?: string; request_id?: string; request_version?: number;
@@ -719,6 +722,27 @@ function ToolRunReview({ review, version, send }: {
   return <>
     {review.receipt && <p role="status">{review.receipt}</p>}
     <p role="status">{review.summary}</p>
+    {review.activity && <section aria-label="Current execution">
+      <p>{review.activity.summary}</p>
+      <details>
+        <summary>Assignments and resource use</summary>
+        <p>Plan <code>{review.activity.plan}</code></p>
+        <p>{review.activity.timing}</p>
+        <p>{review.activity.usage}</p>
+        <ol>{review.activity.steps.map(step => <li key={step}>{step}</li>)}</ol>
+        <h4>Queue history</h4>
+        <ol>{review.activity.events.map((event, i) => <li key={i}>{event}</li>)}</ol>
+      </details>
+    </section>}
+    {review.results?.map(item => <article key={item.id} style={{ overflowWrap: 'anywhere' }}>
+      <h4>{item.title} · {item.status}</h4>
+      <p style={{ whiteSpace: 'pre-wrap' }}>{item.answer}</p>
+      {item.receipt && <p>Publication receipt <code>{item.receipt}</code></p>}
+      {item.publishable && <button type="button" onClick={() => change(
+        'Publish this result in the workspace for revision ' + version + '?', 'publish_tool_result',
+        { artifact_id: item.id, plan_id: item.plan, artifact_version: item.version, digest: item.digest }
+      )}>Publish this result</button>}
+    </article>)}
     {review.timeline && <ol aria-label="Sandbox step history">
       {review.timeline.map(event => <li key={event}>{event}</li>)}
     </ol>}

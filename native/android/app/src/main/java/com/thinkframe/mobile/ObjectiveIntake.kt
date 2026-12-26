@@ -87,6 +87,34 @@ private fun ToolReviewControls(review: JSONObject?, version: Int, enabled: Boole
     if (review == null) return
     if (!review.isNull("receipt")) Text(review.getString("receipt"))
     Text(review.getString("summary"))
+    review.optJSONObject("activity")?.let { activity ->
+        var expanded by remember(review) { mutableStateOf(false) }
+        Text(activity.getString("summary"))
+        TextButton({ expanded = !expanded }) { Text(if (expanded) "Hide activity" else "Assignments and resource use") }
+        if (expanded) {
+            Text("Plan " + activity.getString("plan"))
+            Text(activity.getString("timing"))
+            Text(activity.getString("usage"))
+            val tasks = activity.getJSONArray("steps")
+            for (i in 0 until tasks.length()) Text(tasks.getString(i))
+            Text("Queue history")
+            val history = activity.getJSONArray("events")
+            for (i in 0 until history.length()) Text(history.getString(i))
+        }
+    }
+    for (item in review.optJSONArray("results").objects()) {
+        Text(item.getString("title") + " · " + item.getString("status"))
+        SelectionContainer { Text(item.getString("answer")) }
+        if (!item.isNull("receipt")) {
+            SelectionContainer { Text("Publication receipt " + item.getString("receipt")) }
+        } else if (item.getBoolean("publishable")) {
+            Button({
+                decision = ToolDecision("Publish this result in the workspace for revision $version", "publish_tool_result",
+                    JSONObject().put("artifact_id", item.getString("id")).put("plan_id", item.getString("plan"))
+                        .put("artifact_version", item.getInt("version")).put("digest", item.getString("digest")))
+            }, enabled = enabled) { Text("Publish this result") }
+        }
+    }
     review.optJSONArray("timeline")?.let { events ->
         for (index in 0 until events.length()) Text(events.getString(index))
     }

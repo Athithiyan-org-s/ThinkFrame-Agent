@@ -226,6 +226,18 @@ private struct IntakeSnapshot: Decodable {
             let label, name: String
             let active: Bool
         }
+        struct Activity: Decodable {
+            let plan, summary, usage, timing: String
+            let steps, events: [String]
+        }
+        struct Output: Decodable, Identifiable {
+            let id, plan, title, status, answer, digest: String
+            let receipt: String?
+            let version: Int
+            let publishable: Bool
+        }
+        let activity: Activity?
+        let results: [Output]?
         let summary, capacity: String
         let timeline: [String]?
         let steps: [String]
@@ -273,6 +285,32 @@ private struct ToolReviewControls: View {
             if let review {
                 if let receipt = review.receipt { Text(verbatim: receipt) }
                 Text(verbatim: review.summary)
+                if let activity = review.activity {
+                    Text(verbatim: activity.summary)
+                    DisclosureGroup("Assignments and resource use") {
+                        Text(verbatim: "Plan " + activity.plan)
+                        Text(verbatim: activity.timing)
+                        Text(verbatim: activity.usage)
+                        ForEach(activity.steps, id: \.self) { Text(verbatim: $0) }
+                        Text("Queue history").font(.headline)
+                        ForEach(activity.events.indices, id: \.self) { Text(verbatim: activity.events[$0]) }
+                    }
+                }
+                ForEach(review.results ?? []) { item in
+                    VStack(alignment: .leading) {
+                        Text(verbatim: item.title + " · " + item.status).font(.headline)
+                        Text(verbatim: item.answer).textSelection(.enabled)
+                        if let receipt = item.receipt {
+                            Text(verbatim: "Publication receipt " + receipt).font(.footnote).textSelection(.enabled)
+                        } else if item.publishable {
+                            Button("Publish this result") {
+                                decision = Decision(label: "Publish this result in the workspace for revision " + String(version),
+                                    operation: "publish_tool_result", values: ["plan_id": item.plan,
+                                        "artifact_id": item.id, "artifact_version": item.version, "digest": item.digest])
+                            }
+                        }
+                    }
+                }
                 ForEach(review.timeline ?? [], id: \.self) { event in
                     Text(verbatim: event).font(.footnote)
                 }

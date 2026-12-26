@@ -2094,8 +2094,9 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             if targets:
                 body["source_assignments"] = [values[key] for key in targets]
             body.update(request_id=uid(values['request_id']), version=integer(values['version'], 1, 16), intake=contract)
-        elif operation in ('review_tools', 'queue_tools', 'stop_tools', 'tool_permission'):
+        elif operation in ('review_tools', 'queue_tools', 'stop_tools', 'tool_permission', 'publish_tool_result'):
             fields = {'review_tools': (), 'queue_tools': ('digest', 'confirm'),
+                      'publish_tool_result': ('artifact_id', 'plan_id', 'artifact_version', 'digest', 'confirm'),
                       'stop_tools': ('request_id', 'request_version', 'confirm'),
                       'tool_permission': ('capability', 'enabled', 'confirm')}
             exact(values, 'op', 'id', 'version', *fields[operation])
@@ -2106,6 +2107,9 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 body['confirmed'] = True
             if operation == 'queue_tools':
                 body['digest'] = values['digest']
+            elif operation == 'publish_tool_result':
+                body.update(artifact_id=uid(values['artifact_id']), plan_id=uid(values['plan_id']),
+                            artifact_version=integer(values['artifact_version'], 1, 100), digest=values['digest'])
             elif operation == 'stop_tools':
                 body.update(request_id=uid(values['request_id']), request_version=integer(values['request_version'], 1, 16))
             elif operation == 'tool_permission':
@@ -2238,6 +2242,22 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         if result.get('tool_review'):
             review = record(result['tool_review'])
             content += '<h3>Sandbox run</h3><p>' + e(review['summary']) + '</p><p>' + e(review['capacity']) + '</p>'
+            if review.get('activity'):
+                activity = record(review['activity'])
+                content += '<p>' + e(activity['summary']) + '</p><details><summary>Assignments and resource use</summary>'
+                content += '<p>Plan ' + e(activity['plan']) + '</p><p>' + e(activity['timing']) + '</p><p>' + e(activity['usage']) + '</p>'
+                content += listing([e(step) for step in activity['steps']]) + '<h4>Queue history</h4>'
+                content += listing([e(event) for event in activity['events']]) + '</details>'
+            for item in rows(review.get('results', []), 13):
+                content += '<article><h4>' + e(item['title']) + ' · ' + e(item['status']) + '</h4><pre>' + e(item['answer']) + '</pre>'
+                if item.get('receipt'):
+                    content += '<p>Publication receipt <code>' + e(item['receipt']) + '</code></p>'
+                elif item.get('publishable') is True:
+                    fields = (fields_for('publish_tool_result') + with_version + hidden('artifact_id', item['id'])
+                              + hidden('plan_id', item['plan']) + hidden('artifact_version', str(item['version']))
+                              + hidden('digest', item['digest']) + confirm('Publish this result in the workspace'))
+                    content += action(request, path, fields, 'Publish this result')
+                content += '</article>'
             if review.get('timeline'):
                 content += '<ol aria-label="Sandbox step history">' + ''.join(
                     '<li>' + e(event) + '</li>' for event in review['timeline']) + '</ol>'

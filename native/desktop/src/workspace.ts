@@ -270,14 +270,36 @@ function objectiveIntake(){
         const review=response.tool_review;
         tools.replaceChildren();
         text(tools,review.summary);
+        if(review.activity){
+          const activity=review.activity;
+          text(tools,activity.summary);
+          const log=document.createElement("details");
+          tools.append(log);
+          text(log,"Assignments and resource use","summary");
+          text(log,"Plan "+activity.plan);
+          text(log,activity.timing);
+          text(log,activity.usage);
+          for(const step of activity.steps)text(log,step);
+          text(log,"Queue history","h4");
+          for(const event of activity.events)text(log,event);
+        }
+        for(const item of review.results??[]){
+          const article=document.createElement("article");
+          tools.append(article);
+          text(article,item.title+" · "+item.status,"h4");
+          text(article,item.answer,"pre");
+          if(item.receipt)text(article,"Publication receipt "+item.receipt);
+          else if(item.publishable===true)change("Publish this result in the workspace","publish_tool_result",
+            {artifact_id:item.id,artifact_version:item.version,plan_id:item.plan,digest:item.digest},article);
+        }
         for(const event of review.timeline??[])text(tools,event);
         text(tools,review.capacity);
         if(review.receipt)text(tools,review.receipt);
         if(review.blocker)text(tools,review.blocker);
         text(tools,"Unavailable optional work and its dependents may be skipped.");
         for(const step of review.steps)text(tools,step,"pre");
-        function change(label:string,op:string,values:Row){
-          button(tools,label,async()=>{
+        function change(label:string,op:string,values:Row,parent:HTMLElement=tools){
+          button(parent,label,async()=>{
             if(!sameObjective()||!window.confirm(label+"?"))return;
             tools.replaceChildren();
             await inspectRun(op,{confirmed:true,...values});
