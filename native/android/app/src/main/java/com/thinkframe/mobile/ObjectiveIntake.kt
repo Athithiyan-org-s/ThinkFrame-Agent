@@ -76,6 +76,52 @@ private fun deliverableSummary(page: JSONObject, workspace: String, actor: Strin
 
 private fun label(value: String) = value.replace('_', ' ')
 
+private data class ToolDecision(val label: String, val operation: String, val fields: JSONObject)
+
+@Composable
+private fun ToolReviewControls(review: JSONObject?, version: Int, enabled: Boolean, send: (String, JSONObject) -> Unit) {
+    var decision by remember(review, version) { mutableStateOf<ToolDecision?>(null) }
+    Button({ send("review_tools", JSONObject().put("version", version)) }, enabled = enabled) {
+        Text(if (review == null) "Review sandbox run" else "Refresh sandbox run")
+    }
+    if (review == null) return
+    if (!review.isNull("receipt")) Text(review.getString("receipt"))
+    Text(review.getString("summary"))
+    Text(review.getString("capacity"))
+    if (!review.isNull("blocker")) Text(review.getString("blocker"))
+    Text("Unavailable optional work and dependent steps may be skipped.")
+    val steps = review.getJSONArray("steps")
+    for (index in 0 until steps.length()) SelectionContainer { Text(steps.getString(index)) }
+    for (permission in review.getJSONArray("permissions").objects()) {
+        Text(permission.getString("label"))
+        if (review.getBoolean("owner")) {
+            val active = permission.getBoolean("active")
+            val tool = permission.getString("name")
+            val action = (if (active) "Revoke " else "Allow for one hour · ") + tool + " across this workspace"
+            Button({
+                decision = ToolDecision(action, "tool_permission", JSONObject().put("capability", tool).put("enabled", !active))
+            }, enabled = enabled) { Text(action) }
+        }
+    }
+    if (review.has("digest")) Button({
+        decision = ToolDecision("Authorize one run of these operations for revision $version", "queue_tools",
+            JSONObject().put("digest", review.getString("digest")))
+    }, enabled = enabled) { Text("Queue tool run") }
+    if (review.has("request_id")) Button({
+        val revision = review.getInt("request_version")
+        decision = ToolDecision("Stop the tool run for revision $revision", "stop_tools",
+            JSONObject().put("request_id", review.getString("request_id")).put("request_version", revision))
+    }, enabled = enabled) { Text("Cancel tool run") }
+    decision?.let { action ->
+        AlertDialog(onDismissRequest = { decision = null }, title = { Text(action.label + "?") },
+            confirmButton = { Button({
+                decision = null
+                send(action.operation, action.fields.put("version", version).put("confirmed", true))
+            }, enabled = enabled) { Text("Confirm") } },
+            dismissButton = { Button({ decision = null }) { Text("Back") } })
+    }
+}
+
 @Composable
 fun ObjectiveIntake(api: NativeApi, workspace: String) {
     val scope = rememberCoroutineScope()
@@ -548,6 +594,10 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                     (prior.optJSONObject("intake")?.optString("instructions") ?: "Unavailable"))
             val contract = retained.optJSONObject("intake")
             var revision by remember(id, version) { mutableStateOf(contract?.toString(2).orEmpty()) }
+            if (contract != null && state in setOf("ready_for_planning", "clarification_required")) {
+                ToolReviewControls(retained.optJSONObject("tool_review"), version,
+                    !pending && revision == contract.toString(2) && answers.values.none { it.isNotEmpty() }, ::send)
+            }
             if (contract != null && state in setOf("ready_for_planning", "clarification_required")) {
                 retained.optJSONObject("evidence_review")?.let { review ->
                     val sources = review.getJSONArray("sources").objects()

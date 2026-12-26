@@ -2094,6 +2094,24 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             if targets:
                 body["source_assignments"] = [values[key] for key in targets]
             body.update(request_id=uid(values['request_id']), version=integer(values['version'], 1, 16), intake=contract)
+        elif operation in ('review_tools', 'queue_tools', 'stop_tools', 'tool_permission'):
+            fields = {'review_tools': (), 'queue_tools': ('digest', 'confirm'),
+                      'stop_tools': ('request_id', 'request_version', 'confirm'),
+                      'tool_permission': ('capability', 'enabled', 'confirm')}
+            exact(values, 'op', 'id', 'version', *fields[operation])
+            body['version'] = integer(values['version'], 1, 16)
+            if operation != 'review_tools':
+                if values['confirm'] != 'yes':
+                    invalid()
+                body['confirmed'] = True
+            if operation == 'queue_tools':
+                body['digest'] = values['digest']
+            elif operation == 'stop_tools':
+                body.update(request_id=uid(values['request_id']), request_version=integer(values['request_version'], 1, 16))
+            elif operation == 'tool_permission':
+                if values['enabled'] not in ('yes', 'no'):
+                    invalid()
+                body.update(capability=values['capability'], enabled=values['enabled'] == 'yes')
         elif operation == 'choose_release_note':
             exact(values, 'op', 'id', 'request_id', 'version', 'anchor', 'digest', 'replay_id', 'revision', 'choice')
             if values['choice'] not in ('attach', 'remove'):
@@ -2216,6 +2234,31 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             result['state'].replace('_', ' ')) + ' · revision ' + str(version) + '</p>'
         if result['state'] in ('ready_for_planning', 'clarification_required'):
             content += action(request, path, fields_for('deliverables') + with_version, 'Review recent results across plans')
+            content += action(request, path, fields_for('review_tools') + with_version, 'Review sandbox run')
+        if result.get('tool_review'):
+            review = record(result['tool_review'])
+            content += '<h3>Sandbox run</h3><p>' + e(review['summary']) + '</p><p>' + e(review['capacity']) + '</p>'
+            if review.get('receipt'):
+                content += '<p role="status">' + e(review['receipt']) + '</p>'
+            if review.get('blocker'):
+                content += '<p>' + e(review['blocker']) + '</p>'
+            content += '<p>Saved inputs by step. Unavailable optional work and its dependents may be skipped.</p>'
+            for step in review['steps']:
+                content += '<pre>' + e(step) + '</pre>'
+            for permission in rows(review['permissions'], 3):
+                content += '<p>' + e(permission['label']) + '</p>'
+                if review['owner']:
+                    label = 'Revoke for future workspace runs' if permission['active'] else 'Allow for one hour across this workspace'
+                    content += action(request, path, fields_for('tool_permission') + with_version
+                                      + hidden('enabled', 'no' if permission['active'] else 'yes')
+                                      + hidden('capability', permission['name']) + confirm(label), 'Change permission')
+            if review.get('digest'):
+                content += action(request, path, fields_for('queue_tools') + with_version + hidden('digest', review['digest'])
+                                  + confirm('Authorize these saved operations once on revision ' + str(version)), 'Queue tool run')
+            if review.get('request_id'):
+                content += action(request, path, fields_for('stop_tools') + with_version
+                                  + hidden('request_id', review['request_id']) + hidden('request_version', str(review['request_version']))
+                                  + confirm('Stop this tool run. Saved results remain available.'), 'Cancel tool run')
         if operation == 'deliverables':
             if integer(values['version'], 1, 16) != version:
                 raise HTTPException(409, 'Review the current revision')

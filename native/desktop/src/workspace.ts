@@ -261,6 +261,37 @@ function objectiveIntake(){
       });
     }
     if(["ready_for_planning","clarification_required"].includes(result.state)){
+      const tools=document.createElement("div");
+      view.append(tools);
+      async function inspectRun(operation="review_tools",fields:Row={}){
+        if(!sameObjective())return;
+        const response=await request(operation,{version:result.version,...fields});
+        if(!sameObjective()||response.version!==result.version||!response.tool_review)return;
+        const review=response.tool_review;
+        tools.replaceChildren();
+        text(tools,review.summary);
+        text(tools,review.capacity);
+        if(review.receipt)text(tools,review.receipt);
+        if(review.blocker)text(tools,review.blocker);
+        text(tools,"Unavailable optional work and its dependents may be skipped.");
+        for(const step of review.steps)text(tools,step,"pre");
+        function change(label:string,op:string,values:Row){
+          button(tools,label,async()=>{
+            if(!sameObjective()||!window.confirm(label+"?"))return;
+            tools.replaceChildren();
+            await inspectRun(op,{confirmed:true,...values});
+          });
+        }
+        for(const permission of review.permissions){
+          text(tools,permission.label);
+          if(review.owner)change((permission.active?"Revoke ":"Allow for one hour · ")+permission.name+
+            " across this workspace","tool_permission",{capability:permission.name,enabled:!permission.active});
+        }
+        if(review.digest)change("Authorize one tool run for revision "+result.version,"queue_tools",{digest:review.digest});
+        if(review.request_id)change("Cancel tool run for revision "+review.request_version,"stop_tools",
+          {request_id:review.request_id,request_version:review.request_version});
+      }
+      button(view,"Review sandbox run",()=>inspectRun());
       const evidence=document.createElement("div");
       evidence.setAttribute("role","status");
       button(view,"Review recent results across plans",async()=>{

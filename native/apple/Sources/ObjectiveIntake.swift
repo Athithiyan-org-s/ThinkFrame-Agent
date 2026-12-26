@@ -221,6 +221,19 @@ private struct IntakeSnapshot: Decodable {
         let choice_version: Int?
         var id: String { key }
     }
+    struct ToolReview: Decodable {
+        struct Permission: Decodable {
+            let label, name: String
+            let active: Bool
+        }
+        let summary, capacity: String
+        let steps: [String]
+        let owner: Bool
+        let permissions: [Permission]
+        let digest, request_id, receipt, blocker: String?
+        let request_version: Int?
+    }
+    let tool_review: ToolReview?
     let release_notes: [ReleaseNote]?
     let release_notice: String?
     let shortlist_options: [[String: String]]?
@@ -237,6 +250,67 @@ private struct IntakeSnapshot: Decodable {
     let intake: Intake?
     let answers: [String: String]?
     let proposals: [Proposal]?
+}
+
+private struct ToolReviewControls: View {
+    let review: IntakeSnapshot.ToolReview?
+    let version: Int
+    let submit: (String, [String: Any]) -> Void
+
+    private struct Decision: Identifiable {
+        let id = UUID()
+        let label, operation: String
+        let values: [String: Any]
+    }
+    @State private var decision: Decision?
+
+    var body: some View {
+        Group {
+            Button(review == nil ? "Review sandbox run" : "Refresh sandbox run") {
+                submit("review_tools", ["version": version])
+            }
+            if let review {
+                if let receipt = review.receipt { Text(verbatim: receipt) }
+                Text(verbatim: review.summary)
+                Text(verbatim: review.capacity)
+                if let blocker = review.blocker { Text(verbatim: blocker) }
+                Text("Unavailable optional work and dependent steps may be skipped.")
+                ForEach(review.steps, id: \.self) { step in
+                    Text(verbatim: step).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+                }
+                ForEach(review.permissions, id: \.name) { permission in
+                    Text(verbatim: permission.label)
+                    if review.owner {
+                        let label = (permission.active ? "Revoke " : "Allow for one hour · ") + permission.name + " across this workspace"
+                        Button(label) {
+                            decision = Decision(label: label, operation: "tool_permission",
+                                values: ["capability": permission.name, "enabled": !permission.active])
+                        }
+                    }
+                }
+                if let digest = review.digest {
+                    Button("Queue tool run") {
+                        decision = Decision(label: "Authorize one run of the displayed operations for revision " + String(version),
+                                            operation: "queue_tools", values: ["digest": digest])
+                    }
+                }
+                if let request = review.request_id, let revision = review.request_version {
+                    Button("Cancel tool run", role: .destructive) {
+                        decision = Decision(label: "Stop the tool run for revision " + String(revision),
+                            operation: "stop_tools", values: ["request_id": request, "request_version": revision])
+                    }
+                }
+            }
+        }
+        .alert(item: $decision) { action in
+            Alert(title: Text(action.label + "?"), primaryButton: .default(Text("Confirm")) {
+                var values = action.values
+                values["version"] = version
+                values["confirmed"] = true
+                submit(action.operation, values)
+            }, secondaryButton: .cancel())
+        }
+    }
 }
 
 private struct EvidenceAssignments: View {
@@ -313,6 +387,11 @@ struct ObjectiveIntake: View {
                 dispatchControls(view, version: version)
                     .accessibilityHint("Checks the saved objective without running it or reserving capacity.")
                 Text(label(view.state ?? "unavailable") + " · revision " + String(version))
+                if view.state == "ready_for_planning" || view.state == "clarification_required" {
+                    ToolReviewControls(review: view.tool_review, version: version, submit: send)
+                        .id(view.id.uuidString + String(version))
+                        .disabled(revisionText != retainedContract || answers.values.contains { !$0.isEmpty })
+                }
                 if let notice = view.release_notice { Text(notice) }
                 if let notes = view.release_notes, !notes.isEmpty {
                     Text("Save a note for review. You can attach it to an eligible local task before approving the exact prompt. Neither action starts work.")

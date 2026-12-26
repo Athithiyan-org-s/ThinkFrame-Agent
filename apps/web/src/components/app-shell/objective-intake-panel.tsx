@@ -19,6 +19,11 @@ type Intake = {
   shortlist_revision?: string; shortlist_notice?: string;
   reference_choices?: {label: string; reference: string}[]; reference_notice?: string;
   tool_run_blocker?: string | null;
+  tool_review?: {
+    capacity: string; summary: string; receipt?: string; blocker?: string; steps: string[];
+    owner: boolean; permissions: { name: string; active: boolean; label: string }[];
+    digest?: string; request_id?: string; request_version?: number;
+  };
   can_interpret?: boolean; can_continue_interpretation?: boolean;
   model_assessment?: { proposed_outputs?: object[]; state: string; model?: string };
   intake: { privacy?: string; continue_after_interpretation?: boolean; interpretation_only?: boolean; instructions: string; sources?: Source[]; missing_inputs: { id: string; question: string }[] } | null;
@@ -586,7 +591,15 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
             }
           }}>{operation === 'accept' ? 'Accept plan' : 'Reject plan'}</button>)}
       </details>)}
-      {open.state === 'ready_for_planning' &&
+      {['ready_for_planning', 'clarification_required'].includes(open.state) && <fieldset
+        disabled={busy || revisionText !== undefined || contract !== undefined || !!source.id || Object.values(answers).some(Boolean)}>
+        <legend>Sandbox run</legend>
+        <button type="button" onClick={() => void send('review_tools', { version: open.version })}>
+          {open.tool_review ? 'Refresh sandbox run' : 'Review saved tool inputs and permissions'}
+        </button>
+        {open.tool_review && <ToolRunReview review={open.tool_review} version={open.version} send={send} />}
+      </fieldset>}
+      {open.state === 'ready_for_planning' && !open.tool_review &&
         <ObjectiveRun blocker={open.tool_run_blocker} key={'run:' + workspace + ':' + id + ':' + open.version}
           workspace={workspace} objective={id} version={open.version} />}
       <LocalRoute planning={busy} propose={() => void send('propose', {
@@ -697,6 +710,36 @@ function ObjectiveResults({ workspace, objective, version }: { workspace: string
       {item.receipt && <p role="status">Publication receipt <code style={{ overflowWrap: 'anywhere' }}>{item.receipt}</code></p>}
     </details>)}
   </section>;
+}
+
+function ToolRunReview({ review, version, send }: {
+  review: NonNullable<Intake['tool_review']>; version: number;
+  send: (operation: string, fields: Record<string, unknown>) => Promise<void>;
+}) {
+  function change(message: string, operation: string, fields: Record<string, unknown>) {
+    if (window.confirm(message)) void send(operation, { ...fields, version, confirmed: true });
+  }
+  return <>
+    {review.receipt && <p role="status">{review.receipt}</p>}
+    <p>{review.summary}</p><p>{review.capacity}</p>
+    {review.blocker && <p>{review.blocker}</p>}
+    {review.steps.length > 0 && <p>Unavailable optional steps and their dependents may be skipped.</p>}
+    {review.steps.map((step, index) => <pre key={index} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{step}</pre>)}
+    {review.permissions.map(permission => <div key={permission.name}>
+      <p>{permission.label}</p>
+      {review.owner && <button type="button" onClick={() => change(
+        (permission.active ? 'Revoke ' : 'Allow for one hour · ') + permission.name + ' across this workspace?',
+        'tool_permission', { capability: permission.name, enabled: !permission.active },
+      )}>{permission.active ? 'Revoke workspace permission' : 'Allow across workspace for one hour'}</button>}
+    </div>)}
+    {review.digest && <button type="button" onClick={() => change(
+      'Authorize these operations once for saved revision ' + version + '?', 'queue_tools', { digest: review.digest },
+    )}>Queue tool run</button>}
+    {review.request_id && <button type="button" onClick={() => change(
+      'Stop the tool run for revision ' + review.request_version + '?', 'stop_tools',
+      { request_id: review.request_id, request_version: review.request_version },
+    )}>Cancel tool run</button>}
+  </>;
 }
 
 type RunState = {
