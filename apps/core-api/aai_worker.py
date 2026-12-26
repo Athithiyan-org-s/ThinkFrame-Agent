@@ -56,7 +56,8 @@ class AAIRPC(WorkerRPC):
     ``ExecutorIntegrations``, so no privileged RPC is forwarded to clients.
     """
 
-    _names = WorkerRPC._names | {"dispatch_aai_execution_requests", "aai_capacity_tick", "read_claimed_aai_objective"}
+    _names = WorkerRPC._names | {"dispatch_aai_execution_requests", "aai_capacity_tick", "read_claimed_aai_objective",
+                                   "manage_aai_capability_fence"}
 
     def __init__(self, client, worker_id):
         super().__init__(client)
@@ -64,6 +65,27 @@ class AAIRPC(WorkerRPC):
         # Without an operator-assigned physical host UUID, serialize the fleet.
         self.host = UUID(os.getenv("THINKFRAME_AAI_HOST_ID") or str(UUID(int=0)))
         self.lock = asyncio.Lock()
+
+    async def capability_fence(self, job, plan, resource, token, acquire):
+        from durable_worker import WorkerUnavailable
+        binding = WorkerStore.binding(job, self.worker_id)
+        try:
+            row = json.loads(await self("manage_aai_capability_fence", {
+                **binding, "p_plan": plan, "p_resource": resource,
+                "p_token": token, "p_acquire": acquire,
+            }))
+        except (WorkerUnavailable, ValueError, TypeError, RecursionError):
+            raise JobFailure("AAI_FENCE_UNCONFIRMED") from None
+        if (not isinstance(row, dict) or type(row.get("job_fence")) is not int
+                or (row.get("job_id"), row.get("worker_id"), row.get("job_fence")) !=
+                   (binding["p_id"], binding["p_worker"], binding["p_fence"])
+                or row.get("resource_id") != resource or row.get("execution_id") != plan):
+            raise JobFailure("AAI_FENCE_UNCONFIRMED")
+        if acquire and row.get("state") == "busy" and row.get("fence_id") is None:
+            return False
+        if row.get("state") != ("acquired" if acquire else "released") or row.get("fence_id") != token:
+            raise JobFailure("AAI_FENCE_UNCONFIRMED")
+        return True
 
     async def capacity(self, claim=False):
         from aai_capacity import sample_capacity
@@ -189,6 +211,11 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 raise JobFailure("AAI_LEASE_LOST")
 
         class OwnedIntegrations(ExecutorIntegrations):
+            async def capability_fence(self, plan, resource, token, acquire):
+                if acquire:
+                    await check_ownership()
+                return await rpc.capability_fence(job, plan, resource, token, acquire)
+
             async def record_execution_step(self, *args, **kwargs):
                 await check_ownership()
                 return await super().record_execution_step(*args, **kwargs)

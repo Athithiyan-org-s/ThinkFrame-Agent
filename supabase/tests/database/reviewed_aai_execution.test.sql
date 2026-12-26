@@ -14,6 +14,11 @@ declare
     target constant uuid := 'ec300000-0000-4000-8000-000000000003';
     stale constant uuid := 'ec300000-0000-4000-8000-000000000004';
     workspace uuid;
+    plan_key uuid := gen_random_uuid();
+    first_token uuid := gen_random_uuid();
+    next_token uuid := gen_random_uuid();
+    job_key uuid;
+    resource constant text := 'capability:text_stats';
     receipt jsonb;
     job jsonb;
     sample constant jsonb := '{"cpu_count":2,"ram_free_mb":512,"sandbox_ready":true}';
@@ -57,8 +62,53 @@ begin
        or public.read_claimed_aai_objective((job->>'id')::uuid,actor,1) is not null
        or public.read_claimed_aai_objective((job->>'id')::uuid,worker,2) is not null
     then raise exception 'Invalid job binding'; end if;
+    if has_function_privilege('authenticated',
+        'public.manage_aai_capability_fence(uuid,uuid,bigint,uuid,text,uuid,boolean)','execute')
+       or has_function_privilege('service_role',
+        'public.release_execution_fence(uuid,uuid,uuid,text,uuid)','execute')
+    then raise exception 'Unscoped fence access'; end if;
+    job_key := (job->>'id')::uuid;
+    insert into private.aai_structured_plans(workspace_id,actor_id,objective_id,plan_id,steps,status,intent_complexity)
+    values (workspace,actor,target,plan_key,'[{"capability":"text_stats"}]','validated','simple');
+    begin
+        perform public.manage_aai_capability_fence(job_key,worker,1,plan_key,resource,first_token,true);
+        raise exception 'Acquired without validation';
+    exception when insufficient_privilege then null;
+    end;
+    insert into private.aai_plan_validations(workspace_id,actor_id,plan_id,valid)
+    values (workspace,actor,plan_key,true);
+    begin
+        perform public.manage_aai_capability_fence(job_key,worker,1,plan_key,'capability:other',first_token,true);
+        raise exception 'Acquired an undeclared capability';
+    exception when insufficient_privilege then null;
+    end;
+    insert into private.aai_execution_fences(workspace_id,actor_id,resource_id,execution_id)
+    values (workspace,actor,resource,target);
+    if public.manage_aai_capability_fence(job_key,worker,1,plan_key,resource,first_token,true)->>'state'
+        is distinct from 'busy' then raise exception 'Displaced a recent legacy reservation'; end if;
+    update private.aai_execution_fences set acquired_at=now()-interval '2 minutes'
+    where execution_id=target and resource_id=resource;
+    receipt := public.manage_aai_capability_fence(job_key,worker,1,plan_key,resource,first_token,true);
+    if receipt->>'state' is distinct from 'acquired' or receipt->>'fence_id' is distinct from first_token::text
+    then raise exception 'Missing reservation'; end if;
+    -- A heartbeat protects ownership beyond the original timeout.
+    update private.aai_execution_fences set acquired_at=now()-interval '2 minutes' where id=first_token;
+    if public.manage_aai_capability_fence(job_key,worker,1,plan_key,resource,next_token,true)->>'state'
+        is distinct from 'busy' then raise exception 'Displaced a live reservation'; end if;
+    update private.durable_jobs set fence=2 where id=job_key;
+    begin
+        perform public.manage_aai_capability_fence(job_key,worker,1,plan_key,resource,next_token,true);
+        raise exception 'Stale attempt reacquired a reservation';
+    exception when insufficient_privilege then null;
+    end;
+    receipt := public.manage_aai_capability_fence(job_key,worker,2,plan_key,resource,next_token,true);
+    if receipt->>'fence_id' is distinct from next_token::text then raise exception 'Stale reservation blocked recovery'; end if;
+    if public.manage_aai_capability_fence(job_key,worker,1,plan_key,resource,first_token,false)->>'state'
+        is distinct from 'absent' then raise exception 'Late release evicted new owner'; end if;
     update private.objective_intakes set version=3 where id=target;
-    if public.read_claimed_aai_objective((job->>'id')::uuid,worker,1) is not null
+    if public.manage_aai_capability_fence(job_key,worker,2,plan_key,resource,next_token,false)->>'state'
+        is distinct from 'released' then raise exception 'Cleanup denied after revision change'; end if;
+    if public.read_claimed_aai_objective(job_key,worker,2) is not null
     then raise exception 'Worker followed a revision after claim'; end if;
 end;
 $reviewed$;

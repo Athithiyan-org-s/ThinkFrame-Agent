@@ -99,3 +99,53 @@ def test_required_planning_receipts(fault):
     else:
         asyncio.run(run())
         assert calls == list(receipts)
+
+
+@pytest.mark.parametrize("fault", [None, "job_id", "worker_id", "job_fence", "resource_id",
+                                   "execution_id", "fence_id", "state", "busy", "lost"])
+def test_capability_fence_binds_attempt_and_token(fault):
+    worker, job = uuid4(), SimpleNamespace(id=uuid4(), fence=1)
+    plan, token, resource = str(uuid4()), str(uuid4()), "capability:text_stats"
+
+    def respond(request):
+        assert request.url.path == "/rest/v1/rpc/manage_aai_capability_fence"
+        payload = json.loads(request.content)
+        assert payload == dict(p_id=str(job.id), p_worker=str(worker), p_fence=1,
+                               p_plan=plan, p_resource=resource, p_token=token, p_acquire=True)
+        row = dict(job_id=str(job.id), worker_id=str(worker), job_fence=1,
+                   resource_id=resource, execution_id=plan, fence_id=token, state="acquired")
+        if fault == "lost":
+            return httpx.Response(503)
+        if fault == "busy":
+            row.update(state="busy", fence_id=None)
+        elif fault:
+            row[fault] = True if fault == "job_fence" else "foreign"
+        return httpx.Response(200, json=row)
+
+    async def run():
+        async with httpx.AsyncClient(base_url="https://example.test", transport=httpx.MockTransport(respond)) as client:
+            return await AAIRPC(client, worker).capability_fence(job, plan, resource, token, True)
+
+    if fault in (None, "busy"):
+        assert asyncio.run(run()) is (fault is None)
+    else:
+        with pytest.raises(JobFailure, match="AAI_FENCE_UNCONFIRMED"):
+            asyncio.run(run())
+
+
+@pytest.mark.parametrize("changed", [None, {"valid": 1}, {"state": "failed"},
+                                     {"validation_id": "bad"}, {"plan_id": str(uuid4())}])
+def test_worker_validation_receipt_required(changed):
+    plan = SimpleNamespace(plan_id=str(uuid4()))
+
+    async def record(**params):
+        return dict(state="recorded", valid=True, validation_id=str(uuid4()),
+                    plan_id=params["plan_id"]) | (changed or {})
+
+    planner = AAIOrchestrator(SimpleNamespace(record_plan_validation=record), require_persistence=True)
+    call = planner._record_plan_validation(plan, {"valid": True})
+    if changed:
+        with pytest.raises(PlanReceiptError):
+            asyncio.run(call)
+    else:
+        asyncio.run(call)

@@ -23,6 +23,17 @@ class Ledger:
         self.delegation_id = str(uuid4())
         self.join_id = str(uuid4())
         self.joins = []
+        self.reservations = []
+
+    async def capability_fence(self, plan, resource, token, acquire):
+        self.reservations.append((plan, resource, token, acquire))
+        if self.fault == "busy":
+            return False
+        if self.fault == "claim_timeout" and acquire:
+            raise JobFailure("AAI_FENCE_UNCONFIRMED")
+        if self.fault == "release_timeout" and not acquire:
+            raise JobFailure("AAI_FENCE_UNCONFIRMED")
+        return True
 
     async def run_sandbox(self, step):
         self.events.append(("run", step["id"]))
@@ -200,3 +211,22 @@ def test_tool_lease_loss_aborts_wave_before_publication():
         execute(ledger)
     assert not ledger.joins and not ledger.drafts
     assert all(action == "run" for action, _ in ledger.events)
+
+
+@pytest.mark.parametrize("fault, code", [
+    ("busy", "AAI_RESOURCE_BUSY"),
+    ("claim_timeout", "AAI_FENCE_UNCONFIRMED"),
+    ("release_timeout", "AAI_RELEASE_UNCONFIRMED"),
+])
+def test_reservation_required_before_dispatch_and_completion(fault, code):
+    ledger = Ledger()
+    ledger.fault = fault
+    with pytest.raises(JobFailure) as exc:
+        execute(ledger)
+    assert exc.value.code == code and exc.value.retryable is (fault == "busy")
+    assert bool(ledger.events) is (fault == "release_timeout")
+    if fault == "busy":
+        assert len(ledger.reservations) == 1
+    else:
+        claim, release = ledger.reservations
+        assert claim[:3] == release[:3] and claim[-1] and not release[-1]

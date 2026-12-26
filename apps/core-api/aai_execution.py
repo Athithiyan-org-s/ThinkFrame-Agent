@@ -732,64 +732,36 @@ class ObservabilityManager:
 
 
 class ExecutionFence:
-    """Implements execution fencing for resource isolation.
+    """Track reservation tokens locally. PostgreSQL owns cross-worker exclusion."""
 
-    In-memory fences are the authoritative isolation primitive. When an
-    ``ExecutorIntegrations`` is supplied, each acquisition/release is also
-    recorded through the authoritative fence RPCs so the durable ledger
-    reflects real fence events; a persistence rejection never changes the
-    in-memory isolation decision.
-    """
-
-    def __init__(self, integrations: Optional[ExecutorIntegrations] = None):
-        self._fences: dict[str, dict] = {}
-        self._lock = asyncio.Lock()
+    def __init__(self, integrations):
+        self._fences = {}
         self._integrations = integrations
 
-    async def acquire_fence(
-        self,
-        resource_id: str,
-        execution_id: str,
-        timeout_seconds: int = 30,
-    ) -> bool:
-        """Acquire a fence on a resource."""
-        async with self._lock:
-            if resource_id in self._fences:
-                existing = self._fences[resource_id]
-                if existing["execution_id"] != execution_id:
-                    return False  # Fence held by another execution
-            self._fences[resource_id] = {
-                "execution_id": execution_id,
-                "acquired_at": datetime.now(timezone.utc),
-                "timeout": timeout_seconds,
-            }
-        if self._integrations is not None:
-            try:
-                await self._integrations.record_execution_fence(
-                    resource_id, execution_id, timeout_seconds
-                )
-            except Exception:
-                pass
+    async def acquire_fence(self, resource_id: str, execution_id: str) -> bool:
+        if resource_id in self._fences:
+            return False
+        token = str(uuid4())
+        # Keep the token until cleanup even if the RPC response is lost.
+        self._fences[resource_id] = (execution_id, token)
+        acquired = await self._integrations.capability_fence(execution_id, resource_id, token, True)
+        if acquired is False:
+            del self._fences[resource_id]
+            return False
+        if acquired is not True:
+            raise JobFailure("AAI_FENCE_UNCONFIRMED")
         return True
 
     async def release_fence(self, resource_id: str, execution_id: str) -> bool:
-        """Release a fence on a resource."""
-        released = False
-        async with self._lock:
-            if resource_id in self._fences:
-                if self._fences[resource_id]["execution_id"] == execution_id:
-                    del self._fences[resource_id]
-                    released = True
-        if released and self._integrations is not None:
-            try:
-                await self._integrations.release_execution_fence(resource_id, execution_id)
-            except Exception:
-                pass
-        return released
-
-    async def check_fence(self, resource_id: str) -> dict | None:
-        """Check if a resource is fenced."""
-        return self._fences.get(resource_id)
+        owner = self._fences.get(resource_id)
+        if owner is None or owner[0] != execution_id:
+            return False
+        del self._fences[resource_id]
+        try:
+            return await self._integrations.capability_fence(execution_id, resource_id, owner[1], False) is True
+        except (JobFailure, TimeoutError, httpx.HTTPError):
+            # Continue releasing the remaining resources even on partial failure.
+            return False
 
 
 class RedisDispatcher:
@@ -938,14 +910,15 @@ class AAIExecutionEngine:
             f"capability:{step['capability']}" for step in plan.steps
         ))
         acquired = []
+        released = True
         try:
-            for resource in resources:
+            for resource in sorted(resources):
                 # A cancellation can arrive during the ledger write, after
                 # the local fence has been installed. Release checks ownership.
                 acquired.append(resource)
                 if not await self._fence.acquire_fence(resource, plan.plan_id):
                     acquired.pop()
-                    raise RuntimeError("AAI_RESOURCE_BUSY")
+                    raise JobFailure("AAI_RESOURCE_BUSY", retryable=True)
 
             # Release descendants only after all parents have finished successfully.
             results = []
@@ -999,15 +972,20 @@ class AAIExecutionEngine:
             saved = await self._synthesize_artifacts(plan, results)
             evaluation["artifacts_saved"] = saved
 
-            return {
-                "results": results,
-                "observations": observations,
-                "evaluation": evaluation,
-                "success": evaluation["complete"] and saved,
-            }
         finally:
             for resource in reversed(acquired):
-                await self._fence.release_fence(resource, plan.plan_id)
+                if not await self._fence.release_fence(resource, plan.plan_id):
+                    released = False
+
+        if not released:
+            # A tool may have run. Do not replay on an uncertain cleanup.
+            raise JobFailure("AAI_RELEASE_UNCONFIRMED")
+        return {
+            "results": results,
+            "observations": observations,
+            "evaluation": evaluation,
+            "success": evaluation["complete"] and saved,
+        }
 
     async def _record_step(self, plan, step, agents, result, seen):
         status = "completed" if result.success else "failed"

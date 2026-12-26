@@ -838,16 +838,17 @@ class AAIOrchestrator:
         return context, intent
 
     async def _record_plan_validation(self, plan, validation) -> None:
-        """Record the validation outcome; never aborts the pipeline."""
+        """Worker plans need evidence of validation even when planning is limited."""
+        valid = validation.get("valid") is True
         try:
-            await self._integrations.record_plan_validation(
-                plan_id=plan.plan_id,
-                valid=bool(validation.get("valid", False)),
-                errors=validation.get("errors", []),
-                warnings=validation.get("warnings", []),
+            receipt = await self._integrations.record_plan_validation(
+                plan_id=plan.plan_id, valid=valid,
+                errors=validation.get("errors", []), warnings=validation.get("warnings", []),
             )
+            self._plan_persistence._confirm(receipt, "validation_id", plan_id=plan.plan_id, valid=valid)
         except Exception:
-            pass
+            if self._plan_persistence.required:
+                raise
 
     def _extract_deliverables(self, objective) -> list:
         """Return the retained objective's requested deliverables (real source)."""
