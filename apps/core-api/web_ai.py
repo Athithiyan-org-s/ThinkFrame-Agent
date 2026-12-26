@@ -2308,7 +2308,11 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 content += '<p role="status">' + e(review['receipt']) + '</p>'
             if review.get('blocker'):
                 content += '<p>' + e(review['blocker']) + '</p>'
-            content += '<p>Saved inputs by step. Unavailable optional work and its dependents may be skipped.</p>'
+            if review.get('permission_review'):
+                content += '<h4>Permissions by step</h4>' + listing([e(line) for line in review['permission_review']])
+                content += '<h4>Saved inputs by step</h4>'
+            else:
+                content += '<p>Saved inputs by step. Unavailable optional work and its dependents may be skipped.</p>'
             for step in review['steps']:
                 content += '<pre>' + e(step) + '</pre>'
             for permission in rows(review['permissions'], 3):

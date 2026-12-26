@@ -44,6 +44,12 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Sandbox permission review.** Before queuing,
+all five clients show dependency levels, blocked steps and required grant
+expiry. Changes to relevant grants invalidate prior confirmations. Workers
+check again at dispatch and distinguish optional permission denials from
+unavailable tools in recovery. See [scope and tests](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--sandbox-permission-review).
+
 **2026-12-27 · In Progress · Recovery review from either objective.**
 All five clients can return from an unchanged recovery draft to its
 verified original. Review distinguishes retained results, pending steps

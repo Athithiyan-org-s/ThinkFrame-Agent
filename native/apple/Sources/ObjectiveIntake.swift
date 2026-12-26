@@ -257,6 +257,7 @@ private struct IntakeSnapshot: Decodable {
             let overview: String
         }
         let original: Original?
+        let permission_review: [String]?
         let remaining: Remaining?
         let run_id: UUID?
         let live: Bool?
@@ -336,7 +337,12 @@ private struct ToolReviewControls: View {
                 }
                 Text(verbatim: review.capacity)
                 if let blocker = review.blocker { Text(verbatim: blocker) }
-                Text("Unavailable optional work and dependent steps may be skipped.")
+                if let notes = review.permission_review {
+                    Text("Permissions by step").font(.headline)
+                    ForEach(notes, id: \.self) { note in Text(verbatim: note) }
+                } else {
+                    Text("Unavailable optional work and dependent steps may be skipped.")
+                }
                 ForEach(review.steps, id: \.self) { step in
                     Text(verbatim: step).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
                 }

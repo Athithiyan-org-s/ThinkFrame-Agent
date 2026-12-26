@@ -2207,3 +2207,30 @@ TypeScript checks. A desktop UI exercise with simulated IPC confirmed
 round-trip navigation used only read, plans and review_tools. SwiftUI and
 Compose received source review only. No migrations, hosted operations,
 live sandbox or device verification.
+
+## PR #90 · Sandbox permission review
+
+2026-12-27 · In Progress · AAI-03–09 · S2-01, S5-01, S5-02, S5-05, S7-01–04
+
+The acceptance criteria were to explain dependency impact before queueing,
+reject a confirmation after a relevant grant changes and keep worker
+authorization independent. Core API compares expiry against the later of
+the database observation and API clock. The confirmation covers grant
+expiry in UTC and the saved operations. A grant or revocation receipt must
+agree with the refreshed permission state. Previously open reviews need
+one refresh before queueing.
+
+Next.js, Python web, Tauri, SwiftUI and Compose show permission coverage,
+dependency levels, blocked steps, the earliest required grant expiry and
+any objective deadline. The preview makes no capacity reservation. Optional
+steps remain part of the reviewed contract and can become eligible before
+planning. The worker now preserves explicit permission denials as a reason
+to review permissions when it records recovery. Its existing dispatch checks
+and PostgreSQL remain authoritative.
+
+Local checks passed for 1,338 Core API tests and 34 subtests with Chromium
+enabled (10 warnings), 46 web objective tests, and TypeScript checks for
+the panel and desktop. A Tauri UI exercise with simulated IPC checked
+blocked controls, cancellation and exactly one confirmed request. Worker
+tests used simulated SQL responses and framed sandbox replies. SwiftUI
+and Compose received source review. No migrations or hosted changes.

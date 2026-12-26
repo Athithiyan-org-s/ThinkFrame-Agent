@@ -368,3 +368,38 @@ it('returns from a recovery review to the original with scoped reads only', asyn
     { workspace_id: workspace, id: original, operation: 'plans' },
   ]);
 });
+
+it('shows the permission impact before confirming only the reviewed queue request', async () => {
+  const id = '22222222-2222-4222-8222-222222222222';
+  const scope = { workspace_id: workspace, id, execution_authorized: false };
+  const view = { ...scope, state: 'ready_for_planning', version: 2, answers: {},
+    intake: { instructions: 'Compare', missing_inputs: [] } };
+  const digest = 'd'.repeat(64);
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json(view))
+    .mockResolvedValueOnce(Response.json({ ...scope, proposals: [] }))
+    .mockResolvedValueOnce(Response.json({ ...view, tool_review: {
+      summary: 'No saved tool run.', capacity: 'Idle', owner: false, permissions: [], steps: [], digest,
+      permission_review: ['Dependency level 1 · original (required)', 'Unavailable · extra (optional) · sha256 permission missing'],
+    } }))
+    .mockResolvedValueOnce(Response.json(view));
+  vi.stubGlobal('fetch', (url: string, request: RequestInit) => url === '/api/ai/worker-availability'
+    ? Promise.resolve(Response.json({}, { status: 503 })) : fetcher(url, request));
+  vi.stubGlobal('confirm', vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true));
+  render(<ObjectiveIntakePanel workspace={workspace} />);
+  fireEvent.click(screen.getByText('Plan an objective'));
+  change(screen.getByLabelText('Saved objective ID'), id);
+  fireEvent.click(screen.getByText('Read objective and history'));
+  fireEvent.click(await screen.findByText('Review inputs, permissions and run status'));
+  const preview = await screen.findByRole('region', { name: 'Permissions by step' });
+  expect(preview).toHaveTextContent('original (required)');
+  expect(preview).toHaveTextContent('sha256 permission missing');
+  fireEvent.click(screen.getByText('Queue tool run'));
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  fireEvent.click(screen.getByText('Queue tool run'));
+  await waitFor(() => expect(screen.queryByText('Queue tool run')).not.toBeInTheDocument());
+  expect(fetcher).toHaveBeenCalledTimes(4);
+  expect(JSON.parse(fetcher.mock.calls[3][1].body)).toEqual({
+    operation: 'queue_tools', workspace_id: workspace, id, version: 2, confirmed: true, digest,
+  });
+});

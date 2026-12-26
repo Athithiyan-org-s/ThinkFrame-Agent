@@ -33,6 +33,7 @@ except ImportError:  # absent redis must not break module import
 from aai_pipeline import (
     AAIOrchestrator,
     StructuredPlan,
+    PERMISSION_UNAVAILABLE,
     PlanReceiptError,
     PlanStatus,
     runnable_plan,
@@ -752,6 +753,10 @@ class ObservabilityManager:
                 or by_id.keys() != evidence.keys() or not 1 <= len(results) <= 12
                 or type(version) is not int or not 1 <= version <= 16):
             raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+        # Skipped optional work has no tool error or dispatch. Preserve an
+        # explicit eligibility denial from the validated plan for recovery.
+        denied = {step["id"] for step in plan.steps if step.get("executable") is False
+                  and step.get("unavailable_reason") == PERMISSION_UNAVAILABLE}
         retained, actions, blocked = [], {}, {}
         seen = set()
         for key in TopologicalSorter(plan.dependencies).static_order():
@@ -767,7 +772,8 @@ class ObservabilityManager:
                 blocked[key] = parents
             elif result.success:
                 retained.append(key)
-            elif result.error in ("AAI_TOOL_DENIED", "TOOL_NOT_ALLOWED"):
+            elif (result.error in ("AAI_TOOL_DENIED", "TOOL_NOT_ALLOWED")
+                  or result.error == "OPTIONAL_UNAVAILABLE" and key in denied):
                 actions[key] = "permission"
             elif result.error in ("INVALID_INPUT", "INVALID_JSON", "JSON_OBJECT_REQUIRED", "JSON_KEYS_EXCEED_BOUND"):
                 actions[key] = "input"

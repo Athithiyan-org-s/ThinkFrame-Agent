@@ -1,6 +1,7 @@
 """Scoped review of saved sandbox inputs, worker capacity and durable requests."""
 import asyncio
 import re
+from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Literal
 from uuid import UUID
@@ -173,6 +174,12 @@ class Snapshot(BaseModel, extra="forbid"):
     request: dict | None
     dispatch_markers: StrictInt = Field(default=0, ge=0, le=12)
     recorded_steps: StrictInt = Field(default=0, ge=0, le=12)
+
+    def active_permissions(self):
+        # The database observes worker capacity at statement start. A grant
+        # can expire while the review is in transit or while the API is busy.
+        now = max(self.workers.observed_at, datetime.now(timezone.utc))
+        return {tool: expiry.astimezone(timezone.utc) for tool, expiry in self.permissions.items() if expiry > now}
 
     def check_evidence(self, steps):
         """Validate the read before allowing a mutation based on it."""
@@ -378,6 +385,52 @@ def combined_outcomes(steps, pending, snapshot, results, current, recovered):
     return "\n".join(lines)
 
 
+def permission_digest(contract, names, active):
+    """Bind the confirmation to relevant grants, including optional capability changes."""
+    grants = {name: active[name].isoformat() for name in names if name in active}
+    return sha256(canonical([contract, grants]).encode()).hexdigest()
+
+
+def permission_review(steps, active, deadline):
+    """Describe the saved DAG under current grants, without predicting worker capacity."""
+    levels = {}
+    groups = {}
+    blocked = []
+    required_expiries = []
+    for step in steps:
+        key, parents, operation = step["id"], step["after"], step["operation"]
+        unavailable = [parent for parent in parents if parent not in levels]
+        label = key + (" (required)" if step["required"] else " (optional)")
+        if unavailable:
+            reason = "depends on " + ", ".join(unavailable)
+        elif operation is None:
+            reason = "requires a different execution path"
+        elif operation["tool"] not in active:
+            reason = operation["tool"] + " permission missing"
+        else:
+            # Intake validates topological order and required-only ancestors.
+            level = 1 + max((levels[parent] for parent in parents), default=0)
+            levels[key] = level
+            groups.setdefault(level, []).append(label)
+            if step["required"]:
+                required_expiries.append(active[operation["tool"]])
+            continue
+        blocked.append(f"{label} · {reason}")
+
+    notes = [f"Permission coverage · {len(levels)} of {counted_unit(len(steps), 'steps')}"]
+    for level in sorted(groups):
+        notes.append(f"Dependency level {level} · " + ", ".join(groups[level]))
+    notes.extend("Unavailable · " + item for item in blocked)
+    if len(required_expiries) == sum(s["required"] for s in steps) and required_expiries:
+        notes.append("First required permission expires at " + min(required_expiries).isoformat())
+    if deadline:
+        notes.append("Objective deadline · " + deadline.astimezone(timezone.utc).isoformat())
+    if any(not step["required"] for step in steps):
+        notes.append("Optional steps may run if permission becomes available before planning.")
+    notes.append("Workers recheck permissions and capacity before dispatch.")
+    return notes
+
+
 async def tool_controls(upstream, headers, actor, command):
     from objective_intake import Intake, project, tool_run_blocker
 
@@ -390,13 +443,14 @@ async def tool_controls(upstream, headers, actor, command):
             or type(view.get("version")) is not int or view["version"] != command.version or not view.get("intake")):
         raise HTTPException(409, "Read the current objective first")
     intake = Intake.model_validate(view["intake"])
-    blocker = tool_run_blocker(intake)
-    digest, steps, names = review_contract(actor, command, intake)
+    contract, steps, names = review_contract(actor, command, intake)
 
-    def queue_blocker(snapshot):
-        if blocker or snapshot.request:
+    def queue_blocker(snapshot, active, blocker):
+        if blocker:
             return blocker
-        missing = {step["operation"]["tool"] for step in steps if step["required"]} - snapshot.permissions.keys()
+        if intake.deadline and intake.deadline <= snapshot.workers.observed_at:
+            return "The objective deadline has passed."
+        missing = {step["operation"]["tool"] for step in steps if step["required"]} - active.keys()
         if missing:
             return "Workspace owner permission needed before queuing · " + ", ".join(sorted(missing))
         return None
@@ -426,8 +480,12 @@ async def tool_controls(upstream, headers, actor, command):
             raise HTTPException(400, "Confirm the reviewed operation")
         receipt = None
         if isinstance(command, QueueTools):
-            if (queue_blocker(snapshot) or command.digest != digest or view["state"] != "ready_for_planning"
-                    or snapshot.request and snapshot.request["id"] != str(command.id)):
+            active = snapshot.active_permissions()
+            if (queue_blocker(snapshot, active, tool_run_blocker(intake))
+                    or command.digest != permission_digest(contract, names, active)
+                    or view["state"] != "ready_for_planning"
+                    or snapshot.request and (snapshot.request["id"] != str(command.id)
+                                             or snapshot.request.get("objective_version") != command.version)):
                 raise HTTPException(409, "Review the saved operations again")
             submitted = await rpc(upstream, headers, "submit_reviewed_aai_execution", {
                 **scope, "p_objective_id": str(command.id), "p_config": {},
@@ -473,22 +531,29 @@ async def tool_controls(upstream, headers, actor, command):
                        if command.enabled else "Workspace permission revoked for future dispatches.")
         if receipt:
             snapshot, summary, cancellable, activity, recovery, remaining = await observe()
-            if isinstance(command, QueueTools) and (not snapshot.request or snapshot.request["id"] != str(command.id)):
+            if isinstance(command, QueueTools) and (not snapshot.request or snapshot.request["id"] != str(command.id)
+                                                    or snapshot.request.get("objective_version") != command.version):
                 raise HTTPException(409, "Refresh the saved run")
         if isinstance(command, PublishToolResult) and (not activity or activity["plan"] != str(command.plan_id)):
             raise HTTPException(409, "Read the original plan to recover the publication receipt")
         if isinstance(command, SaveRemaining) and snapshot.remaining != saved:
             raise HTTPException(409, "Read the original objective to recover the draft ID")
         pool = snapshot.workers
-        admission_blocker = queue_blocker(snapshot)
+        active = snapshot.active_permissions()
+        if isinstance(command, PermitTool):
+            expected = permission.expires_at if command.enabled else None
+            if active.get(command.capability) != expected:
+                raise HTTPException(409, "Permission changed. Refresh the workspace permissions before continuing.")
+        blocker = tool_run_blocker(intake)
+        admission_blocker = blocker if snapshot.request else queue_blocker(snapshot, active, blocker)
         controls = {
             "summary": summary or "No saved tool run.",
             "capacity": (f"Worker hosts at {pool.observed_at.isoformat(timespec='seconds')} · "
                          f"{pool.ready_workers} ready · {pool.busy_workers} busy. No capacity reserved."),
             "steps": [canonical(step) for step in steps],
-            "permissions": [{"name": name, "active": name in snapshot.permissions,
-                             "label": name + (" · allowed until " + snapshot.permissions[name].isoformat()
-                                               if name in snapshot.permissions else " · permission required")}
+            "permissions": [{"name": name, "active": name in active,
+                             "label": name + (" · allowed until " + active[name].isoformat()
+                                               if name in active else " · permission required")}
                             for name in sorted(names)],
             "owner": snapshot.owner, "receipt": receipt, "blocker": admission_blocker,
         }
@@ -539,8 +604,10 @@ async def tool_controls(upstream, headers, actor, command):
             controls["summary"] += " · " + recovery
         elif snapshot.request and snapshot.request.get("execution_success") is False:
             controls["summary"] += " · no confirmed recovery proposal"
-        if not snapshot.request and not admission_blocker and view["state"] == "ready_for_planning":
-            controls["digest"] = digest
+        if not snapshot.request and view["state"] == "ready_for_planning" and not blocker:
+            controls["permission_review"] = permission_review(steps, active, intake.deadline)
+            if not admission_blocker:
+                controls["digest"] = permission_digest(contract, names, active)
         if cancellable:
             controls.update(request_id=snapshot.request["id"], request_version=snapshot.request["objective_version"])
         # This is a refreshed intake view. No graph grant is returned.

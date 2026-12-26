@@ -330,7 +330,10 @@ function objectiveIntake(){
         text(tools,review.capacity);
         if(review.receipt)text(tools,review.receipt);
         if(review.blocker)text(tools,review.blocker);
-        text(tools,"Unavailable optional work and its dependents may be skipped.");
+        if(review.permission_review){
+          text(tools,"Permissions by step","h4");
+          for(const line of review.permission_review)text(tools,line);
+        }else text(tools,"Unavailable optional work and its dependents may be skipped.");
         for(const step of review.steps)text(tools,step,"pre");
         function change(label:string,op:string,values:Row,parent:HTMLElement=tools){
           button(parent,label,async()=>{

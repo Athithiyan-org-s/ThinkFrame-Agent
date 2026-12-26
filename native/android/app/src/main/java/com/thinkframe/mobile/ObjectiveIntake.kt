@@ -125,7 +125,13 @@ private fun ToolReviewControls(review: JSONObject?, version: Int, enabled: Boole
     }
     Text(review.getString("capacity"))
     if (!review.isNull("blocker")) Text(review.getString("blocker"))
-    Text("Unavailable optional work and dependent steps may be skipped.")
+    val permissionReview = review.optJSONArray("permission_review")
+    if (permissionReview != null) {
+        Text("Permissions by step")
+        for (index in 0 until permissionReview.length()) Text(permissionReview.getString(index))
+    } else {
+        Text("Unavailable optional work and dependent steps may be skipped.")
+    }
     val steps = review.getJSONArray("steps")
     for (index in 0 until steps.length()) SelectionContainer { Text(steps.getString(index)) }
     for (permission in review.getJSONArray("permissions").objects()) {

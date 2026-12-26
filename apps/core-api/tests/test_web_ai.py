@@ -70,6 +70,9 @@ def web(monkeypatch):
                           activity=dict(summary='Attempt 1', plan=RUN, timing='Done', usage='Local',
                                         impact=['<b>revised</b> failed. Required · line_diff.'], steps=[], events=[]),
                           remaining=dict(draft=NEW_RUN, overview='Recovery run · <b>example</b>'))
+            if state.get('permission_preview'):
+                review = dict(summary='No saved tool run.', capacity='Idle', steps=[], permissions=[], owner=False,
+                              permission_review=['Unavailable · <b>example</b>'], blocker='Permission required')
             if state.get('child'):
                 del review['remaining']
                 review['original'] = dict(id=NEW_RUN, overview='<b>Combined</b>')
@@ -387,3 +390,14 @@ def test_revision_digest_form_preserves_unicode_and_normalizes_newlines(web):
     values['original'] += '🌲'
     assert post(client, path, **values).status_code == 400
     assert [body for method, _, _, body in calls if method == 'POST'] == requests
+
+
+def test_sandbox_permission_preview_escapes_steps_and_cannot_queue_when_blocked(web):
+    client, calls, state = web
+    state['permission_preview'] = True
+    login(client)
+    response = post(client, BASE + '/intelligence/objectives', op='review_tools', id=RUN, version='1')
+    assert response.status_code == 200
+    assert 'Permissions by step' in response.text and 'Unavailable · &lt;b&gt;example&lt;/b&gt;' in response.text
+    assert 'Queue tool run' not in response.text and 'Permission required' in response.text
+    assert [body['operation'] for method, _, _, body in calls if method == 'POST'] == ['review_tools', 'plans']

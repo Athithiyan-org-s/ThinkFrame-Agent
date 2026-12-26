@@ -24,6 +24,9 @@ from objective_intake import Intake, ObjectiveRecord, read_objective as read_obj
 from mcp_tools import list_mcp_tools
 
 
+PERMISSION_UNAVAILABLE = "permission unavailable"
+
+
 class IntentComplexity(StrEnum):
     simple = "simple"
     moderate = "moderate"
@@ -358,7 +361,7 @@ class PlanBuilder:
                 # again at validation and dispatch for every runnable step.
                 grant = await self._integrations.evaluate_capability_eligibility(capability)
                 if grant.get("eligible") is False:
-                    capability, source, reason = None, "unavailable", "permission unavailable"
+                    capability, source, reason = None, "unavailable", PERMISSION_UNAVAILABLE
             if capability is None:
                 unavailable.add(deliverable_id)
             steps.append({

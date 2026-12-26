@@ -21,6 +21,7 @@ type Intake = {
   tool_run_blocker?: string | null;
   tool_review?: {
     run_id?: string; live?: boolean;
+    permission_review?: string[];
     original?: { id: string; overview: string };
     remaining?: { plan: string; digest: string; draft?: string; overview?: string; steps?: string[] };
     activity?: { plan: string; summary: string; usage: string; timing: string; impact?: string[]; steps: string[]; events: string[] };
@@ -852,7 +853,10 @@ function ToolRunReview({ review, version, send, openDraft }: {
     </ol>}
     <p>{review.capacity}</p>
     {review.blocker && <p>{review.blocker}</p>}
-    {review.steps.length > 0 && <p>Unavailable optional steps and their dependents may be skipped.</p>}
+    {review.permission_review ? <section aria-label="Permissions by step">
+      <h4>Permissions by step</h4>
+      <ul>{review.permission_review.map(line => <li key={line}>{line}</li>)}</ul>
+    </section> : review.steps.length > 0 && <p>Unavailable optional steps and their dependents may be skipped.</p>}
     {review.steps.map((step, index) => <pre key={index} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{step}</pre>)}
     {review.permissions.map(permission => <div key={permission.name}>
       <p>{permission.label}</p>

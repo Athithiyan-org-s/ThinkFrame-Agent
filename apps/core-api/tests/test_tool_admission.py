@@ -1,0 +1,162 @@
+"""End-to-end review commands with a caller-scoped simulated permission ledger."""
+import json
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from main import create_app
+from objective_intake import SaveToolDraft, stored_intake
+
+PATH = "/v1/intelligence/objectives"
+ACTOR, WORKSPACE, ROOT = (str(uuid4()) for _ in range(3))
+SCOPE = dict(workspace_id=WORKSPACE, id=ROOT)
+REVIEW = dict(SCOPE, operation="review_tools", version=1)
+UNTIL = "2099-04-05T10:00:00Z"
+LATER = "2099-04-05T10:30:00Z"
+SUBMIT = "submit_reviewed_aai_execution"
+
+
+@pytest.fixture
+def ledger(monkeypatch):
+    monkeypatch.setenv("SUPABASE_URL", "http://127.0.0.1:54321")
+    monkeypatch.setenv("SUPABASE_PUBLIC_KEY", "sb_publishable_fixture")
+    draft = SaveToolDraft(**SCOPE, operation="save_tool_draft", task="revision_report_sha256",
+                          original="private original", revised="private revised")
+    intake = stored_intake(draft.submission().intake)
+    for step in intake["deliverables"][2:]:
+        step["required"] = False
+    row = dict(SCOPE, actor_id=ACTOR, state="ready_for_planning", version=1, cancelled_at=None, intake=intake)
+    snapshot = dict(SCOPE, actor_id=ACTOR, version=1, owner=True, request=None,
+                    workers=dict(ready_workers=1, busy_workers=0, observed_at="2099-04-05T09:00:00Z"),
+                    permissions={"text_stats": UNTIL, "line_diff": UNTIL})
+    calls = []
+
+    def respond(req):
+        name = req.url.path.split("/")[-1]
+        calls.append(name)
+        assert req.headers["authorization"] == "Bearer fixture"
+        if name == "user":
+            return httpx.Response(200, json={"id": ACTOR})
+        if name == "workspace_members":
+            return httpx.Response(200, json=[dict(workspace_id=WORKSPACE, user_id=ACTOR, status="active", role="owner")])
+        params = json.loads(req.content)
+        assert params["p_workspace"] == WORKSPACE
+        if name == "objective_intake":
+            assert params["p_id"] == ROOT and params["p_operation"] == "read"
+            value = row
+        elif name == "objective_tool_review":
+            assert params["p_version"] == 1 and params["p_id"] == ROOT
+            value = snapshot
+        elif name == "set_aai_sandbox_permission":
+            assert params["p_capability"] == "sha256"
+            value = dict(capability="sha256", enabled=params["p_enabled"], expires_at=UNTIL)
+        else:
+            assert name == SUBMIT and params["p_config"] == {}
+            assert params["p_version"] == 1 and params["p_id"] == params["p_objective_id"] == ROOT
+            snapshot["request"] = value = dict(SCOPE, actor_id=ACTOR, objective_id=ROOT,
+                                               objective_version=1, status="pending")
+        return httpx.Response(200, json=value)
+
+    with TestClient(create_app(httpx.MockTransport(respond)), headers={"Authorization": "Bearer fixture"}) as api:
+        yield api, snapshot, intake, calls
+
+
+def review(api):
+    response = api.post(PATH, json=REVIEW)
+    assert response.status_code == 200, response.text
+    assert response.json()["execution_authorized"] is False
+    return response.json()["tool_review"]
+
+
+def queue(api, digest):
+    return api.post(PATH, json=dict(REVIEW, operation="queue_tools", confirmed=True, digest=digest))
+
+
+def test_preview_transitive_optional_impact_and_recheck_at_queue(ledger):
+    api, snapshot, intake, calls = ledger
+    controls = review(api)
+    notes = controls["permission_review"]
+    assert "Unavailable · original_sha256 (optional) · sha256 permission missing" in notes
+    assert "Unavailable · line_diff (optional) · depends on original_sha256, revised_sha256" in notes
+    assert "Dependency level 1 · original (required), revised (required)" in notes
+    assert "First required permission expires at 2099-04-05T10:00:00+00:00" in notes
+    assert "private" not in str(notes)
+    # Worker counts are advisory. A changed optional grant affects the reviewed plan.
+    snapshot["workers"]["ready_workers"] = 0
+    assert review(api)["digest"] == controls["digest"]
+    snapshot["permissions"]["sha256"] = UNTIL
+    assert queue(api, controls["digest"]).status_code == 409
+    updated = review(api)
+    assert "Dependency level 2 · line_diff (optional)" in updated["permission_review"]
+    assert "Unavailable" not in str(updated["permission_review"]) and updated["digest"] != controls["digest"]
+    snapshot["permissions"]["text_stats"] = LATER
+    assert queue(api, updated["digest"]).status_code == 409
+    assert SUBMIT not in calls
+    approved = review(api)["digest"]
+    snapshot["permissions"]["text_stats"] = "2099-04-05T16:00:00+05:30"
+    result = queue(api, approved)
+    assert result.status_code == 200 and result.json()["tool_review"]["live"] is True
+    assert not {"digest", "permission_review"}.intersection(review(api)) and calls.count(SUBMIT) == 1
+
+
+@pytest.mark.parametrize("case", ["equal", "past", "in_transit", "removed", "deadline"])
+def test_expiry_blocks_stale_confirmation(ledger, case):
+    api, snapshot, intake, calls = ledger
+    grants = snapshot["permissions"]
+    if case == "deadline":
+        intake["deadline"] = UNTIL
+    digest = review(api)["digest"]
+    if case == "removed":
+        del grants["text_stats"]
+    elif case == "in_transit":
+        snapshot["workers"]["observed_at"] = "2000-01-01T00:00:00Z"
+        grants["text_stats"] = "2000-01-01T01:00:00Z"
+    else:
+        snapshot["workers"]["observed_at"] = LATER if case == "past" else UNTIL
+    controls = review(api)
+    assert "digest" not in controls
+    assert ("deadline" if case == "deadline" else "text_stats") in controls["blocker"]
+    assert not any(item["active"] for item in controls["permissions"] if item["name"] == "text_stats")
+    assert queue(api, digest).status_code == 409
+    assert SUBMIT not in calls
+
+
+@pytest.mark.parametrize("enabled,observed,expected", [
+    (True, UNTIL, 200), (True, None, 409), (True, LATER, 409), (False, None, 200), (False, UNTIL, 409),
+])
+def test_permission_receipt_must_agree_with_refreshed_snapshot(ledger, enabled, observed, expected):
+    api, snapshot, _, calls = ledger
+    if observed:
+        snapshot["permissions"]["sha256"] = observed
+    response = api.post(PATH, json=dict(REVIEW, operation="tool_permission", capability="sha256",
+                                        enabled=enabled, confirmed=True))
+    assert response.status_code == expected, response.text
+    assert calls.count("set_aai_sandbox_permission") == 1 and calls.count("objective_tool_review") == 2
+    assert SUBMIT not in calls
+
+
+def test_missing_required_grant_traces_descendants_even_with_an_independent_grant(ledger):
+    api, snapshot, intake, calls = ledger
+    before = review(api)["digest"]
+    snapshot["permissions"] = {"line_diff": UNTIL, "sha256": LATER}
+    controls = review(api)
+    notes = controls["permission_review"]
+    assert "Unavailable · original (required) · text_stats permission missing" in notes
+    assert "Unavailable · line_diff (optional) · depends on original, revised" in notes
+    assert "Dependency level 1 · original_sha256 (optional), revised_sha256 (optional)" in notes
+    assert "digest" not in controls and not any("First required" in note for note in notes)
+    assert queue(api, before).status_code == 409 and SUBMIT not in calls
+
+
+def test_deadline_is_independent_of_permission_expiry(ledger):
+    api, snapshot, intake, calls = ledger
+    intake["deadline"] = "2099-04-05T09:15:00Z"
+    controls = review(api)
+    assert "Objective deadline · 2099-04-05T09:15:00+00:00" in controls["permission_review"]
+    snapshot["workers"]["observed_at"] = intake["deadline"]
+    latest = review(api)
+    assert all(item["active"] for item in latest["permissions"] if item["name"] != "sha256")
+    assert "deadline" in latest["blocker"] and "digest" not in latest
+    assert queue(api, controls["digest"]).status_code == 409 and SUBMIT not in calls
