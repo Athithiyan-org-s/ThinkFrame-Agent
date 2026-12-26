@@ -228,9 +228,11 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 await check_ownership()
                 return await super().record_fan_in_result(*args, **kwargs)
 
-            async def record_deliverable_artifact(self, *args, **kwargs):
+            async def record_deliverable_artifact(self, *, provenance, **kwargs):
                 await check_ownership()
-                return await super().record_deliverable_artifact(*args, **kwargs)
+                return await super().record_deliverable_artifact(
+                    provenance={**provenance, "claim": WorkerStore.binding(job, worker_id)}, **kwargs
+                )
 
         integrations = OwnedIntegrations(client, headers, job.workspace_id, job.actor_id)
         transient_failure = False
@@ -336,7 +338,8 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
         engine = AAIExecutionEngine(integrations)
         try:
             execution = await engine.execute_plan(
-                bundle["plan"], bundle["agents"], bundle["dependency_graph"], bundle["budget"]
+                bundle["plan"], bundle["agents"], bundle["dependency_graph"], bundle["budget"],
+                objective_version=objective.version,
             )
         except ExecutionReceiptError as exc:
             # A step may already have run. Do not automatically repeat its effects.

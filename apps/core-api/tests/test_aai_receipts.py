@@ -320,7 +320,11 @@ def test_optional_branch_and_its_descendants_are_never_dispatched(branch):
     graph, budget, agents = planner._build_execution_objects(plan)
     assert len(agents) == 1 and agents[0].assigned_steps == ["a", "b", "other"]
     assert budget.allocated_tokens == budget.total_tokens == 60
-    result = asyncio.run(AAIExecutionEngine(ledger).execute_plan(plan, agents, graph, budget))
+    result = asyncio.run(AAIExecutionEngine(ledger).execute_plan(plan, agents, graph, budget, objective_version=4))
+    assert all(row["content"]["objective_version"] == 4 for row in ledger.drafts)
+    assert {row["step_id"] for row in ledger.drafts[:-1] if row["content"]["required"]} == {"a", "b"}
+    assert {r["deliverable_id"] for r in ledger.drafts[-1]["content"]["deliverable_outcomes"]
+            if r["required"]} == {"a", "b"}
     assert not result["success"] and result["evaluation"]["required_complete"]
     assert result["evaluation"]["failed_steps"] == 0 and result["evaluation"]["skipped_steps"] == 2
     assert [key for event, key in ledger.events if event == "run"] == ["a", "b", "other"]

@@ -35,6 +35,16 @@ class Artifact(BaseModel):
     deliverable_id: str | None = None
     content: dict | None = None
 
+    @property
+    def objective_version(self) -> int | None:
+        content = self.content or {}
+        if "objective_version" not in content:
+            return None
+        version = content["objective_version"]
+        if type(version) is not int or not 1 <= version <= 16:
+            raise HTTPException(502, "Invalid result revision")
+        return version
+
     def expected_receipt(self):
         # Same identity binding as publish_deliverable_artifact_impl. Postgres
         # owns content canonicalization and hashing, including JSONB numbers.
@@ -58,6 +68,7 @@ def linked_steps(final: Artifact, visible: dict[UUID, Artifact]) -> dict[str, in
         return None
     seen = set()
     successes = skipped = classified = 0
+    required_total = required_succeeded = 0
     for outcome in outcomes:
         if not isinstance(outcome, dict) or type(outcome.get("success")) is not bool:
             return None
@@ -66,12 +77,19 @@ def linked_steps(final: Artifact, visible: dict[UUID, Artifact]) -> dict[str, in
         except (ValueError, KeyError):
             return None
         if (step.artifact_kind != "intermediate" or step.plan_id != final.plan_id
+                or step.objective_version != final.objective_version
                 or step.content_digest != outcome.get("digest") or not step.step_id
                 or step.step_id in seen or step.step_id != outcome.get("deliverable_id")
                 or step.step_id != step.deliverable_id or not step.content
                 or step.content.get("step_id") != step.step_id
                 or step.content.get("success") is not outcome["success"]):
             return None
+        if final.objective_version is not None:
+            required = outcome.get("required")
+            if type(required) is not bool or step.content.get("required") is not required:
+                return None
+            required_total += int(required)
+            required_succeeded += int(required and outcome["success"])
         if "step_status" in outcome or "step_status" in step.content:
             status = outcome.get("step_status")
             if (status not in ("completed", "failed", "skipped")
@@ -89,6 +107,10 @@ def linked_steps(final: Artifact, visible: dict[UUID, Artifact]) -> dict[str, in
     if classified not in (0, total):
         return None
     counts = {"steps_succeeded": successes, "steps_total": total}
+    if final.objective_version is not None:
+        if classified != total or required_total == 0:
+            return None
+        counts.update(required_total=required_total, required_succeeded=required_succeeded)
     if classified:
         counts.update(steps_skipped=skipped, steps_failed=total - successes - skipped)
     return counts
@@ -99,6 +121,8 @@ def project(rows: list[Artifact], *, details=False):
     result = []
     for row in visible.values():
         item = row.model_dump(mode="json", exclude={"content", "step_id", "deliverable_id"})
+        if row.objective_version is not None:
+            item["objective_version"] = row.objective_version
         linked = linked_steps(row, visible)
         if linked is not None:
             item.update(linked)
@@ -125,6 +149,8 @@ async def read_artifacts(upstream, headers, actor, workspace, objective_id, vers
     for row in rows:
         if (row.workspace_id, str(row.actor_id), row.objective_id) != (workspace, str(actor), objective_id):
             raise HTTPException(502, "Invalid artifact scope")
+        if row.objective_version is not None and row.objective_version > version:
+            raise HTTPException(409, "Refresh the retained objective")
         if row.status == "published":
             if row.published_at is None or row.publication_receipt_digest != row.expected_receipt():
                 raise HTTPException(502, "Unconfirmed artifact receipt")
@@ -136,6 +162,7 @@ async def read_artifacts(upstream, headers, actor, workspace, objective_id, vers
 async def publish(upstream, headers, workspace, rows, command):
     item = next((row for row in rows if row.id == command.artifact_id), None)
     if (item is None or item.status not in {"draft", "published"}
+            or (item.status == "draft" and item.objective_version not in (None, command.version))
             or item.content_digest != command.content_digest or item.version != command.artifact_version):
         raise HTTPException(409, "Refresh the saved result")
     receipt = await rpc(upstream, headers, "publish_deliverable_artifact", {

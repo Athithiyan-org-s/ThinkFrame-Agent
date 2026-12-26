@@ -181,3 +181,68 @@ def test_legacy_or_missing_status_cannot_invent_skip_counts(service):
     assert old["steps_total"] == 1 and "steps_skipped" not in old and "steps_failed" not in old
     rows[1]["content"]["step_status"] = "failed"
     assert "steps_total" not in api.post(PATH, json=QUERY).json()["items"][0]
+
+
+def reviewed(rows, revision=2):
+    summary, step = (row["content"] for row in rows)
+    summary["objective_version"] = revision
+    step.update(objective_version=revision, required=True, step_status="failed")
+    summary["deliverable_outcomes"][0].update(required=True, step_status="failed")
+
+
+def test_history_keeps_revision_but_cannot_publish_old_draft(service):
+    from web_ai import deliverable_review
+    api, rows, _, receipt, calls = service
+    reviewed(rows)
+    page = api.post(PATH, json=QUERY).json()
+    assert page["items"][1]["objective_version"] == 2
+    assert page["items"][1]["version"] == 1
+    assert "private" not in str(page)
+    html = deliverable_review(page, WORKSPACE, OWNER, OBJECTIVE, 3)
+    assert "objective revision 2" in html and "0 of 1 required steps succeeded" in html
+    assert api.post(ARTIFACTS, json=PUBLISH).status_code == 409
+    assert "publish_deliverable_artifact" not in calls
+    reviewed(rows, 3)
+    assert api.post(ARTIFACTS, json=PUBLISH).json() == receipt
+    receipt.update(outcome="STALE_REVISION")
+    assert api.post(ARTIFACTS, json=PUBLISH).status_code == 409
+
+
+@pytest.mark.parametrize("revision", [0, True, None, "3", 4, 17])
+def test_unconfirmed_revision_cannot_publish(service, revision):
+    api, rows, _, _, calls = service
+    reviewed(rows, revision)
+    assert api.post(PATH, json=QUERY).status_code in (409, 502)
+    assert api.post(ARTIFACTS, json=PUBLISH).status_code in (409, 502)
+    assert "publish_deliverable_artifact" not in calls
+
+
+@pytest.mark.parametrize("change", [{"objective_version": 1}, {"required": False}, {"required": 1}])
+def test_mixed_revision_or_requirement_invalidates_counts(service, change):
+    api, rows, *_ = service
+    reviewed(rows)
+    rows[1]["content"].update(change)
+    item = api.post(PATH, json=QUERY).json()["items"][0]
+    assert "required_total" not in item and "steps_total" not in item
+
+
+def test_required_steps_satisfied_with_optional_failure(service):
+    from fastapi import HTTPException
+    from web_ai import deliverable_review
+    api, rows, *_ = service
+    reviewed(rows)
+    summary = rows[0]["content"]
+    optional = summary["deliverable_outcomes"][0]
+    rows[1]["content"]["required"] = optional["required"] = False
+    saved = str(uuid4())
+    rows.append(dict(rows[1], id=saved, deliverable_id="b", step_id="b", content_digest="f"*64,
+                     content=dict(step_id="b", required=True, success=True, step_status="completed", objective_version=2)))
+    summary.update(steps_total=2, steps_succeeded=1)
+    summary["deliverable_outcomes"].append(dict(deliverable_id="b", success=True, step_status="completed",
+                                                required=True, artifact_id=saved, digest="f"*64))
+    page = api.post(PATH, json=QUERY).json()
+    html = deliverable_review(page, WORKSPACE, OWNER, OBJECTIVE, 3)
+    assert "1 of 1 required steps succeeded" in html and "1 of 2 linked steps succeeded" in html
+    page["items"][0].update(required_total=2, required_succeeded=0)
+    with pytest.raises(HTTPException):
+        deliverable_review(page, WORKSPACE, OWNER, OBJECTIVE, 3)

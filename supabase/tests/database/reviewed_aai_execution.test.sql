@@ -18,6 +18,11 @@ declare
     first_token uuid := gen_random_uuid();
     next_token uuid := gen_random_uuid();
     job_key uuid;
+    draft uuid;
+    published uuid;
+    binding jsonb;
+    content jsonb;
+    results jsonb;
     resource constant text := 'capability:text_stats';
     receipt jsonb;
     job jsonb;
@@ -69,7 +74,7 @@ begin
     then raise exception 'Unscoped fence access'; end if;
     job_key := (job->>'id')::uuid;
     insert into private.aai_structured_plans(workspace_id,actor_id,objective_id,plan_id,steps,status,intent_complexity)
-    values (workspace,actor,target,plan_key,'[{"capability":"text_stats"}]','validated','simple');
+    values (workspace,actor,target,plan_key,'[{"id":"count","capability":"text_stats"}]','validated','simple');
     begin
         perform public.manage_aai_capability_fence(job_key,worker,1,plan_key,resource,first_token,true);
         raise exception 'Acquired without validation';
@@ -105,7 +110,59 @@ begin
     if receipt->>'fence_id' is distinct from next_token::text then raise exception 'Stale reservation blocked recovery'; end if;
     if public.manage_aai_capability_fence(job_key,worker,1,plan_key,resource,first_token,false)->>'state'
         is distinct from 'absent' then raise exception 'Late release evicted new owner'; end if;
+    -- Evidence must match the live reservation and reviewed plan.
+    binding := jsonb_build_object('claim', jsonb_build_object('p_id',job_key,'p_worker',worker,'p_fence',2));
+    content := '{"objective_version":2,"step_id":"count","required":true,"success":true,"step_status":"completed"}';
+    begin
+        perform public.record_deliverable_artifact(workspace,actor,plan_key,target,'count','count',
+            'intermediate','Count',content,1,null,jsonb_set(binding,'{claim,p_fence}','1'));
+        raise exception 'Accepted evidence from a stale worker';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+        perform public.record_deliverable_artifact(workspace,actor,plan_key,target,'count','count',
+            'intermediate','Count',content-'objective_version',1,null,binding);
+        raise exception 'Accepted unbound evidence';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+        perform public.record_deliverable_artifact(workspace,actor,plan_key,target,'count','count',
+            'intermediate','Count',content || '{"required":false}',1,null,binding);
+        raise exception 'Changed required step to optional';
+    exception when invalid_parameter_value then null;
+    end;
+    receipt := public.record_deliverable_artifact(workspace,actor,plan_key,target,'count','count',
+        'intermediate','Count',content,1,null,binding);
+    published := (receipt->>'artifact_id')::uuid;
+    content := jsonb_build_object('objective_version',2,'plan_id',plan_key,'objective_id',target,
+        'steps_total',1,'steps_succeeded',1,'step_artifacts_saved',true,'execution_complete',true,
+        'deliverable_outcomes',jsonb_build_array(jsonb_build_object('deliverable_id','count','required',true,
+            'success',true,'step_status','completed','artifact_id',published,'digest',receipt->>'content_digest')));
+    receipt := public.record_deliverable_artifact(workspace,actor,plan_key,target,null,null,
+        'final','Summary',content,1,null,binding);
+    draft := (receipt->>'artifact_id')::uuid;
+    perform set_config('request.jwt.claim.role','authenticated',true);
+    results := public.read_deliverable_artifacts(workspace,target,50);
+    if jsonb_array_length(results) is distinct from 2 or results::text like '%provenance%'
+       or public.publish_deliverable_artifact(workspace,published)->>'outcome' is distinct from 'PUBLISHED'
+    then raise exception 'Invalid current results'; end if;
     update private.objective_intakes set version=3 where id=target;
+    if public.publish_deliverable_artifact(workspace,draft)->>'outcome' is distinct from 'STALE_REVISION'
+       or public.publish_deliverable_artifact(workspace,published)->>'outcome' is distinct from 'ALREADY_PUBLISHED'
+    then raise exception 'Invalid historical publication'; end if;
+    update private.objective_intakes set cancelled_at=clock_timestamp() where id=target;
+    begin
+        perform public.read_deliverable_artifacts(workspace,target,50);
+        raise exception 'Read cancelled objective results';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+        perform public.publish_deliverable_artifact(workspace,published);
+        raise exception 'Replayed receipt after cancellation';
+    exception when insufficient_privilege then null;
+    end;
+    update private.objective_intakes set cancelled_at=null where id=target;
+    perform set_config('request.jwt.claim.role','service_role',true);
     if public.manage_aai_capability_fence(job_key,worker,2,plan_key,resource,next_token,false)->>'state'
         is distinct from 'released' then raise exception 'Cleanup denied after revision change'; end if;
     if public.read_claimed_aai_objective(job_key,worker,2) is not null

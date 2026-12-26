@@ -887,8 +887,11 @@ class AAIExecutionEngine:
         agents: list[AgentIdentity],
         dependency_graph: DependencyGraph,
         budget: RootBudget,
+        *, objective_version: int | None = None,
     ) -> dict:
         """Execute a full plan with all AAI-05/06/07 features."""
+        if objective_version is not None and (type(objective_version) is not int or not 1 <= objective_version <= 16):
+            raise ValueError("Invalid reviewed revision")
         if (plan.workspace_id != str(self._integrations.workspace)
                 or plan.actor_id != str(self._integrations.actor)):
             raise ValueError("Execution scope mismatch")
@@ -995,7 +998,7 @@ class AAIExecutionEngine:
             evaluation["recorded_steps"] = len(evidence)
             evaluation["join_receipts"] = joins
 
-            saved = await self._synthesize_artifacts(plan, results)
+            saved = await self._synthesize_artifacts(plan, results, objective_version)
             evaluation["artifacts_saved"] = saved
 
         finally:
@@ -1037,7 +1040,7 @@ class AAIExecutionEngine:
             raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
         return receipt["step_id"]
 
-    async def _synthesize_artifacts(self, plan: StructuredPlan, results: list) -> bool:
+    async def _synthesize_artifacts(self, plan: StructuredPlan, results: list, objective_version: int | None) -> bool:
         """Persist deliverable-associated artifacts from actual execution
         results: one intermediate artifact per executed step (tied to its
         deliverable) plus a final synthesis artifact binding the authoritative
@@ -1049,6 +1052,7 @@ class AAIExecutionEngine:
         state. Publication remains an owner-authorized, receipted action.
         """
         objective_id = plan.objective_id
+        revision = {"objective_version": objective_version} if objective_version is not None else {}
         steps_by_id = {str(s.get("id")): s for s in plan.steps}
         artifacts = set()
         succeeded = 0
@@ -1057,7 +1061,10 @@ class AAIExecutionEngine:
             step = steps_by_id.get(str(result.step_id), {})
             deliverable_id = str(result.step_id)
             title = str(step.get("name") or deliverable_id).encode("utf-8")[:200].decode("utf-8", "ignore").strip() or "Step result"
+            required = step.get("arguments", {}).get("required", True) is not False
             content = {
+                **revision,
+                "required": required,
                 "step_id": str(result.step_id),
                 "success": bool(result.success),
                 "step_status": result.status.value,
@@ -1068,6 +1075,7 @@ class AAIExecutionEngine:
             if result.success:
                 succeeded += 1
             deliverable_outcomes.append({
+                "required": required,
                 "deliverable_id": deliverable_id,
                 "success": bool(result.success),
                 "step_status": result.status.value,
@@ -1094,6 +1102,7 @@ class AAIExecutionEngine:
                 return False
 
         final_content = {
+            **revision,
             "objective_id": str(objective_id),
             "plan_id": plan.plan_id,
             "steps_total": len(plan.steps),
