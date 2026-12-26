@@ -1067,3 +1067,20 @@ boundary: deliverable operation tools and neural-media families are not register
 MCP capabilities, so those deliverables yield explicit limited states; registering
 those execution backends is the remaining coverage gap. No migrations added; no
 runtime acceptance claimed. See docs/migration/AGENT_HANDOFF.md.
+
+### PR #90 · Local evidence assignments and launch review
+
+The earlier source checklist did not establish end-to-end availability.
+Four caller-scoped functions existed in SQL but were missing from the Core
+RPC allowlist. Commit `0e3f6a11` restores their use for conversation
+references, citations, capacity and group inputs. Commits `57823408`,
+`5bbc033a` and `17b0db65` cover required output assignments, source position
+accounting and fresh review at launch. This advances items 8–10, 12–20 and
+23–27. A revision never starts a job. The original inputs stay with their
+selected local operations. Synthesis can use released results.
+
+The assignment flow supports exact document chunks and memories. Keep mixed
+media, conditional inputs, missing clarification RPC contracts, durable
+compaction history and live acceptance open. See the
+[stack checklist](TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--scoped-evidence-planning-and-review)
+for verification scope and remaining dependencies.

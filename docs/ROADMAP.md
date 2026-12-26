@@ -37,6 +37,15 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-26 · In Progress · Local evidence review.** PR #90 restores
+thread references, citation receipts, capacity checks and node-specific
+evidence reads. All five clients can assign exact document chunks and
+memories to required local outputs through a versioned revision. Proposals
+keep original source positions and exclude private inputs from the
+coordinator. Launch review checks assignments, source revisions and current
+policy again. Mixed media and conditional evidence remain open. See the
+[verification record](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--scoped-evidence-planning-and-review).
+
 **2026-12-26 · In Progress · Reviewed tool outcomes.** PR #90 checks
 retained requirements before queueing a tool run and before the worker
 plans it. A lost sandbox reply or partial wave no longer triggers an

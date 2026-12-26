@@ -1636,3 +1636,56 @@ multi-host fencing, full native builds and device journeys, real database
 and Rust sandbox execution, GPU capacity and authorized strict-free Gemini
 acceptance remain unverified. No hosted migration, deployment, provider
 request or merge was performed.
+
+### PR #90 · Scoped evidence planning and review
+
+Starting from `6de3f84d` (AAI-01–09, Batch 02, S2-03, S3-04,
+S5-01/02/05/09 and S7-01–05). Verify the four existing authenticated RPC
+contracts for thread choices, citation receipts, specialist capacity and
+local group inputs. Keep SQL authority and deny unknown calls. Preserve
+explicit source isolation even for similar outputs, offer reviewed revisions
+on five clients and test source identity, scope, budgets and fallback behavior.
+Do not authorize execution, hosted transfer or quota use from a suggestion.
+
+**Implementation evidence**
+
+- `0e3f6a11` restores four caller-scoped RPCs from existing migrations
+  09700, 09800, 10100 and 10200. Core rejects mismatched receipts,
+  invalid conversation anchors and inconsistent available capacity.
+- `57823408` adds reviewed source assignments to Next.js, Python
+  compatibility, Tauri, SwiftUI and Compose. Saving uses the existing
+  revision contract, preserves history and requires renewed clarification.
+  Similar outputs retain distinct evidence scopes.
+- `5bbc033a` preserves original positions across ordered and weighted
+  grouping. A suggested split requires full coverage within estimated
+  byte limits and real required destinations. Measurement still applies.
+- `17b0db65` rejects an expanded coordinator prompt even when its digest
+  matches the returned text. Launch preview checks source versions, chunk
+  positions, citations and destinations against the retained intake.
+  Current policy and local capacity remain mandatory.
+
+**Local verification requested by the owner**
+
+Core passed 1,108 tests plus 34 subtests with the Chromium check enabled
+and 12 warnings. The 30 focused evidence tests include proposal and launch
+preview with simulated PostgREST, reference reads and local measurements.
+Web passed 369 tests with 16 skipped using two workers and a 20-second
+test timeout. TypeScript and Next.js production build passed with local
+settings and existing warnings. Desktop TypeScript and Vite passed.
+Swift and Kotlin passed syntax parsing only. Go gateway tests and vet passed.
+
+Isolated PGlite checks used fixture tables and dependencies for thread
+scope and redaction, cancellation, fresh, held and stale capacity, exact
+node inputs, coordinator isolation, optional destinations and stale graph
+rejection. Text citation checks covered receipt reuse and invalidation after
+a lifecycle change. The unused vector variable was declared as text in
+that fixture. Vector and hybrid retrieval, the full Supabase chain and
+live tenant isolation remain unverified.
+
+**Open gates**
+
+No phase, batch or AAI completion status changed. Mixed and conditional
+evidence, durable clarification and compaction RPCs, multi-host recovery,
+native builds and device tests, real Rust sandbox and GPU execution and
+authorized strict-free provider checks remain open. No new migration,
+hosted database change, deployment, provider call or merge was made.
