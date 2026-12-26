@@ -541,6 +541,9 @@ function objectiveIntake(){
       });
     }
     for(const proposal of history.proposals){
+      if(proposal.state==="accepted"&&proposal.intake_version===result.version&&proposal.evidence_summary){
+        text(view,"Plan "+proposal.revision+" · "+proposal.evidence_summary);
+      }
       details(view,"Plan "+proposal.revision+" · "+proposal.state.replaceAll("_"," "),{
         review:proposal.review_notes, strategy:proposal.plan?.strategy,operations:proposal.plan?.route_graph,requirements:proposal.plan?.requirements,tasks:proposal.plan?.tasks,
         routes:proposal.plan?.routes,capabilities:proposal.plan?.capabilities,blockers:proposal.plan?.blockers,

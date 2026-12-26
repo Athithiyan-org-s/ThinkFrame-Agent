@@ -169,6 +169,7 @@ private struct IntakeSnapshot: Decodable {
         let digest, state: String
         let revision, intake_version: Int
         let review_notes: [String]?
+        let evidence_summary: String?
         let compaction_action: String?
         let plan: Plan?
     }
@@ -450,6 +451,10 @@ struct ObjectiveIntake: View {
                     DisclosureGroup("Plan " + String(proposal.revision) + " · " + label(proposal.state)) {
                         if let plan = proposal.plan {
                             Text(label(plan.strategy))
+                            if proposal.state == "accepted", proposal.intake_version == version,
+                               let summary = proposal.evidence_summary {
+                                Text(summary).font(.headline)
+                            }
                             if let notes = proposal.review_notes {
                                 ForEach(notes.indices, id: \.self) { index in Text(notes[index]) }
                             }

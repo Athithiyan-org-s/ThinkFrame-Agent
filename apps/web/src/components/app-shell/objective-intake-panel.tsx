@@ -28,6 +28,7 @@ type Intake = {
 };
 type Proposal = {
   review_notes?: string[];
+  evidence_summary?: string;
   compaction_action?: string;
   id: string; digest: string; intake_version: number; revision: number; state: string;
   plan: {
@@ -507,6 +508,8 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
       {proposals.map((proposal) => <details key={proposal.id}>
         <summary>Plan {proposal.revision} · {label(proposal.state)}{proposal.plan ? ' · ' + label(proposal.plan.strategy) : ''}</summary>
         {proposal.plan && <>
+          {proposal.state === 'accepted' && proposal.intake_version === open.version && proposal.evidence_summary &&
+            <p><strong>{proposal.evidence_summary}</strong></p>}
           {proposal.review_notes && <details><summary>Assignments, evidence and authorization</summary>
             <ul>{proposal.review_notes.map((note, i) => <li key={i}>{note}</li>)}</ul>
             {proposal.compaction_action && proposal.state === 'awaiting_review' &&

@@ -251,3 +251,28 @@ it.each(['save', 'edited', 'stale'] as const)('binds proposed evidence changes t
   expect(JSON.parse(fetcher.mock.calls[3][1].body).operation).toBe('plans');
   expect(screen.queryByText(proposal.compaction_action)).not.toBeInTheDocument();
 });
+
+it.each(['accepted', 'superseded', 'stale'])('scopes local settlement summaries to the current accepted plan (%s)', async mode => {
+  const id = '22222222-2222-4222-8222-222222222222';
+  const current = { workspace_id: workspace, id, execution_authorized: false };
+  const view = { ...current, version: 4, state: 'ready_for_planning', answers: {},
+    intake: { instructions: 'Compare sources', missing_inputs: [], sources: [] } };
+  const proposal = {
+    id: '33333333-3333-4333-8333-333333333333', state: mode === 'stale' ? 'accepted' : mode,
+    digest: 'a'.repeat(64), revision: 2, intake_version: mode === 'stale' ? 3 : 4,
+    evidence_summary: 'Local evidence · 1 of 2 prompts settled · 123 input and 11 output tokens settled',
+    review_notes: ['work_3 · source positions 2 · uncertain · observed output unknown'],
+    plan: { tasks: [], strategy: 'direct', routes: [], requirements: [], blockers: [],
+      capabilities: { local_text: 'unknown', gemini: 'unavailable' } },
+  };
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json(view))
+    .mockResolvedValueOnce(Response.json({ ...current, proposals: [proposal] }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<ObjectiveIntakePanel workspace={workspace} />);
+  change(screen.getByLabelText('Saved objective ID'), id);
+  fireEvent.click(screen.getByText('Read objective and history'));
+  await screen.findByText(proposal.review_notes[0]);
+  expect(!!screen.queryByText(proposal.evidence_summary)).toBe(mode === 'accepted');
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});

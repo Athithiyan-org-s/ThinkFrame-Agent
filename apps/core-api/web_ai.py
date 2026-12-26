@@ -2415,6 +2415,9 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             if proposal.get('plan'):
                 plan = record(proposal['plan'])
                 content += '<p>Strategy ' + e(plan['strategy'].replace('_', ' ')) + '</p>'
+                if (proposal['state'] == 'accepted' and proposal.get('intake_version') == version
+                        and proposal.get('evidence_summary')):
+                    content += '<p><strong>' + e(proposal['evidence_summary']) + '</strong></p>'
                 for note in proposal.get('review_notes', []):
                     content += '<p>' + e(note) + '</p>'
                 if plan.get('route_graph'):

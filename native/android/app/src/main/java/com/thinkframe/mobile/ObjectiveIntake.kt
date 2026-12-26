@@ -631,6 +631,9 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 val plan = proposal.optJSONObject("plan")
                 if (plan != null) {
                     Text(label(plan.getString("strategy")))
+                    if (proposal.optString("state") == "accepted" && proposal.optInt("intake_version") == version) {
+                        proposal.optString("evidence_summary").takeIf { it.isNotBlank() }?.let { Text(it) }
+                    }
                     proposal.optJSONArray("review_notes")?.let { notes ->
                         for (index in 0 until notes.length()) Text(notes.getString(index))
                     }
