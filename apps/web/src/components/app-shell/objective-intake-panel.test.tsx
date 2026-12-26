@@ -91,3 +91,32 @@ it('keeps status and history available without offering an unsupported run or st
   expect(screen.queryByText('Publish result')).not.toBeInTheDocument();
   expect(fetcher).toHaveBeenCalledTimes(3);
 });
+
+it('requires assignment of every exact source and sends only a revision for review', async () => {
+  const id = '22222222-2222-4222-8222-222222222222';
+  const current = { workspace_id: workspace, id, execution_authorized: false };
+  const intake = { instructions: 'Compare findings', missing_inputs: [],
+    sources: [{ id: 'first', ordinal: 0, retrieval: { receipt_id: 'receipt' } }, { id: 'second' }] };
+  const review = { targets: [{ id: 'work_1', label: 'Summary' }, { id: 'work_3', label: 'Analysis' }],
+    sources: [{ label: 'Document chunk 0', selected: '' }, { label: 'Private memory', selected: '' }] };
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json({ ...current, state: 'ready_for_planning', version: 4,
+      intake, answers: {}, evidence_review: review }))
+    .mockResolvedValueOnce(Response.json({ ...current, proposals: [] }))
+    .mockResolvedValueOnce(new Response(null, { status: 409 }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<ObjectiveIntakePanel workspace={workspace} />);
+  change(screen.getByLabelText('Saved objective ID'), id);
+  fireEvent.click(screen.getByText('Read objective and history'));
+  const save = await screen.findByText('Save evidence assignments');
+  expect(save).toBeDisabled();
+  change(screen.getByLabelText('Document chunk 0'), 'work_3');
+  expect(save).toBeDisabled();
+  change(screen.getByLabelText('Private memory'), 'work_1');
+  fireEvent.click(save);
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
+  expect(JSON.parse(fetcher.mock.calls[2][1].body)).toEqual({
+    workspace_id: workspace, id, version: 4, intake, operation: 'revise',
+    source_assignments: ['work_3', 'work_1'], request_id: expect.any(String),
+  });
+});

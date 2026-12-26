@@ -495,6 +495,30 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                     (prior.optJSONObject("intake")?.optString("instructions") ?: "Unavailable"))
             val contract = retained.optJSONObject("intake")
             if (contract != null && state in setOf("ready_for_planning", "clarification_required")) {
+                retained.optJSONObject("evidence_review")?.let { review ->
+                    val sources = review.getJSONArray("sources").objects()
+                    val targets = review.getJSONArray("targets").objects()
+                    val original = sources.map { it.getString("selected") }
+                    var selected by remember(owner, target, version, routeActor) { mutableStateOf(original) }
+                    Text("Assign each original source to a required local output. Other steps can use released results. Saving creates a revision without running it. Review any prior clarification answers again.")
+                    sources.forEachIndexed { index, item ->
+                        Text(item.getString("label"))
+                        targets.forEach { output ->
+                            val key = output.getString("id")
+                            OutlinedButton({
+                                selected = selected.toMutableList().apply { this[index] = key }
+                            }, enabled = !pending && selected[index] != key) {
+                                Text((if (selected[index] == key) "Selected · " else "") + output.getString("label"))
+                            }
+                        }
+                    }
+                    Button({
+                        send("revise", JSONObject().put("version", version).put("request_id", UUID.randomUUID().toString())
+                            .put("intake", contract).put("source_assignments", JSONArray(selected)))
+                    }, enabled = !pending && selected != original && selected.none { it.isBlank() }) {
+                        Text("Save evidence assignments")
+                    }
+                }
                 if (retained.has("reference_notice")) Text(retained.getString("reference_notice"))
                 for (choice in retained.optJSONArray("reference_choices").objects()) {
                     Button({

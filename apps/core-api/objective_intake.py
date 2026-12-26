@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, model
 from knowledge_context import authorize_workspace
 from local_run_contracts import local_database
 from objective_assessment import EXTRACTION_KINDS, extraction_domains, followup_reference, interpretation_constraint, validate_interpretation, assess_objective, explicit_requirement_conflict, missing_objective_details, post_release_clarification_questions
-from objective_planning import finalize_direct_route, propose_intake
+from objective_planning import evidence_targets, finalize_direct_route, propose_intake
 from offline_api import Bearer, rpc
 
 Key = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
@@ -265,9 +265,25 @@ class Submit(Command):
 
 class Revise(Command):
     operation: Literal["revise"]
+    source_assignments: list[Key] | None = Field(default=None, min_length=1, max_length=12)
     intake: Intake = Field(repr=False)
     version: StrictInt = Field(ge=1, le=16)
     request_id: UUID
+
+    @model_validator(mode="after")
+    def assign_sources(self):
+        if self.source_assignments is not None:
+            targets = evidence_targets(self.intake, self.id)
+            if (len(self.source_assignments) != len(self.intake.sources)
+                    or any(target not in targets for target in self.source_assignments)):
+                raise ValueError("Choose a required local output for each source")
+            if self.source_assignments == [s.assigned_to for s in self.intake.sources]:
+                raise ValueError("Evidence assignments have not changed")
+            data = self.intake.model_dump(mode="json")
+            for source, target in zip(data["sources"], self.source_assignments, strict=True):
+                source["assigned_to"] = target
+            self.intake = Intake.model_validate(data)
+        return self
 
 
 class Read(Command):
@@ -885,7 +901,18 @@ def project(row, *, actor, workspace, objective_id):
     except ValueError:
         raise HTTPException(502, "Stored objective contract unavailable") from None
     assessment = assess_objective(intake.instructions)
+    history = row.get("intake_history", [])
+    editable = (row.get("state") in ("ready_for_planning", "clarification_required")
+                and not row.get("execution") and type(row.get("version")) is int and 1 <= row["version"] < 15
+                and isinstance(history, list) and len(history) < 6)
+    targets = evidence_targets(intake, objective_id) if editable else {}
+    review = {
+        "targets": [{"id": key, "label": value} for key, value in targets.items()],
+        "sources": [{"label": f"{s.kind} · {s.id}" + (f" · chunk {s.ordinal}" if s.ordinal is not None else "")
+                     + f" · {s.digest[:12]}", "selected": s.assigned_to or ""} for s in intake.sources],
+    } if targets else None
     return {**row, "assessment": asdict(assessment),
+            **({"evidence_review": review} if review else {}),
             "tool_run_blocker": tool_run_blocker(intake),
             "can_continue_interpretation": not intake.exclusions,
             "can_interpret": bool(not intake.interpretation_only and not intake.constraints

@@ -217,6 +217,18 @@ def select(label, name, options, selected=None):
     ) + '</select></label>'
 
 
+def evidence_fields(review):
+    targets = rows(review["targets"], 11)
+    fields = "<p>Assign each original source to a required local output. Other steps can use released results. Saving creates a revision without running it. Review any prior clarification answers again.</p>"
+    for index, source in enumerate(rows(review["sources"], 12)):
+        fields += f'<label>{e(source["label"])}<select name="target_{index}" required><option value="">Choose a required output</option>'
+        for target in targets:
+            selected = " selected" if source["selected"] == target["id"] else ""
+            fields += f'<option value="{e(target["id"])}"{selected}>{e(target["label"])}</option>'
+        fields += "</select></label>"
+    return fields
+
+
 def confirm(label="Confirm action"):
     return f'<label><input type="checkbox" name="confirm" value="yes" required>{e(label)}</label>'
 
@@ -2054,11 +2066,19 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             body['intake'] = {'instructions': values['instructions'], 'surface': 'chat', 'privacy': values['privacy'],
                               'missing_inputs': [{'id': 'details', 'question': question}] if question else []}
         elif operation == 'revise':
-            exact(values, 'op', 'id', 'version', 'request_id', 'contract')
             try:
                 contract = json.loads(values['contract'])
-            except (ValueError, RecursionError):
+            except (KeyError, ValueError, RecursionError):
                 invalid()
+            targets = []
+            if 'target_0' in values:
+                sources = contract.get("sources") if isinstance(contract, dict) else None
+                if not isinstance(sources, list) or not 1 <= len(sources) <= 12:
+                    invalid()
+                targets = [f"target_{i}" for i in range(len(sources))]
+            exact(values, 'op', 'id', 'version', 'request_id', 'contract', *targets)
+            if targets:
+                body["source_assignments"] = [values[key] for key in targets]
             body.update(request_id=uid(values['request_id']), version=integer(values['version'], 1, 16), intake=contract)
         elif operation == 'clarify':
             exact(values, 'op', 'id', 'version', 'question_id', 'answer', 'request_id')
@@ -2288,6 +2308,10 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         if result.get('intake'):
             intake = record(result['intake'])
             if result['state'] in ('ready_for_planning', 'clarification_required'):
+                if result.get("evidence_review"):
+                    content += action(request, path, fields_for("revise") + with_version + hidden("request_id", str(uuid4()))
+                                      + hidden("contract", json.dumps(intake, ensure_ascii=False, separators=(",", ":")))
+                                      + evidence_fields(result["evidence_review"]), "Save evidence assignments")
                 if result.get("reference_notice"):
                     content += "<p>" + e(result["reference_notice"]) + "</p>"
                 for choice in rows(result.get("reference_choices", []), 52):

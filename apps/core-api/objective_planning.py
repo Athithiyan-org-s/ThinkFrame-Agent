@@ -26,16 +26,17 @@ ROLES = {"reasoning": "analyze", "research": "analyze", "data_analysis": "analyz
          "mathematics": "analyze", "debugging": "critique", "document": "outline"}
 
 
-def plan_tasks(intake: "Intake", root: UUID, *, can_delegate: bool):
+def plan_tasks(intake: "Intake", root: UUID, *, can_delegate: bool, review_source_split=False):
     assessment = assess_objective(intake.instructions, permit_specialists=can_delegate)
     can_delegate = can_delegate and not any(DIRECT.search(text) for text in [intake.instructions, *intake.constraints])
+    scoped = review_source_split or any(s.assigned_to for s in intake.sources)
     if intake.deliverables:
         requirements = [item.model_dump() for item in intake.deliverables]
         required_domains = {
             deliverable.intent for item in requirements if item["required"]
             for deliverable in assess_objective(item["outcome"], permit_specialists=False).deliverables
         } - {"unclassified", "question"}
-        specialize = can_delegate and (len(required_domains) > 1 or any(
+        specialize = can_delegate and (scoped or len(required_domains) > 1 or any(
             item.get("operation") or item.get("hosted_model") or knowledge_query(item["outcome"]) for item in requirements if item["required"]
         ) or any(
             item["after"] for item in requirements if item["required"]
@@ -56,7 +57,7 @@ def plan_tasks(intake: "Intake", root: UUID, *, can_delegate: bool):
     common_scope = (len({tuple(item["intents"]) for item in obligations if item["required"]}) == 1
                     and not any(item["after"] or item.get("operation") or item.get("hosted_model") or knowledge_query(item["outcome"])
                                 for item in requirements))
-    if common_scope or required_count < 2 or (intake.ceilings.local_output_tokens is not None
+    if (common_scope and not scoped) or required_count < 2 or (intake.ceilings.local_output_tokens is not None
                               and intake.ceilings.local_output_tokens < 96 * (required_count + 1)):
         specialize = False
     # Only split individually addressable jobs. A single model call can satisfy
@@ -88,11 +89,16 @@ def plan_tasks(intake: "Intake", root: UUID, *, can_delegate: bool):
         raise HTTPException(409, "The proposal does not preserve every deliverable")
     by_id = {item["id"]: item for item in requirements}
     depth = {}
-    for task in tasks:
+    for index, task in enumerate(tasks):
         depth[task["id"]] = 1 + max((depth[parent] for parent in task["after"]), default=0)
         task["criteria"] = [by_id[item]["completion"] for item in task["deliverables"]]
         task["required"] = any(by_id[item]["required"] for item in task["deliverables"])
-        task["inputs"] = {"dependencies": task["after"], "exact_sources": [str(source.id) for source in intake.sources]}
+        # Assigned evidence belongs to the corresponding downstream operation.
+        # Never expose it to the coordinator, synthesis or a direct fallback.
+        task["inputs"] = {"dependencies": task["after"], "exact_sources": [
+            str(source.id) for source in intake.sources
+            if not scoped or (strategy != "direct" and source.assigned_to == f"work_{index}")
+        ]}
         task["output"] = "text"
         task["authorization"] = "separate_local_execution_review"
         task["on_failure"] = "report_unresolved_required_work" if task["required"] else "report_optional_omission"
@@ -174,6 +180,30 @@ def reviewed_operations(plan, intake, maximum, knowledge_ready, tools_ready, fam
         elif node["action"] in ("tool", "knowledge"):
             task["output"] = "workflow_receipt"
     return validate_plan({"version": 1, "tasks": nodes})
+
+
+def evidence_targets(intake: "Intake", root: UUID):
+    """Offer only structurally possible destinations. No execution grant or inference."""
+    items = intake.deliverables
+    if (not intake.sources or not items or not items[0].required or intake.interpretation_only
+            or any(s.kind not in ("document", "memory") or s.kind == "document" and s.ordinal is None
+                   for s in intake.sources)
+            or any(d.operation or d.hosted_model or d.when or knowledge_query(d.outcome) for d in items)
+            or any(DIRECT.search(text) for text in [intake.instructions, *intake.constraints])):
+        return {}
+    targets = {f"work_{i}": f"{d.id} · {d.outcome}" for i, d in enumerate(items) if i and d.required}
+    if not targets:
+        return {}
+    # Probe the same local graph envelope used during proposal construction.
+    # Only metadata is needed. The caller still selects every assignment.
+    try:
+        plan = plan_tasks(intake, root, can_delegate=True, review_source_split=True)
+        if plan["strategy"] == "direct" or not reviewed_operations(
+                plan, intake, output_ceiling(plan, intake), False, False, set()):
+            return {}
+    except (HTTPException, ValueError):
+        return {}
+    return targets
 
 
 def exact_direct_prompt(intake: "Intake", answers, route_graph=None):
@@ -992,8 +1022,9 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
     if grouped:
         if not route_graph or any(task["action"] != "local" for task in route_graph["tasks"]):
             blockers.append("required_local_evidence_graph_missing")
-        for task in plan["tasks"]:
-            task["inputs"]["exact_sources"] = [str(s.id) for s in intake.sources if s.assigned_to == task.get("operation_id")]
+        elif not {s.assigned_to for s in intake.sources}.issubset(
+                task.get("operation_id") for task in plan["tasks"] if task["required"]):
+            blockers.append("required_local_evidence_graph_missing")
     if intake.continue_after_interpretation and not route_graph:
         blockers.append("interpretation_graph_capacity_required")
     if not route_graph and (operations or any(knowledge_query(item["outcome"]) and item["required"] for item in plan["requirements"])):
@@ -1154,7 +1185,10 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
                     groups.append({"assigned_to": f"work_{len(groups)+1}", "positions": [], "estimated_bytes": 0})
                 groups[-1]["positions"].append(position)
                 groups[-1]["estimated_bytes"] += size
-            if 2 <= len(groups) <= 4:
+            targets = list(evidence_targets(intake, root))
+            if 2 <= len(groups) <= min(4, len(targets)):
+                for group, target in zip(groups, targets):
+                    group["assigned_to"] = target
                 plan["compaction"] = {"method": "complete_local_groups_v1", "requires_revision": True,
                     "digest": sha256(canonical([str(workspace), str(root), version, source_observations, groups]).encode()).hexdigest(),
                     "groups": groups, "omitted": [], "alternatives": ["sequential_review", "intermediate_synthesis"]}

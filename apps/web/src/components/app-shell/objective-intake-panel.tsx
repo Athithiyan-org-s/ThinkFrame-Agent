@@ -3,7 +3,13 @@
 import { useEffect, useRef, useState } from 'react';
 
 type Source = { retrieval?: object; kind: string; id: string; version: string; digest: string; ordinal?: number };
+type EvidenceReview = {
+  sources: { label: string; selected: string }[];
+  targets: { id: string; label: string }[];
+};
+
 type Intake = {
+  evidence_review?: EvidenceReview;
   id: string; state: string; version: number;
   reference_choices?: {label: string; reference: string}[]; reference_notice?: string;
   tool_run_blocker?: string | null;
@@ -329,6 +335,11 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
       {open.intake && <p>{open.intake.instructions}</p>}
       {open.model_assessment && <p role="status">Interpretation · {open.model_assessment.model} {label(open.model_assessment.state)}</p>}
       {open.intake?.continue_after_interpretation && <p>Interpretation is the first step. Review the released result, then authorize each graph operation separately. All steps share this objective’s budget.</p>}
+      {open.evidence_review && open.intake && <EvidenceAssignments
+        key={workspace + ':' + id + ':' + open.version} review={open.evidence_review}
+        disabled={busy || contract !== undefined || revisionText !== undefined || !!source.id}
+        save={source_assignments => void send('revise', { version: open.version, intake: open.intake,
+          source_assignments, request_id: crypto.randomUUID() })} />}
       {open.reference_notice && <p role="status">{open.reference_notice}</p>}
       {open.reference_choices?.map(choice => <button key={choice.reference} type="button" disabled={busy}
         onClick={() => void send('revise', {request_id: crypto.randomUUID(), version: open.version,
@@ -513,6 +524,30 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
           workspace={workspace} objective={id} version={open.version} />}
     </>}
   </details>;
+}
+
+function EvidenceAssignments({ review, disabled, save }: {
+  review: EvidenceReview; disabled: boolean; save: (targets: string[]) => void;
+}) {
+  const [choices, setChoices] = useState(() => review.sources.map(source => source.selected));
+  const complete = choices.every(id => review.targets.some(target => target.id === id));
+  const changed = choices.some((id, index) => id !== review.sources[index].selected);
+  return <fieldset disabled={disabled}>
+    <legend>Assign evidence to local outputs</legend>
+    <p>Only the selected output receives each original source. Other steps can use released results.
+      Saving creates a revision without running it. Review any prior clarification answers again.</p>
+    {review.sources.map((source, index) => <label key={source.label}>{source.label}
+      <select value={choices[index]} onChange={event => {
+        const next = choices.slice();
+        next[index] = event.target.value;
+        setChoices(next);
+      }}>
+        <option value="">Choose a required output</option>
+        {review.targets.map(target => <option key={target.id} value={target.id}>{target.label}</option>)}
+      </select>
+    </label>)}
+    <button type="button" disabled={!complete || !changed} onClick={() => save(choices)}>Save evidence assignments</button>
+  </fieldset>;
 }
 
 type ObjectiveArtifact = {

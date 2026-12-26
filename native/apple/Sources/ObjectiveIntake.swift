@@ -199,6 +199,13 @@ private struct IntakeSnapshot: Decodable {
     let evaluations: [Evaluation]?
     let id, actor_id, workspace_id: UUID
     let execution_authorized: Bool
+    struct EvidenceReview: Decodable {
+        struct Source: Decodable { let label, selected: String }
+        struct Target: Decodable, Identifiable { let id, label: String }
+        let sources: [Source]
+        let targets: [Target]
+    }
+    let evidence_review: EvidenceReview?
     let reference_choices: [[String: String]]?
     let reference_notice: String?
     let can_interpret, can_continue_interpretation: Bool?
@@ -212,6 +219,28 @@ private struct IntakeSnapshot: Decodable {
     let intake: Intake?
     let answers: [String: String]?
     let proposals: [Proposal]?
+}
+
+private struct EvidenceAssignments: View {
+    let review: IntakeSnapshot.EvidenceReview
+    let save: ([String]) -> Void
+    @State private var edits: [Int: String] = [:]
+
+    var body: some View {
+        let values = review.sources.indices.map { edits[$0] ?? review.sources[$0].selected }
+        VStack(alignment: .leading) {
+            Text("Assign each original source to a required local output. Other steps can use released results. Saving creates a revision without running it. Review any prior clarification answers again.")
+            ForEach(review.sources.indices, id: \.self) { index in
+                Text(verbatim: review.sources[index].label)
+                Picker("Local output", selection: Binding(get: { values[index] }, set: { edits[index] = $0 })) {
+                    Text("Choose a required output").tag("")
+                    ForEach(review.targets) { target in Text(verbatim: target.label).tag(target.id) }
+                }
+            }
+            Button("Save evidence assignments") { save(values) }
+                .disabled(values.contains("") || values == review.sources.map(\.selected))
+        }
+    }
 }
 
 struct ObjectiveIntake: View {
@@ -279,6 +308,14 @@ struct ObjectiveIntake: View {
                 }
                 if let intake = view.intake {
                     if ["ready_for_planning", "clarification_required"].contains(view.state ?? "") {
+                        if let review = view.evidence_review {
+                            EvidenceAssignments(review: review) { targets in
+                                guard let draft = try? JSONSerialization.jsonObject(with: Data(retainedContract.utf8)) as? [String: Any]
+                                else { notice = "Reload this objective before revising."; return }
+                                send("revise", ["intake": draft, "version": version, "source_assignments": targets,
+                                                "request_id": UUID().uuidString.lowercased()])
+                            }.id(view.id.uuidString + String(version))
+                        }
                         if let notice = view.reference_notice { Text(notice) }
                         ForEach(view.reference_choices ?? [], id: \.self) { choice in
                             Button(choice["label"] ?? "Review evidence") {

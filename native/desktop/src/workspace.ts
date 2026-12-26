@@ -417,6 +417,26 @@ function objectiveIntake(){
     for(const prior of result.intake_history??[])details(view,"Earlier revision "+prior.previous_version,prior.intake??{state:"unavailable"});
     if(result.intake)text(view,result.intake.instructions);
     if(result.intake&&["ready_for_planning","clarification_required"].includes(result.state)){
+      const review=result.evidence_review;
+      if(review){
+        text(view,"Assign each original source to a required local output. Other steps can use released results. Saving creates a revision without running it. Review any prior clarification answers again.");
+        const menus=review.sources.map((source:Row)=>{
+          const menu=document.createElement("select");
+          menu.add(new Option("Choose a required output",""));
+          for(const target of review.targets)menu.add(new Option(target.label,target.id));
+          menu.value=source.selected;
+          text(view,source.label,"label").append(menu);
+          return menu;
+        });
+        button(view,"Save evidence assignments",async()=>{
+          if(!sameObjective())return;
+          const assignments=menus.map((menu:HTMLSelectElement)=>menu.value);
+          if(assignments.includes("")){status.textContent="Choose an output for every source.";return;}
+          if(assignments.every((value:string,i:number)=>value===review.sources[i].selected))return;
+          await request("revise",{version:result.version,request_id:uuid(),intake:result.intake,source_assignments:assignments});
+          await refresh();
+        });
+      }
       if(result.reference_notice)text(view,result.reference_notice);
       for(const choice of result.reference_choices??[]){
         button(view,choice.label,async()=>{

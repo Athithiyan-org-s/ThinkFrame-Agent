@@ -135,3 +135,163 @@ def test_scoped_capacity_and_group_input_do_not_open_arbitrary_rpcs():
             with pytest.raises(HTTPException):
                 await rpc(client, {}, "arbitrary_function", {}, dict)
     asyncio.run(check())
+
+
+def contract():
+    return dict(instructions="Summarize the findings", surface="agent_studio",
+                deliverables=[dict(id=key, outcome="Summarize " + key, completion="Cite the source",
+                                   required=key != "extra") for key in ("overview", "first", "extra", "second")],
+                sources=[dict(kind="document", id=DOC, ordinal=0, version=HIT["revision"], digest=DIGEST),
+                         dict(kind="memory", id=TURN, version="2026-01-01T00:00:00Z", digest=DIGEST)])
+
+
+def test_group_assignment_preserves_exact_evidence_and_does_not_launch(service):
+    from objective_intake import Intake
+    from objective_planning import plan_tasks, reviewed_operations
+    api, intake, _, _, calls = service
+    intake.pop("conversation_anchor")
+    intake.update(contract())
+    result = api.post(PATH, json=dict(REQUEST, operation="read")).json()
+    review = result["evidence_review"]
+    assert [t["id"] for t in review["targets"]] == ["work_1", "work_3"]
+    assert [s["selected"] for s in review["sources"]] == ["", ""]
+    assert plan_tasks(Intake.model_validate(intake), ROOT, can_delegate=True)["strategy"] == "direct"
+    calls.clear()
+    response = api.post(PATH, json=dict(REQUEST, operation="revise", intake=result["intake"], version=2,
+                                        request_id=str(uuid4()), source_assignments=["work_3", "work_1"]))
+    assert response.status_code == 200
+    assert [name for name, _ in calls] == ["objective_intake"]
+    updated = response.json()
+    assert updated["execution_authorized"] is False
+    assert updated["intake"]["sources"] == [dict(intake["sources"][0], assigned_to="work_3"),
+                                              dict(intake["sources"][1], assigned_to="work_1")]
+    scoped = Intake.model_validate(updated["intake"])
+    plan = plan_tasks(scoped, ROOT, can_delegate=True)
+    assert plan["strategy"] == "parallel"
+    graph = reviewed_operations(plan, scoped, 256, False, False, set())
+    assert [n["id"] for n in graph["tasks"]] == ["work_1", "work_2", "work_3", "finish"]
+    assert [t["inputs"]["exact_sources"] for t in plan["tasks"]] == [[], [TURN], [], [DOC], []]
+    assert plan_tasks(scoped, ROOT, can_delegate=False)["tasks"][0]["inputs"]["exact_sources"] == []
+
+
+@pytest.mark.parametrize("targets", [["work_2", "work_3"], ["work_0", "work_1"], ["work_1"], ["finish", "work_3"]])
+def test_unknown_optional_or_incomplete_group_is_rejected_before_write(service, targets):
+    api, *_, calls = service
+    response = api.post(PATH, json=dict(REQUEST, operation="revise", intake=contract(), version=2,
+                                        request_id=str(uuid4()), source_assignments=targets))
+    assert response.status_code == 400 and not calls
+
+
+@pytest.mark.parametrize("change", [dict(instructions="Answer directly"), dict(ceilings={"local_output_tokens": 32}),
+                                    dict(interpretation_only=True), dict(sources=[TURN_REF], conversation_anchor=ANCHOR)])
+def test_no_group_review_for_incompatible_contracts(change):
+    from objective_intake import Intake
+    from objective_planning import evidence_targets
+    assert not evidence_targets(Intake.model_validate({**contract(), **change}), ROOT)
+
+
+def test_compatibility_assignments_escape_labels_and_keep_source_order():
+    from web_ai import evidence_fields
+    html = evidence_fields(dict(targets=[dict(id="work_1", label="<unsafe>")],
+                                sources=[dict(label="A & B", selected="work_1"), dict(label="B", selected="")]))
+    assert "<unsafe>" not in html and "&lt;unsafe&gt;" in html and "A &amp; B" in html
+    assert html.index("target_0") < html.index("target_1")
+    assert html.count('value="work_1" selected') == 1
+
+
+@pytest.mark.parametrize("change", [dict(version=15), dict(intake_history=[{}]*6), dict(intake_history=True),
+                                    dict(execution={"id": ROOT}), dict(state="cancelled")])
+def test_review_respects_revision_limits(change):
+    from objective_intake import project
+    row = dict(SCOPE, intake=contract(), state="ready_for_planning")
+    row.update(change)
+    assert "evidence_review" not in project(row, actor=ACTOR, workspace=WORKSPACE, objective_id=ROOT)
+
+
+def test_unchanged_assignments_do_not_consume_a_revision(service):
+    api, *_, calls = service
+    intake = contract()
+    for source in intake["sources"]:
+        source["assigned_to"] = "work_1"
+    response = api.post(PATH, json=dict(REQUEST, operation="revise", intake=intake, version=2,
+                                        request_id=str(uuid4()), source_assignments=["work_1", "work_1"]))
+    assert response.status_code == 400 and not calls
+
+
+def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypatch):
+    from datetime import datetime
+    from types import SimpleNamespace
+    from uuid import UUID
+    import hybrid_routes
+    import knowledge_lifecycle
+    import neural_media
+    import objective_planning as planning
+    from objective_intake import Intake
+
+    data = contract()
+    for source, node in zip(data["sources"], ["work_1", "work_3"], strict=True):
+        source["assigned_to"] = node
+    worker = dict(alias="worker", revision="v2", state="available", free_slots=1, fresh=True, hold=False,
+                  observed_at="2026-01-01T00:00:00Z", active_leases=0, own_pending=0, own_running=0)
+    scope = dict(workspace_id=WORKSPACE, actor_id=ACTOR)
+    measured = []
+
+    def respond(request):
+        params = json.loads(request.content)
+        assert params["p_workspace"] == WORKSPACE
+        name = request.url.path.split("/")[-1]
+        if name == "preview_objective_knowledge":
+            assert params["p_id"] == ROOT and params["p_version"] == 2
+            prompt = params["p_prompt"]
+            return httpx.Response(200, json=dict(SCOPE, input=prompt, digest=sha256(prompt.encode()).hexdigest()))
+        if name == "intelligence_inventory":
+            assert params["p_hosted"] is False
+            return httpx.Response(200, json=scope)
+        assert name == "objective_specialist_capacity"
+        return httpx.Response(200, json=dict(scope, items=[worker]))
+
+    async def capacity(*args):
+        policy = dict(features=dict(agents=True, knowledge=True, tools=True, workflows=True),
+                      state="unmanaged", revision=None)
+        return dict(execution_policy=policy, denied=["neural_media"], listeners=[])
+
+    async def references(*args, **kwargs):
+        ref = SimpleNamespace(content=CONTENT, content_digest=DIGEST,
+                              created_at=datetime.fromisoformat(data["sources"][1]["version"]))
+        return SimpleNamespace(documents=[ref], memories=[ref])
+
+    async def candidates(body, actor, prompt, inventory, local):
+        assert CONTENT not in prompt
+        measured.append(prompt)
+        return [dict(model="worker", deployment=dict(alias="worker", revision="v2"), state="eligible",
+                     context_input_bound=90, reason="measured", slots=1)]
+
+    async def registry(*args):
+        return {}
+
+    monkeypatch.setattr(neural_media, "capacity_view", capacity)
+    monkeypatch.setattr(knowledge_lifecycle, "exact_references", references)
+    monkeypatch.setattr(planning, "enabled", lambda: True)
+    monkeypatch.setattr(planning, "supporting_capabilities", registry)
+    monkeypatch.setattr(hybrid_routes, "media_capabilities", lambda *args: [])
+    monkeypatch.setattr(hybrid_routes, "local_candidates", candidates)
+
+    async def check():
+        async with httpx.AsyncClient(base_url="https://example.test", transport=httpx.MockTransport(respond)) as client:
+            async def propose():
+                return await planning.propose_intake(client, {}, UUID(ACTOR), UUID(WORKSPACE), UUID(ROOT),
+                                                     2, Intake.model_validate(data), [])
+            plan = await propose()
+            assert plan["blockers"] == []
+            assert plan["routes"][0]["state"] == "eligible"
+            assert plan["execution_authorized"] is False and not plan["hosted_routes"]
+            assert CONTENT not in json.dumps(plan, default=str)
+            assert plan["context_digest"] == sha256(measured[0].encode()).hexdigest()
+            worker.update(fresh=False)
+            stale = await propose()
+            assert "no_eligible_local_route" in stale["blockers"]
+            assert stale["routes"][0]["state"] == "blocked"
+            data.update(instructions="Answer directly")
+            assert "required_local_evidence_graph_missing" in (await propose())["blockers"]
+            assert len(measured) == 2
+    asyncio.run(check())
