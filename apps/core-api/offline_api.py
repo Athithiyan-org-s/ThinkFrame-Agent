@@ -26,7 +26,7 @@ RPC_NAMES = {"objective_evidence_usage", "objective_retained_usage", "objective_
              "read_offline_run","cancel_durable_job","cancel_offline_lane",
              "workflow_activity","submit_tool_workflow","read_tool_workflow","list_tool_workflows","queue_knowledge_reindex","list_knowledge_documents","list_knowledge_ingests","list_knowledge_memories","queue_knowledge_ingest",
              "search_knowledge_documents","match_knowledge_chunks","search_hybrid_knowledge","remember_preference","replace_preference","forget_knowledge_document","forget_preference",
-             "review_route_graph","submit_reviewed_graph_operation","read_graph_operation_admission",
+             "choose_objective_note", "review_route_graph","submit_reviewed_graph_operation","read_graph_operation_admission",
              "authorize_graph_nodes","revoke_graph_node_authorization","cancel_reviewed_graph_nodes",
              "review_graph_media_sources","authorize_graph_media_operation","read_graph_media_authorization",
              "review_graph_model_operation","authorize_graph_model_operation","read_graph_model_operation_authorization",

@@ -313,6 +313,19 @@ class ClarifyReleased(Command):
     anchor: str = Field(pattern=r"^work_([1-9]|10|11)$")
 
 
+class ChooseReleaseNote(Command):
+    """Opt one saved note into or out of a future local task review."""
+    operation: Literal["choose_release_note"]
+    request_id: UUID
+    version: StrictInt = Field(ge=1, le=16)
+    replay_id: UUID
+    anchor: str = Field(pattern=r"^work_([1-9]|10|11)$")
+    released_digest: Digest
+    choice_version: StrictInt = Field(ge=0, le=7)
+    selected: bool = Field(strict=True)
+    confirmed: bool = Field(strict=True)
+
+
 class ClarifyCandidate(Command):
     """Conversation-relative candidate selection for intelligent clarification.
 
@@ -589,7 +602,7 @@ class PlanHistory(Command):
 
 
 OBJECTIVE_COMMAND = TypeAdapter(Annotated[
-    Submit | Revise | Read | Clarify | ClarifyReleased | ClarifyCandidate |
+    Submit | Revise | Read | Clarify | ClarifyReleased | ChooseReleaseNote | ClarifyCandidate |
     DiscoverCandidates | RankCandidates | RetrieveCandidates | CorrectCandidate |
     InvalidateCandidate | PreviewCandidate | CompareCandidates | DetectAmbiguity |
     GetClarificationHistory | ReplanCandidate | Propose | Review | Launch |
@@ -1295,6 +1308,27 @@ async def attach_reference_choices(view, upstream, headers, body, actor):
         view["reference_notice"] = "Source discovery unavailable. Read the saved objective again."
 
 
+async def choose_release_note(upstream, headers, actor, body):
+    if not body.confirmed or body.selected != (body.choice_version % 2 == 0):
+        raise HTTPException(400, "Confirm the current local context change")
+    result = await rpc(upstream, headers, "choose_objective_note", {
+        "p_workspace": str(body.workspace_id), "p_id": str(body.id), "p_version": body.version,
+        "p_request": str(body.request_id), "p_replay": str(body.replay_id), "p_anchor": body.anchor,
+        "p_digest": body.released_digest, "p_revision": body.choice_version,
+        "p_selected": body.selected, "p_confirmed": body.confirmed,
+    }, dict)
+    receipt = {
+        "id": str(body.id), "workspace_id": str(body.workspace_id), "actor_id": str(actor),
+        "intake_version": body.version, "anchor": body.anchor, "released_digest": body.released_digest,
+        "request_id": str(body.request_id), "replay_id": str(body.replay_id),
+        "choice_version": body.choice_version + 1, "selected": body.selected,
+        "execution_authorized": False, "released_preserved": True,
+    }
+    if any(type(result.get(k)) is not type(value) or result.get(k) != value for k, value in receipt.items()):
+        raise HTTPException(502, "Read the objective to confirm the saved context")
+    return receipt
+
+
 async def release_clarifications(upstream, headers, actor, body, view=None):
     """SQL rechecks the released root and current ungranted graph node in one transaction."""
     saving = isinstance(body, ClarifyReleased)
@@ -1346,6 +1380,15 @@ async def release_clarifications(upstream, headers, actor, body, view=None):
                     raise ValueError
                 notes[label] = {"anchor": label, "key": key, "outcome": item.outcome,
                                 "answer": answer, "digest": result["released_digest"]}
+                if saved and "choice_version" in row:
+                    revision = row["choice_version"]
+                    if (type(revision) is not int or not 0 <= revision <= 8
+                            or row["selected"] is not bool(revision % 2) or type(row["editable"]) is not bool
+                            or str(UUID(row["replay_id"])) != row["replay_id"]
+                            or row["editable"] and (revision == 8 or item.hosted_model or item.operation)):
+                        raise ValueError
+                    notes[label].update(selected=row["selected"], editable=row["editable"],
+                                        choice_version=revision, replay_id=row["replay_id"])
         return list(notes.values())
     except (ValueError, TypeError, KeyError, IndexError, AttributeError):
         raise HTTPException(502, "Review the current released objective again") from None
@@ -1531,6 +1574,8 @@ def install_objective_intake(app, credentials, authenticated_user, client):
                     return await apply_compaction(upstream, headers, actor, body)
                 if isinstance(body, Launch):
                     return await finalize_direct_route(upstream, headers, actor, body, Intake)
+                if isinstance(body, ChooseReleaseNote):
+                    return await choose_release_note(upstream, headers, actor, body)
                 if isinstance(body, ClarifyReleased):
                     return await release_clarifications(upstream, headers, actor, body)
                 if isinstance(body, (DiscoverCandidates, RankCandidates, PreviewCandidate, CompareCandidates)):

@@ -867,13 +867,24 @@ def install_hybrid(app, credentials, authenticated_user, client):
                             "p_graph_digest": body.graph_digest, "p_node": body.graph_node}, dict)
                         if group:
                             from graph_routing import canonical
-                            if (set(group) != {"assigned_evidence", "group_digest"}
-                                    or not isinstance(group["assigned_evidence"], str) or not group["assigned_evidence"].strip()
-                                    or not isinstance(group["group_digest"], str)
-                                    or not re.fullmatch("[a-f0-9]{64}", group["group_digest"])):
-                                raise HTTPException(409, "Recheck the assigned evidence")
+                            if set(group) == {"optional_context", "context_receipt"}:
+                                content, digest = group["optional_context"], group["context_receipt"]
+                                if (not isinstance(content, str) or not content.strip()
+                                        or len(content.encode()) > 400
+                                        or not re.fullmatch(r"work_([1-9]|10|11)", body.graph_node)):
+                                    raise HTTPException(409, "Review the selected local context")
+                            elif set(group) == {"assigned_evidence", "group_digest"}:
+                                content, digest = group["assigned_evidence"], group["group_digest"]
+                                if not isinstance(content, str) or not content.strip():
+                                    raise HTTPException(409, "Recheck the assigned evidence")
+                            else:
+                                raise HTTPException(409, "Unexpected local context")
+                            if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
+                                raise HTTPException(409, "Recheck the context receipt")
                             task = canonical({**json.loads(task), **group})
                             if len(task.encode()) > 2000:
+                                if "optional_context" in group:
+                                    raise HTTPException(413, "Remove the optional note before reviewing this oversized prompt")
                                 raise HTTPException(413, "The released join needs a smaller reviewed group or another synthesis step")
                     if body.graph_node == "work_1" and graph_node["action"] == "local":
                         envelope = await rpc(upstream, headers, "interpretation_local_context", {
