@@ -25,6 +25,7 @@ def service(monkeypatch):
                  result_json_bytes=91, specialist_json_bytes=10, media_bytes=18, checkpoint_bytes=13,
                  caption_revision_bytes=17, media_reserved_bytes=30, media_limit_bytes=80)
     calls = []
+    trace, prior = {}, []
 
     def respond(request):
         assert request.headers["authorization"] == "Bearer fixture"
@@ -37,14 +38,17 @@ def service(monkeypatch):
         calls.append(name)
         if name == "objective_plan_review":
             assert params["p_operation"] == "read"
-            row = dict(SCOPE, execution_authorized=False, proposals=[proposal])
+            row = dict(SCOPE, execution_authorized=False, proposals=prior + [proposal])
+        elif name == "objective_evidence_usage":
+            assert params == dict(PARAMS, p_proposal=PROPOSAL, p_digest=proposal["digest"])
+            row = trace
         else:
             assert name == "objective_retained_usage" and params == PARAMS
             row = usage
         return httpx.Response(200, json=row)
 
     with TestClient(create_app(httpx.MockTransport(respond)), headers={"Authorization": "Bearer fixture"}) as api:
-        yield api, proposal, usage, calls
+        yield api, proposal, usage, calls, trace, prior
 
 
 def read(api):
@@ -56,7 +60,7 @@ def read(api):
 
 
 def test_usage_is_scoped_separate_and_read_only(service):
-    api, proposal, usage, calls = service
+    api, proposal, usage, calls = service[:4]
     result = read(api)
     assert result["plan"] == proposal["plan"]
     assert result["resource_observation"]["recorded_worker_ms"] == 0
@@ -74,7 +78,7 @@ def test_usage_is_scoped_separate_and_read_only(service):
      dict(lease_ms=True), dict(open_holds=-1), dict(media_limit_bytes=None), dict(media_limit_bytes=10),
      dict(observed_at="2026-12-26"), dict(observed_at=42), dict(measured_cpu_ms=1), dict(prompt="secret")])
 def test_refuse_partial_or_unbound_receipts(service, change):
-    api, proposal, usage, _ = service
+    api, proposal, usage, _ = service[:4]
     usage.update(change)
     proposal["resource_observation"] = {"forged": True}
     result = read(api)
@@ -84,10 +88,97 @@ def test_refuse_partial_or_unbound_receipts(service, change):
 
 
 def test_unadmitted_or_inactive_proposal(service):
-    api, proposal, usage, calls = service
+    api, proposal, usage, calls = service[:4]
     usage.clear()
     assert "resource_observation" not in read(api)
     for state in ("superseded", "awaiting_review", "expired", "cancelled", "rejected"):
         proposal.update(state=state)
         assert "resource_observation" not in read(api)
     assert calls.count("objective_retained_usage") == 1
+
+
+@pytest.fixture
+def evidence(service):
+    from objective_planning import compaction_digest
+    api, proposal, _, calls, trace, prior = service
+    source = dict(id=str(uuid4()), kind="document", version="d"*64, digest="e"*64, ordinal=0,
+                  state="retained_exact_reference", characters=800, encoded_bytes=1602)
+    excerpt = dict(start=0, end=525, digest="b"*64)
+    original = dict(source, suggestion=excerpt)
+    stage = dict(method="utf8_prefix_review_v1", requires_revision=True,
+                 digest=compaction_digest(WORKSPACE, ROOT, 1, [original]))
+    prior.append(dict(id=str(uuid4()), state="superseded", revision=1, intake_version=1, applied_version=2,
+                      plan=dict(compaction=stage, sources=[original])))
+    proposal["plan"].update(sources=[dict(source, excerpt=excerpt.copy())], context_digest="c"*64)
+    prompt = dict(state="settled", input_tokens=900, output_tokens=38, output_reserved=60)
+    trace.update(SCOPE, proposal_id=PROPOSAL, digest=proposal["digest"], intake_version=2,
+                 edits=[dict(proposal_id=prior[0]["id"], applied_version=2)],
+                 receipts=[dict(node="root", positions=[1], prompt=prompt)])
+    return api, proposal, calls, trace, prior
+
+
+def test_applied_excerpts_link_to_real_settlements(evidence):
+    api, proposal, calls, trace, _ = evidence
+    result = read(api)
+    assert result["plan"] == proposal["plan"]
+    assert result["evidence_usage"]["edits"] == trace["edits"]
+    assert "900 input and 38 output tokens settled" in result["evidence_summary"]
+    assert "reviewed excerpts retained from plan 1" in " ".join(result["review_notes"])
+    assert read(api) == result
+    assert calls == ["objective_plan_review", "objective_retained_usage", "objective_evidence_usage"] * 2
+
+
+@pytest.mark.parametrize("state", ["reserved", "published", "preflight", "dispatched", "uncertain", None])
+def test_groups_exclude_unsettled_and_missing_prompts(evidence, state):
+    api, proposal, _, trace, prior = evidence
+    prior.clear()
+    trace["edits"].clear()
+    first = proposal["plan"]["sources"][0]
+    first.update(assigned_to="work_3")
+    proposal["plan"]["sources"].extend([dict(first, id=str(uuid4()), assigned_to=target)
+                                        for target in ("work_1", "work_3")])
+    trace["receipts"][0].update(node="work_3", positions=[1, 3])
+    prompt = dict(state=state, input_tokens=210, output_reserved=83, output_tokens=None) if state else None
+    trace["receipts"].append(dict(node="work_1", positions=[2], prompt=prompt))
+    result = read(api)
+    assert "1 of 2 prompts settled" in result["evidence_summary"]
+    assert "900 input and 38 output tokens settled" in result["evidence_summary"]
+    assert ("observed output unknown" if state else "no current prompt receipt") in " ".join(result["review_notes"])
+
+
+@pytest.mark.parametrize("invalid", ["wrong_edit", "replaced", "excerpt", "scope", "version", "digest",
+                                      "unknown", "unsettled", "overrun", "node", "positions", "duplicate", "raw"])
+def test_invalid_trace_does_not_discard_resource_observation(evidence, invalid):
+    api, proposal, _, trace, prior = evidence
+    receipt = trace["receipts"][0]
+    proposal.update(evidence_usage={"forged": True}, evidence_summary="forged")
+    if invalid == "wrong_edit":
+        prior[0]["applied_version"] = 3
+    elif invalid == "replaced":
+        proposal["plan"]["sources"][0]["id"] = str(uuid4())
+    elif invalid == "excerpt":
+        proposal["plan"]["sources"][0]["excerpt"]["end"] = 12
+    elif invalid == "scope":
+        trace["workspace_id"] = str(uuid4())
+    elif invalid == "version":
+        trace["intake_version"] = 3
+    elif invalid == "digest":
+        trace["digest"] = "f"*64
+    elif invalid == "unknown":
+        trace.clear()
+    elif invalid == "unsettled":
+        receipt["prompt"]["state"] = "uncertain"
+    elif invalid == "overrun":
+        receipt["prompt"]["output_tokens"] = 61
+    elif invalid == "node":
+        receipt["node"] = "work_1"
+    elif invalid == "positions":
+        receipt["positions"] = [True]
+    elif invalid == "duplicate":
+        trace["receipts"].append(receipt)
+    else:
+        receipt["prompt"]["text"] = "private"
+    result = read(api)
+    assert "evidence_summary" not in result and "evidence_usage" not in result
+    assert result["resource_observation"]["lease_ms"] == 800
+    assert result["review_notes"][-1] == "Local evidence measurements unavailable."

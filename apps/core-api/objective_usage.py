@@ -1,5 +1,5 @@
 """Read-only observations for the admitted objective, outside its reviewed plan."""
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -76,6 +76,8 @@ def duration(ms):
 async def attach_usage(proposals, upstream, headers, scope, actor):
     for entry in proposals:
         entry.pop("resource_observation", None)
+        entry.pop("evidence_usage", None)
+        entry.pop("evidence_summary", None)
     if not proposals:
         return
     proposal = proposals[-1]  # objective_plan_review orders by increasing revision
@@ -94,3 +96,110 @@ async def attach_usage(proposals, upstream, headers, scope, actor):
         return
     proposal["resource_observation"] = usage.model_dump(mode="json", exclude={"actor_id", "id", "workspace_id"})
     proposal["review_notes"].extend(usage.notes())
+    if proposal["plan"].get("sources") and proposal["plan"].get("context_digest"):
+        try:
+            raw = await rpc(upstream, headers, "objective_evidence_usage", {
+                **scope, "p_proposal": proposal["id"], "p_digest": proposal["digest"],
+            }, dict)
+            trace = EvidenceUsage.model_validate(raw)
+            summary, notes = trace.describe(usage, proposals)
+        except (KeyError, ValueError, AttributeError, IndexError, TypeError, HTTPException):
+            proposal["review_notes"].append("Local evidence measurements unavailable.")
+            return
+        proposal["evidence_usage"] = trace.model_dump(mode="json", exclude={"actor_id", "workspace_id", "id"})
+        proposal["evidence_summary"] = summary
+        proposal["review_notes"].extend(notes)
+
+
+class Prompt(BaseModel, extra="forbid"):
+    state: Literal["reserved", "published", "preflight", "dispatched", "settled", "uncertain"]
+    input_tokens: StrictInt = Field(ge=1, le=4096)
+    output_reserved: StrictInt = Field(ge=1, le=512)
+    output_tokens: StrictInt | None = Field(ge=1, le=512)
+
+    @model_validator(mode="after")
+    def settlement(self):
+        if ((self.state == "settled") != (self.output_tokens is not None)
+                or self.output_tokens is not None and self.output_tokens > self.output_reserved):
+            raise ValueError("Inconsistent prompt settlement")
+        return self
+
+
+class Receipt(BaseModel, extra="forbid"):
+    node: str = Field(pattern=r"^(root|work_([1-9]|10|11))$")
+    positions: list[StrictInt] = Field(min_length=1, max_length=12)
+    prompt: Prompt | None
+
+
+class Edit(BaseModel, extra="forbid"):
+    proposal_id: UUID
+    applied_version: StrictInt = Field(ge=2, le=15)
+
+
+class EvidenceUsage(BaseModel, extra="forbid"):
+    workspace_id: UUID
+    actor_id: UUID
+    id: UUID
+    proposal_id: UUID
+    digest: str = Field(pattern="^[0-9a-f]{64}$")
+    intake_version: StrictInt = Field(ge=1, le=16)
+    edits: list[Edit] = Field(max_length=6)
+    receipts: list[Receipt] = Field(min_length=1, max_length=12)
+
+    def describe(self, usage, proposals):
+        latest = proposals[-1]
+        if (self.id, self.workspace_id, self.actor_id, self.proposal_id, self.digest, self.intake_version) != (
+                usage.id, usage.workspace_id, usage.actor_id, usage.proposal_id, latest["digest"], latest["intake_version"]):
+            raise ValueError("Changed evidence scope")
+        sources = latest["plan"]["sources"]
+        targets = {}
+        for pos, source in enumerate(sources, 1):
+            targets.setdefault(source.get("assigned_to") or "root", []).append(pos)
+        if ("root" in targets and len(targets) > 1
+                or list(targets.items()) != [(r.node, r.positions) for r in self.receipts]):
+            raise ValueError("Changed evidence assignments")
+
+        notes = []
+        previous = 0
+        for edit in self.edits:
+            prior = next((p for p in proposals[:-1] if p["id"] == str(edit.proposal_id)), None)
+            if (not prior or prior["state"] != "superseded" or prior["applied_version"] != edit.applied_version
+                    or prior["intake_version"] + 1 != edit.applied_version
+                    or not previous < edit.applied_version <= self.intake_version):
+                raise ValueError("Missing applied edit")
+            previous = edit.applied_version
+            stage = prior["compaction_review"]
+            for original, current in zip(prior["plan"]["sources"], sources, strict=True):
+                if any(original.get(k) != current.get(k)
+                       for k in ("id", "kind", "version", "digest", "ordinal", "retrieval")):
+                    raise ValueError("Edited source replaced")
+            if "groups" in stage:
+                if {g["assigned_to"]: g["positions"] for g in stage["groups"]} != targets:
+                    raise ValueError("Changed group assignments")
+                label = "source assignments"
+            else:
+                for span in stage["ranges"]:
+                    index = span["position"] - 1
+                    if sources[index]["excerpt"] != prior["plan"]["sources"][index]["suggestion"]:
+                        raise ValueError("Changed reviewed excerpt")
+                label = "reviewed excerpts"
+            notes.append(f"Intake version {previous} · {label} retained from plan {prior['revision']}.")
+
+        settled = []
+        for receipt in self.receipts:
+            label = f"{receipt.node} · source positions {', '.join(map(str, receipt.positions))}"
+            prompt = receipt.prompt
+            if prompt is None:
+                notes.append(f"{label} · no current prompt receipt")
+                continue
+            if prompt.state == "settled":
+                settled.append(prompt)
+            observed = str(prompt.output_tokens) if prompt.output_tokens is not None else "unknown"
+            notes.append(f"{label} · {prompt.state} · measured input {prompt.input_tokens} tokens · "
+                         f"reserved output {prompt.output_reserved} tokens · observed output {observed}")
+        summary = f"Local evidence · {len(settled)} of {len(targets)} prompts settled"
+        if settled:
+            summary += (f" · {sum(p.input_tokens for p in settled)} input and "
+                        f"{sum(p.output_tokens for p in settled)} output tokens settled")
+        notes.append("Counts cover whole local prompts. Settlement alone does not confirm a released result.")
+        return summary, notes
