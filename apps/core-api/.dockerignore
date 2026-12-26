@@ -209,3 +209,8 @@
 !video_intelligence.py
 !workflow_scheduler.py
 !residency_worker.py
+!aai_deliverables.py
+!objective_candidates.py
+!objective_tools.py
+!objective_usage.py
+!objective_activity.py

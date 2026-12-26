@@ -2038,7 +2038,16 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
     def objective_intake_controls(request, workspace):
         path = workspace_path(workspace, 'intelligence/objectives')
         identity = str(uuid4())
+        draft = str(uuid4())
         return ('<details><summary>Plan an objective</summary>'
+                + action(request, path, hidden('op', 'save_tool_draft') + hidden('id', draft)
+                         + '<fieldset><legend>Local text tools</legend><label>Task<select name="task">'
+                         + '<option value="summary">Counts and SHA-256</option><option value="text_stats">Counts</option>'
+                         + '<option value="sha256">SHA-256</option><option value="line_diff">Compare lines</option>'
+                         + '</select></label>' + area('Original text', 'original', 512)
+                         + '<label>Revised text for comparison only<textarea name="revised" maxlength="495"></textarea></label>'
+                         + '<p>512 characters or 495 combined for comparison. Line endings use LF. Saving does not run tools.</p>'
+                         + '<p>Draft ID <code>' + e(draft) + '</code></p></fieldset>', 'Save local text task')
                 + action(request, path, hidden('op', 'submit') + hidden('id', identity)
                          + area('Objective instructions', 'instructions', 2400)
                          + '<label>Routes<select name="privacy"><option value="local_only">Local only</option><option value="review_hosted">Consider Gemini for separate review</option></select></label>'
@@ -2079,6 +2088,11 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             question = values['question'].strip()
             body['intake'] = {'instructions': values['instructions'], 'surface': 'chat', 'privacy': values['privacy'],
                               'missing_inputs': [{'id': 'details', 'question': question}] if question else []}
+        elif operation == 'save_tool_draft':
+            exact(values, 'op', 'id', 'task', 'original', 'revised')
+            body.update(task=values['task'], original=values['original'])
+            if values['revised']:
+                body['revised'] = values['revised']
         elif operation == 'revise':
             try:
                 contract = json.loads(values['contract'])
@@ -2094,6 +2108,38 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             if targets:
                 body["source_assignments"] = [values[key] for key in targets]
             body.update(request_id=uid(values['request_id']), version=integer(values['version'], 1, 16), intake=contract)
+        elif operation in ('review_tools', 'queue_tools', 'stop_tools', 'tool_permission', 'publish_tool_result', 'save_remaining'):
+            fields = {'review_tools': (), 'queue_tools': ('digest', 'confirm'),
+                      'save_remaining': ('plan_id', 'digest', 'confirm'),
+                      'publish_tool_result': ('artifact_id', 'plan_id', 'artifact_version', 'digest', 'confirm'),
+                      'stop_tools': ('request_id', 'request_version', 'confirm'),
+                      'tool_permission': ('capability', 'enabled', 'confirm')}
+            exact(values, 'op', 'id', 'version', *fields[operation])
+            body['version'] = integer(values['version'], 1, 16)
+            if operation != 'review_tools':
+                if values['confirm'] != 'yes':
+                    invalid()
+                body['confirmed'] = True
+            if operation == 'queue_tools':
+                body['digest'] = values['digest']
+            elif operation == 'save_remaining':
+                body.update(plan_id=uid(values['plan_id']), digest=values['digest'])
+            elif operation == 'publish_tool_result':
+                body.update(artifact_id=uid(values['artifact_id']), plan_id=uid(values['plan_id']),
+                            artifact_version=integer(values['artifact_version'], 1, 100), digest=values['digest'])
+            elif operation == 'stop_tools':
+                body.update(request_id=uid(values['request_id']), request_version=integer(values['request_version'], 1, 16))
+            elif operation == 'tool_permission':
+                if values['enabled'] not in ('yes', 'no'):
+                    invalid()
+                body.update(capability=values['capability'], enabled=values['enabled'] == 'yes')
+        elif operation == 'choose_release_note':
+            exact(values, 'op', 'id', 'request_id', 'version', 'anchor', 'digest', 'replay_id', 'revision', 'choice')
+            if values['choice'] not in ('attach', 'remove'):
+                invalid()
+            body.update(request_id=uid(values['request_id']), version=integer(values['version'], 1, 16),
+                        replay_id=uid(values['replay_id']), anchor=values['anchor'], released_digest=values['digest'],
+                        choice_version=integer(values['revision'], 0, 7), selected=values['choice'] == 'attach', confirmed=True)
         elif operation == 'clarify_released':
             exact(values, 'op', 'id', 'request_id', 'version', 'anchor', 'digest', 'question_id', 'answer')
             if not values['answer'].strip() or len(values['answer'].encode()) > 400:
@@ -2188,7 +2234,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             launch = result
             result = await call({'workspace_id': workspace, 'id': identity, 'operation': 'read'})
             plans = await call({'workspace_id': workspace, 'id': identity, 'operation': 'plans'})
-        elif operation in ('clarify_candidate', 'invalidate_candidate', 'clarify_released'):
+        elif operation in ('clarify_candidate', 'invalidate_candidate', 'clarify_released', 'choose_release_note'):
             result = await call({'workspace_id': workspace, 'id': identity, 'operation': 'read'})
             plans = await call({'workspace_id': workspace, 'id': identity, 'operation': 'plans'})
         elif operation in ('propose', 'accept', 'reject'):
@@ -2209,6 +2255,60 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             result['state'].replace('_', ' ')) + ' · revision ' + str(version) + '</p>'
         if result['state'] in ('ready_for_planning', 'clarification_required'):
             content += action(request, path, fields_for('deliverables') + with_version, 'Review recent results across plans')
+            content += action(request, path, fields_for('review_tools') + with_version, 'Review sandbox run')
+        if result.get('tool_review'):
+            review = record(result['tool_review'])
+            content += '<h3>Sandbox run</h3><p>' + e(review['summary']) + '</p><p>' + e(review['capacity']) + '</p>'
+            if review.get('activity'):
+                activity = record(review['activity'])
+                content += '<p>' + e(activity['summary']) + '</p><details><summary>Assignments and resource use</summary>'
+                content += '<p>Plan ' + e(activity['plan']) + '</p><p>' + e(activity['timing']) + '</p><p>' + e(activity['usage']) + '</p>'
+                content += listing([e(step) for step in activity['steps']]) + '<h4>Queue history</h4>'
+                content += listing([e(event) for event in activity['events']]) + '</details>'
+            if review.get('remaining'):
+                offer = record(review['remaining'])
+                if offer.get('draft'):
+                    content += '<p>Recovery draft <code>' + e(offer['draft']) + '</code></p>'
+                    content += action(request, path, hidden('op', 'read') + hidden('id', offer['draft']), 'Open recovery draft')
+                else:
+                    content += '<h4>Unsent work</h4>' + ''.join('<pre>' + e(step) + '</pre>' for step in offer['steps'])
+                    fields = (fields_for('save_remaining') + with_version + hidden('plan_id', offer['plan'])
+                              + hidden('digest', offer['digest']) + confirm('Save these steps separately without running them'))
+                    content += action(request, path, fields, 'Save recovery draft')
+            for item in rows(review.get('results', []), 13):
+                content += '<article><h4>' + e(item['title']) + ' · ' + e(item['status']) + '</h4><pre>' + e(item['answer']) + '</pre>'
+                if item.get('receipt'):
+                    content += '<p>Publication receipt <code>' + e(item['receipt']) + '</code></p>'
+                elif item.get('publishable') is True:
+                    fields = (fields_for('publish_tool_result') + with_version + hidden('artifact_id', item['id'])
+                              + hidden('plan_id', item['plan']) + hidden('artifact_version', str(item['version']))
+                              + hidden('digest', item['digest']) + confirm('Publish this result in the workspace'))
+                    content += action(request, path, fields, 'Publish this result')
+                content += '</article>'
+            if review.get('timeline'):
+                content += '<ol aria-label="Sandbox step history">' + ''.join(
+                    '<li>' + e(event) + '</li>' for event in review['timeline']) + '</ol>'
+            if review.get('receipt'):
+                content += '<p role="status">' + e(review['receipt']) + '</p>'
+            if review.get('blocker'):
+                content += '<p>' + e(review['blocker']) + '</p>'
+            content += '<p>Saved inputs by step. Unavailable optional work and its dependents may be skipped.</p>'
+            for step in review['steps']:
+                content += '<pre>' + e(step) + '</pre>'
+            for permission in rows(review['permissions'], 3):
+                content += '<p>' + e(permission['label']) + '</p>'
+                if review['owner']:
+                    label = 'Revoke for future workspace runs' if permission['active'] else 'Allow for one hour across this workspace'
+                    content += action(request, path, fields_for('tool_permission') + with_version
+                                      + hidden('enabled', 'no' if permission['active'] else 'yes')
+                                      + hidden('capability', permission['name']) + confirm(label), 'Change permission')
+            if review.get('digest'):
+                content += action(request, path, fields_for('queue_tools') + with_version + hidden('digest', review['digest'])
+                                  + confirm('Authorize these saved operations once on revision ' + str(version)), 'Queue tool run')
+            if review.get('request_id'):
+                content += action(request, path, fields_for('stop_tools') + with_version
+                                  + hidden('request_id', review['request_id']) + hidden('request_version', str(review['request_version']))
+                                  + confirm('Stop this tool run. Saved results remain available.'), 'Cancel tool run')
         if operation == 'deliverables':
             if integer(values['version'], 1, 16) != version:
                 raise HTTPException(409, 'Review the current revision')
@@ -2346,10 +2446,20 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         if result.get("release_notice"):
             content += "<p>" + e(result["release_notice"]) + "</p>"
         if result.get("release_notes"):
-            content += "<p>Notes are for review only. They do not change running work or authorize another step.</p>"
+            content += "<p>Save a note for review. You can attach it to an eligible local task before approving the exact prompt. Neither action starts work.</p>"
             for note in rows(result["release_notes"], 11):
                 if note["answer"]:
                     content += "<p>" + e(note["outcome"]) + " · " + e(note["answer"]) + "</p>"
+                    if note.get("selected"):
+                        content += "<p>Attached to the local prompt for " + e(note["anchor"]) + ".</p>"
+                    if note.get("editable"):
+                        remove = note["selected"]
+                        content += action(request, path, fields_for("choose_release_note") + with_version
+                                          + hidden("request_id", str(uuid4())) + hidden("anchor", note["anchor"])
+                                          + hidden("digest", note["digest"]) + hidden("replay_id", note["replay_id"])
+                                          + hidden("revision", str(note["choice_version"]))
+                                          + hidden("choice", "remove" if remove else "attach"),
+                                          "Remove from local prompt" if remove else "Attach to local prompt")
                 else:
                     content += action(request, path, fields_for("clarify_released") + with_version
                                       + hidden("request_id", str(uuid4())) + hidden("anchor", note["anchor"])

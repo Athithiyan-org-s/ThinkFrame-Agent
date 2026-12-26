@@ -145,6 +145,60 @@ func localModelOperation(path string) bool {
 	return false
 }
 
+// Decode each key once and rebuild the request from accepted scalars only.
+// Saved tool inputs are readable through Core. Permission and run changes
+// must stay on the authenticated mutation path.
+func objectiveLookup(raw []byte) ([]byte, error) {
+	denied := errors.New("objective read only")
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	start, err := decoder.Token()
+	if err != nil || start != json.Delim('{') {
+		return nil, denied
+	}
+	lookup := make(map[string]any, 4)
+	for decoder.More() {
+		token, err := decoder.Token()
+		key, ok := token.(string)
+		if err != nil || !ok || lookup[key] != nil {
+			return nil, denied
+		}
+		switch key {
+		case "operation", "id", "workspace_id":
+			var value string
+			if decoder.Decode(&value) != nil || value == "" {
+				return nil, denied
+			}
+			lookup[key] = value
+		case "version":
+			var version int
+			if decoder.Decode(&version) != nil || version < 1 || version > 16 {
+				return nil, denied
+			}
+			lookup[key] = version
+		default:
+			return nil, denied
+		}
+	}
+	end, err := decoder.Token()
+	if err != nil || end != json.Delim('}') || decoder.Decode(new(any)) != io.EOF ||
+		lookup["id"] == nil || lookup["workspace_id"] == nil {
+		return nil, denied
+	}
+	switch lookup["operation"] {
+	case "read", "plans":
+		if lookup["version"] != nil {
+			return nil, denied
+		}
+	case "review_tools":
+		if lookup["version"] == nil {
+			return nil, denied
+		}
+	default:
+		return nil, denied
+	}
+	return json.Marshal(lookup)
+}
+
 func writeRoute(method, path string) bool {
 	switch method {
 	case http.MethodPost:
@@ -286,18 +340,9 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if path == "/v1/intelligence/objectives" {
-			// Forward only the two lookups needed to open a saved objective.
-			// Re-encode the checked values so duplicate keys cannot change the operation.
-			var lookup map[string]string
-			if json.Unmarshal(raw, &lookup) != nil || len(lookup) != 3 ||
-				lookup["workspace_id"] == "" || lookup["id"] == "" ||
-				(lookup["operation"] != "read" && lookup["operation"] != "plans") {
-				writeJSON(w, http.StatusForbidden, `{"error":"OBJECTIVE_READ_ONLY"}`)
-				return
-			}
-			raw, err = json.Marshal(lookup)
+			raw, err = objectiveLookup(raw)
 			if err != nil {
-				writeJSON(w, http.StatusBadRequest, `{"error":"INVALID_REQUEST"}`)
+				writeJSON(w, http.StatusForbidden, `{"error":"OBJECTIVE_READ_ONLY"}`)
 				return
 			}
 		}

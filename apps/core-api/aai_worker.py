@@ -34,6 +34,7 @@ import os
 import re
 import signal
 from dataclasses import asdict
+from hashlib import sha256
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
@@ -58,7 +59,8 @@ class AAIRPC(WorkerRPC):
     """
 
     _names = WorkerRPC._names | {"dispatch_aai_execution_requests", "aai_capacity_tick", "read_claimed_aai_objective",
-                                   "manage_aai_capability_fence"}
+                                   "manage_aai_capability_fence", "begin_aai_sandbox_dispatch", "bind_aai_attempt",
+                                   "reserve_aai_preflight_retry"}
 
     def __init__(self, client, worker_id):
         super().__init__(client)
@@ -233,7 +235,12 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 raise JobFailure("AAI_LEASE_LOST")
             check_deadline()
 
+        active_slots = set()
+        capacity_changed = asyncio.Condition()
+
         class OwnedIntegrations(ExecutorIntegrations):
+            atomic_artifacts = True
+
             async def capability_fence(self, plan, resource, token, acquire):
                 if acquire:
                     await check_ownership()
@@ -241,7 +248,20 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
 
             async def record_execution_step(self, *args, **kwargs):
                 await check_ownership()
-                return await super().record_execution_step(*args, **kwargs)
+                receipt = await super().record_execution_step(*args, **kwargs)
+                if (isinstance(receipt, dict) and receipt.get("state") == "recorded"
+                        and receipt.get("plan_id") == kwargs.get("plan_id")
+                        and receipt.get("step_id_str") == kwargs.get("step_id")
+                        and isinstance(receipt.get("artifact"), dict)
+                        and receipt["artifact"].get("status") == "draft"):
+                    async with capacity_changed:
+                        active_slots.discard(kwargs["step_id"])
+                        capacity_changed.notify_all()
+                return receipt
+
+            async def record_replan_trigger(self, **kwargs):
+                await check_ownership()
+                return await super().record_replan_trigger(**kwargs)
 
             async def record_delegation(self, *args, **kwargs):
                 await check_ownership()
@@ -258,12 +278,6 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 )
 
         integrations = OwnedIntegrations(client, headers, job.workspace_id, job.actor_id)
-        dispatched = False
-
-        def on_dispatch():
-            nonlocal dispatched
-            check_deadline()
-            dispatched = True
 
         from copy import deepcopy
         from mcp_tools import get_mcp_tool_definition, ToolStatus, AuthType
@@ -298,36 +312,106 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
             eligibility = await integrations.evaluate_capability_eligibility(capability)
             if eligibility.get("eligible") is not True:
                 raise PermissionError("AAI_TOOL_DENIED")
-            if not await rpc.ready():
-                raise WorkerUnavailable("AAI_CAPACITY_LOST")
             if not await store.heartbeat(job, worker_id, 30):
                 raise PermissionError("AAI_LEASE_LOST")
 
-        async def run_sandbox(step):
+        async def invoke_sandbox(step):
+            marker_started = False
             denied = SimpleNamespace(success=False, result=None, error="AAI_TOOL_DENIED")
             try:
                 operation = ToolOutput.model_validate(step["arguments"]["operation"])
                 if operation.tool != step["capability"] or not CAPABILITIES[operation.tool].agent_grant:
                     return denied
 
+                # Sample before entering the four-second socket exchange. A
+                # successful response must still pass authorization and lease
+                # checks, even when no further work can be admitted.
+                if not await rpc.ready():
+                    raise WorkerUnavailable("AAI_CAPACITY_LOST")
+                async with asyncio.timeout(3), capacity_changed:
+                    await capacity_changed.wait_for(
+                        lambda: len(active_slots) < min(integrations.parallel_limit, rpc.parallel_limit)
+                    )
+                    active_slots.add(step["id"])
+
                 async def authorize(workspace):
                     await authorize_step(step, workspace)
 
+                invocation = uuid5(job.id, step["id"])
+                digest = sha256(operation.input.encode()).hexdigest()
+
+                async def before_dispatch():
+                    # PostgreSQL serializes the first effect marker and all sibling
+                    # receipts. An uncertain reply cannot authorize a socket write.
+                    nonlocal marker_started
+                    check_deadline()
+                    if len(active_slots) > rpc.parallel_limit:
+                        raise WorkerUnavailable("AAI_CAPACITY_LOST")
+                    marker_started = True
+                    expected = {"job": str(job.id), "worker": str(worker_id), "fence": job.fence,
+                                "plan": bundle["plan"].plan_id, "step": step["id"],
+                                "invocation": str(invocation), "capability": operation.tool}
+                    try:
+                        receipt = json.loads(await rpc("begin_aai_sandbox_dispatch", {
+                            **WorkerStore.binding(job, worker_id), "p_plan": expected["plan"],
+                            "p_step": step["id"], "p_invocation": str(invocation),
+                            "p_capability": operation.tool, "p_input_digest": digest,
+                        }))
+                    except (WorkerUnavailable, TypeError, ValueError, RecursionError):
+                        raise JobFailure("AAI_DISPATCH_UNCONFIRMED") from None
+                    if receipt != expected or type(receipt["fence"]) is not int:
+                        raise JobFailure("AAI_DISPATCH_UNCONFIRMED")
+
                 reply = await registry.execute(
-                    ToolRequest(invocation_id=uuid5(job.id, step["id"]),
+                    ToolRequest(invocation_id=invocation, payload_digest=digest,
                                 workspace_id=job.workspace_id, name=operation.tool,
                                 input=operation.input),
-                    authorize=authorize, on_dispatch=on_dispatch,
+                    authorize=authorize, on_dispatch=check_deadline, before_dispatch=before_dispatch,
                 )
                 return SimpleNamespace(success=reply.error is None and reply.data is not None,
                                        result=reply.data, error=reply.error)
             except (PermissionError, ValueError, KeyError, TypeError):
+                if marker_started:
+                    raise JobFailure("AAI_DISPATCH_UNCONFIRMED") from None
                 return denied
             except ToolUnavailable as exc:
+                if marker_started:
+                    raise JobFailure("AAI_DISPATCH_UNCONFIRMED") from None
                 error = "INVALID_INPUT" if str(exc) == "INVALID_INPUT" else "AAI_TOOL_UNAVAILABLE"
                 return SimpleNamespace(success=False, result=None, error=error)
             except (TimeoutError, WorkerUnavailable, httpx.HTTPError):
+                if marker_started:
+                    raise JobFailure("AAI_DISPATCH_UNCONFIRMED") from None
                 return SimpleNamespace(success=False, result=None, error="AAI_TOOL_UNAVAILABLE")
+
+            finally:
+                # No marker attempt means this slot never held a socket write.
+                # Uncertain writes stay reserved until the attempt terminates.
+                if not marker_started:
+                    async with capacity_changed:
+                        active_slots.discard(step["id"])
+                        capacity_changed.notify_all()
+
+        async def run_sandbox(step):
+            first = await invoke_sandbox(step)
+            if first.error != "AAI_TOOL_UNAVAILABLE":
+                return first
+            # invoke_sandbox raises on every uncertain marker or write. The
+            # database independently rules out any dispatch on any lease.
+            await check_ownership()
+            try:
+                answer = json.loads(await rpc("reserve_aai_preflight_retry", {
+                    **WorkerStore.binding(job, worker_id), "p_plan": plan.plan_id, "p_step": step["id"],
+                }))
+            except (WorkerUnavailable, TypeError, ValueError, RecursionError):
+                return first
+            if (answer != {"job": str(job.id), "fence": job.fence, "plan": plan.plan_id,
+                           "step": step["id"], "allowed": True}
+                    or type(answer["fence"]) is not int or answer["allowed"] is not True):
+                return first
+            await asyncio.sleep(0.25)
+            await check_ownership()
+            return await invoke_sandbox(step)
 
         integrations.run_sandbox = run_sandbox
         try:
@@ -336,6 +420,7 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
         except WorkerUnavailable:
             raise JobFailure("AAI_CAPACITY_UNKNOWN", retryable=True) from None
         integrations.parallel_limit = rpc.parallel_limit
+        integrations.current_width = lambda: rpc.parallel_limit
         orchestrator = AAIOrchestrator(integrations, require_persistence=True)
         try:
             bundle = await orchestrator.prepare_execution(
@@ -364,6 +449,19 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
         # already been enforced and persisted before this point.
         approved_steps = {s["id"]: deepcopy(s) for s in bundle["plan"].steps if s.get("executable") is True}
         integrations.authorize_step = authorize_step
+        plan = bundle["plan"]
+        await check_ownership()
+        try:
+            bound = json.loads(await rpc("bind_aai_attempt", {
+                **WorkerStore.binding(job, worker_id), "p_plan": plan.plan_id,
+                "p_width": integrations.parallel_limit,
+            }))
+            expected = {"job": str(job.id), "fence": job.fence, "plan": plan.plan_id,
+                        "steps": len(plan.steps), "width": integrations.parallel_limit}
+            if bound != expected or any(type(bound[k]) is not int for k in ("fence", "steps", "width")):
+                raise JobFailure("AAI_ATTEMPT_UNCONFIRMED")
+        except (WorkerUnavailable, ValueError, TypeError, RecursionError):
+            raise JobFailure("AAI_ATTEMPT_UNCONFIRMED") from None
         engine = AAIExecutionEngine(integrations)
         try:
             execution = await engine.execute_plan(
@@ -377,14 +475,13 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 code = "AAI_STEP_UNCONFIRMED"
             raise JobFailure(code) from None
         await check_ownership()
-        # A lost reply or an unavailable sibling must not replay a wave
-        # that already crossed the sandbox write boundary.
+        # Once step outcomes are committed the original plan is never replayed.
         outcomes = execution["results"]
-        if (not dispatched and any(r.error == "AAI_TOOL_UNAVAILABLE" for r in outcomes)
-                and all(r.error in ("AAI_TOOL_UNAVAILABLE", "DEPENDENCY_BLOCKED", "OPTIONAL_UNAVAILABLE")
-                        for r in outcomes)
-                and all(s.get("source") == "rust" for s in approved_steps.values())):
-            raise JobFailure("AAI_TOOL_UNAVAILABLE", retryable=True)
+        if not execution["evaluation"]["complete"]:
+            execution["evaluation"]["recovery"] = await engine.review_recovery(
+                bundle["plan"], objective.version, outcomes, execution["evidence"]
+            )
+            await check_ownership()
         return {
             "status": "executed",
             "plan_id": bundle["plan"].plan_id,

@@ -1910,3 +1910,84 @@ execution and release, general conditional replanning, multi-host recovery,
 real Rust isolation, native builds and device testing, GPU workloads and
 authorized strict-free Gemini validation still require evidence. No hosted
 migration, deployment, provider call or merge was performed.
+
+## PR #90 · Objective review and sandbox recovery
+
+2026-12-26 · In Progress · AAI-02–09 · Source changes based on `bb868379`
+on `feat/thinkframe-autonomous-integration`, targeting `Develop`.
+
+The acceptance criteria are independent consent for each pending operation,
+retention of prior results, exact actor and revision binding, and no replay
+when a worker loses an acknowledgement. The existing workflow, local model
+and strict-free hosted authorization paths remain separate.
+
+| Tasks | Implementation evidence |
+| --- | --- |
+| S2-03, S5-01, S5-04 | `348a22b1`, `360059a6`, `a72b3d50` update objective intake, hybrid route composition, evidence grouping and usage. They bind reviewed optional notes to one local prompt, retain approved ranges and trace released dependency inputs to synthesis. |
+| S2-03, S5-01, S5-02 | `95bef9da`, `210f3c90` add objective tool review, live owner permissions, one-time admission, existing request lookup and cancellation. Required grants are checked before consuming a new request. |
+| S3-02, S3-04 | `46fdabba` extends the read-only Go objective lookup to versioned tool reviews. Duplicate fields, trailing documents and mutation operations are rejected. |
+| S4-01, S4-02, S8-01 | `e6c01906`, `3a8d36b5` enable the Rust resource API, preserve stricter process limits, refuse socket startup on failure and package missing Core and worker modules. The CPU limit applies to the process lifetime. |
+| S4-05, S5-02, S5-05 | `1795c85d`, `139ebb29`, `e4214fac` bind each Rust dispatch to a current job attempt. Confirmed sibling steps receive independent receipts. The recovery projection links a terminal result to its precise audit record and returns only scoped step metadata. |
+| S7-01–04 | `24ae0919`, `f150bc6d`, `e4214fac` connect Next.js, Python compatibility, Tauri, SwiftUI and Compose to note selection, tool review, request controls and recorded outcomes. |
+
+**Forward migrations** follow the existing history through `20261216017000`
+in this order. None were applied in this pass.
+
+1. `20261216017100_reviewed_local_clarifications.sql`
+2. `20261216017200_objective_tool_run_controls.sql`
+3. `20261216017300_assign_reviewed_ranges.sql`
+4. `20261216017400_evidence_release_chain.sql`
+5. `20261216017500_aai_sandbox_dispatch_receipts.sql`
+6. `20261216017600_aai_recovery_review.sql`
+7. `20261216017700_aai_required_tool_permissions.sql`
+8. `20261216017800_link_sandbox_outcomes.sql`
+
+Keep the worker disabled during a future coordinated migration and upgrade.
+An old worker lacks the pre-dispatch marker. The new reader leaves any
+unlinked historical marker unconfirmed. Tool support remains limited to
+text statistics, SHA-256 and line comparison. No provider calls or rollout
+were performed. Verification counts and all existing release gates remain
+unchanged, including S5-09, S7-05, database acceptance, native builds, GPU
+workloads and recovery across multiple hosts.
+
+## PR #90 · Reviewed tool execution and recovery drafts
+
+2026-12-26 · In Progress · AAI-01, AAI-03–09. Local source includes
+upstream capacity and worker availability changes `75f3e957` and `3edc234b` on `feat/thinkframe-autonomous-integration`.
+The preceding table uses the local commit IDs after replaying the unpublished
+work on that revision. The target remains `Develop`.
+
+The worker must check the active lease and reviewed contract for each write.
+A dependent step waits for all its required outcomes. Every successful tool
+result must have an independent receipt. A reconnect can only read state.
+A recovery draft and a publication each require their own confirmation.
+
+| Tasks | Implementation evidence |
+| --- | --- |
+| S2-03, S5-01, S5-02 | `af48d045` binds the saved scope, dependency edges, root budget, plan validation, revision and agent assignments to the active attempt in `aai_worker.py` and PostgreSQL. |
+| S4-05, S5-02, S5-05 | `de41c3dd` and `e400268e` update `aai_execution.py` and `aai_worker.py`. A ready task can start while an unrelated sibling finishes. Each agent has one active slot. CPU and memory readings can lower the original dispatch ceiling. A tool write holds its slot until the receipt is recorded. |
+| S5-01, S5-05, S7-01–04 | `d6127879`, `828e5892` and `4b667827` expose job events, assigned agents, prerequisites and measured step usage through `objective_activity.py` and `objective_tools.py`. Next.js, Tauri, SwiftUI and Compose follow active requests. The Python compatibility page refreshes explicitly. |
+| S5-01, S5-02, S7-01–04 | `6e5f116d` adds a local text form on five clients. `objective_intake.py` converts it to ordinary typed deliverables. `aai_pipeline.py` uses explicit operations and omits implicit personal memory retrieval. |
+| S2-03, S5-05, S7-01–04 | `c10df1bf` permits one separate recovery draft from a current, confirmed proposal. The database removes completed steps, preserves remaining dependencies and refuses unresolved dispatches or a second generation. |
+| S2-03, S5-02, S5-05, S8-04 | `25c541ee`, `84a0222a` and `8cb331fa` link each step to its exact draft and verify the final references. `aai_deliverables.py` renders typed answers. The existing publication route and the new reviewed command both require evidence on bound plans. |
+| S8-01 | The Core image includes the activity projection and reviewed result modules. The worker still requires the isolated Linux socket, an enabled local profile and server-only credentials. |
+
+**Forward order** after `20261216017800_link_sandbox_outcomes.sql`
+
+1. `20261216017900_aai_bound_attempts.sql`
+2. `20261216018000_aai_preflight_recovery.sql`
+3. `20261216018100_aai_attempt_activity.sql`
+4. `20261216018200_aai_result_release.sql`
+5. `20261216018300_aai_recovery_drafts.sql`
+6. `20261216018400_aai_atomic_step_outputs.sql`
+7. `20261216018500_aai_dispatch_capacity.sql`
+
+The coordinated upgrade requires the established migration staging procedure
+and a drained worker. The updated worker expects a draft receipt from
+`record_execution_step`. Older workers would try to write the same draft
+again. Keep these versions together. Preserve prior migration history.
+
+No database changes were applied. No verification tasks were run. The
+existing release gates and historical counts are unchanged. Mixed-provider
+replanning, recovery across hosts after uncertain effects, operation beyond
+the three approved sandbox tools and release acceptance remain open.

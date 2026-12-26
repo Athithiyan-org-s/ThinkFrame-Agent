@@ -230,3 +230,107 @@ async def dashboard_run(upstream, headers, actor, command):
         "p_workspace": str(command.workspace_id), "p_id": str(command.objective_id), "p_limit": 1,
     }, dict | None)
     return run_summary(row, command.workspace_id, actor, command.objective_id, command.objective_id)
+
+
+def result_text(tool, data):
+    """Format only typed sandbox output. Never interpret a result as markup or instructions."""
+    from tool_registry import valid_tool_result
+    if tool not in {"text_stats", "line_diff", "sha256"} or not valid_tool_result(tool, data):
+        raise ValueError("Unexpected sandbox result")
+    if tool == "text_stats":
+        return (f"{data['words']} words · {data['characters']} characters · "
+                f"{data['lines']} lines · {data['bytes']} UTF-8 bytes")
+    if tool == "line_diff":
+        return (f"{data['added']} lines added · {data['removed']} removed · "
+                f"{data['unchanged']} unchanged")
+    return "SHA-256 · " + data["sha256"]
+
+
+def tool_results(rows, activity, version, *, releasable=False):
+    """Pair each published or draft answer with the linked results from this attempt only."""
+    visible = {item.id: item for item in rows if item.plan_id == activity.plan_id
+               and item.objective_version == activity.version and item.status in {"draft", "published"}}
+    steps = {step.id: step for step in activity.steps}
+    parts = {}
+    finals = []
+    for item in visible.values():
+        if item.artifact_kind == "final":
+            if not releasable:
+                continue
+            finals.append(item)
+            continue
+        step = steps[item.step_id]
+        # A running job may advance between the activity and artifact reads.
+        # Wait for the matching outcome on the next read.
+        if not releasable and step.status is None:
+            continue
+        content = item.content
+        if (item.step_id in parts or item.step_id != item.deliverable_id
+                or content.get("step_id") != item.step_id or content.get("required") is not step.required
+                or step.status is None or content.get("step_status") != step.status
+                or content.get("success") is not (step.status == "completed")):
+            raise ValueError("Unconfirmed tool outcome")
+        parts[step.id] = item
+    if len(finals) > 1:
+        raise ValueError("Ambiguous synthesis")
+
+    def display(item, answer, allowed):
+        return {"id": str(item.id), "plan": str(item.plan_id), "title": item.title, "answer": answer,
+                "digest": item.content_digest, "version": item.version, "status": item.status,
+                "publishable": releasable and allowed and item.status == "draft" and item.objective_version == version,
+                "receipt": item.publication_receipt_digest}
+
+    outputs, lines = [], []
+    for step in activity.steps:
+        item = parts.get(step.id)
+        if not item:
+            continue
+        if step.status == "completed":
+            answer = result_text(step.tool, item.content.get("result"))
+        else:
+            answer = "Skipped" if step.status == "skipped" else "Failed"
+        lines.append(f"{step.id} · {answer}")
+        outputs.append(display(item, answer, step.status == "completed"))
+    if finals:
+        counts = linked_steps(finals[0], visible)
+        if not counts or counts["steps_total"] != len(steps) or len(parts) != len(steps):
+            raise ValueError("Missing linked results")
+        required_done = counts["required_succeeded"] == counts["required_total"]
+        if counts["steps_succeeded"] == len(steps):
+            heading = "All requested results are available."
+        elif required_done:
+            heading = "Required work is complete. Some optional results are unavailable."
+        else:
+            heading = "Required work is incomplete."
+        outputs.insert(0, display(finals[0], "\n".join([heading, *lines]), required_done))
+    return outputs
+
+
+async def reviewed_results(upstream, headers, actor, command, snapshot):
+    if not snapshot.activity or not snapshot.request or not any(s.status for s in snapshot.activity.steps):
+        return []
+    releasable = (snapshot.request.get("job_state") == "succeeded"
+                  and snapshot.request.get("execution_status") == "executed")
+    rows = await read_artifacts(upstream, headers, actor, command.workspace_id, command.id, command.version)
+    return tool_results(rows, snapshot.activity, command.version, releasable=releasable)
+
+
+async def publish_reviewed_result(upstream, headers, actor, command, snapshot):
+    items = await reviewed_results(upstream, headers, actor, command, snapshot)
+    item = next((entry for entry in items if entry["id"] == str(command.artifact_id)), None)
+    if (not item or not command.confirmed or not snapshot.activity or snapshot.activity.version != command.version
+            or item["plan"] != str(command.plan_id) or item["version"] != command.artifact_version
+            or item["digest"] != command.digest or not (item["publishable"] or item["receipt"])):
+        raise HTTPException(409, "Review the current result before publishing")
+    expected = sha256(f"{command.artifact_id}:{command.digest}:{command.artifact_version}".encode()).hexdigest()
+    row = await rpc(upstream, headers, "publish_reviewed_tool_result", {
+        "p_workspace": str(command.workspace_id), "p_id": str(command.id), "p_version": command.version,
+        "p_plan": str(command.plan_id), "p_artifact": str(command.artifact_id),
+        "p_artifact_version": command.artifact_version, "p_digest": command.digest, "p_confirmed": True,
+    }, dict)
+    if (row.get("outcome") not in {"PUBLISHED", "ALREADY_PUBLISHED"} or row.get("receipt_digest") != expected
+            or row.get("plan_id") != item["plan"] or row.get("artifact_id") != item["id"]
+            or type(row.get("version")) is not int or row["version"] != command.version
+            or row.get("digest") != item["digest"]):
+        raise HTTPException(409, "Refresh the objective to recover the publication receipt")
+    return expected

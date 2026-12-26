@@ -76,6 +76,125 @@ private fun deliverableSummary(page: JSONObject, workspace: String, actor: Strin
 
 private fun label(value: String) = value.replace('_', ' ')
 
+private data class ToolDecision(val label: String, val operation: String, val fields: JSONObject)
+
+@Composable
+private fun ToolReviewControls(review: JSONObject?, version: Int, enabled: Boolean,
+    send: (String, JSONObject) -> Unit, openDraft: (String) -> Unit) {
+    var decision by remember(review, version) { mutableStateOf<ToolDecision?>(null) }
+    Button({ send("review_tools", JSONObject().put("version", version)) }, enabled = enabled) {
+        Text(if (review == null) "Review sandbox run" else "Refresh sandbox run")
+    }
+    if (review == null) return
+    if (!review.isNull("receipt")) Text(review.getString("receipt"))
+    Text(review.getString("summary"))
+    review.optJSONObject("activity")?.let { activity ->
+        var expanded by remember(review) { mutableStateOf(false) }
+        Text(activity.getString("summary"))
+        TextButton({ expanded = !expanded }) { Text(if (expanded) "Hide activity" else "Assignments and resource use") }
+        if (expanded) {
+            Text("Plan " + activity.getString("plan"))
+            Text(activity.getString("timing"))
+            Text(activity.getString("usage"))
+            val tasks = activity.getJSONArray("steps")
+            for (i in 0 until tasks.length()) Text(tasks.getString(i))
+            Text("Queue history")
+            val history = activity.getJSONArray("events")
+            for (i in 0 until history.length()) Text(history.getString(i))
+        }
+    }
+    for (item in review.optJSONArray("results").objects()) {
+        Text(item.getString("title") + " · " + item.getString("status"))
+        SelectionContainer { Text(item.getString("answer")) }
+        if (!item.isNull("receipt")) {
+            SelectionContainer { Text("Publication receipt " + item.getString("receipt")) }
+        } else if (item.getBoolean("publishable")) {
+            Button({
+                decision = ToolDecision("Publish this result in the workspace for revision $version", "publish_tool_result",
+                    JSONObject().put("artifact_id", item.getString("id")).put("plan_id", item.getString("plan"))
+                        .put("artifact_version", item.getInt("version")).put("digest", item.getString("digest")))
+            }, enabled = enabled) { Text("Publish this result") }
+        }
+    }
+    review.optJSONArray("timeline")?.let { events ->
+        for (index in 0 until events.length()) Text(events.getString(index))
+    }
+    Text(review.getString("capacity"))
+    if (!review.isNull("blocker")) Text(review.getString("blocker"))
+    Text("Unavailable optional work and dependent steps may be skipped.")
+    val steps = review.getJSONArray("steps")
+    for (index in 0 until steps.length()) SelectionContainer { Text(steps.getString(index)) }
+    for (permission in review.getJSONArray("permissions").objects()) {
+        Text(permission.getString("label"))
+        if (review.getBoolean("owner")) {
+            val active = permission.getBoolean("active")
+            val tool = permission.getString("name")
+            val action = (if (active) "Revoke " else "Allow for one hour · ") + tool + " across this workspace"
+            Button({
+                decision = ToolDecision(action, "tool_permission", JSONObject().put("capability", tool).put("enabled", !active))
+            }, enabled = enabled) { Text(action) }
+        }
+    }
+    review.optJSONObject("remaining")?.let { offer ->
+        if (offer.has("draft")) {
+            val draft = offer.getString("draft")
+            SelectionContainer { Text("Recovery draft $draft") }
+            Button({ openDraft(draft) }, enabled = enabled) { Text("Open recovery draft") }
+        } else {
+            Text("Unsent work · completed outputs stay on the original objective")
+            val steps = offer.getJSONArray("steps")
+            for (i in 0 until steps.length()) Text(steps.getString(i))
+            Button({
+                decision = ToolDecision("Save these steps separately without running them", "save_remaining",
+                    JSONObject().put("plan_id", offer.getString("plan")).put("digest", offer.getString("digest")))
+            }, enabled = enabled) { Text("Save recovery draft") }
+        }
+    }
+    if (review.has("digest")) Button({
+        decision = ToolDecision("Authorize one run of these operations for revision $version", "queue_tools",
+            JSONObject().put("digest", review.getString("digest")))
+    }, enabled = enabled) { Text("Queue tool run") }
+    if (review.has("request_id")) Button({
+        val revision = review.getInt("request_version")
+        decision = ToolDecision("Stop the tool run for revision $revision", "stop_tools",
+            JSONObject().put("request_id", review.getString("request_id")).put("request_version", revision))
+    }, enabled = enabled) { Text("Cancel tool run") }
+    decision?.let { action ->
+        AlertDialog(onDismissRequest = { decision = null }, title = { Text(action.label + "?") },
+            confirmButton = { Button({
+                decision = null
+                send(action.operation, action.fields.put("version", version).put("confirmed", true))
+            }, enabled = enabled) { Text("Confirm") } },
+            dismissButton = { Button({ decision = null }) { Text("Back") } })
+    }
+}
+
+@Composable
+private fun LocalTextDraft(enabled: Boolean, save: (JSONObject) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    var task by remember { mutableStateOf("summary") }
+    var original by remember { mutableStateOf("") }
+    var revised by remember { mutableStateOf("") }
+    Button({ open = !open }, enabled = enabled) { Text(if (open) "Hide text tools" else "Local text tools") }
+    if (!open) return
+    val diff = task == "line_diff"
+    val remaining = (if (diff) 495 - revised.length else 512) - original.length
+    for ((key, label) in listOf("summary" to "Counts and SHA-256", "text_stats" to "Counts",
+        "sha256" to "SHA-256", "line_diff" to "Compare lines")) {
+        Button({ task = key }, enabled = enabled && key != task) { Text(if (key == task) "Selected · $label" else label) }
+    }
+    OutlinedTextField(original, { if (it.length <= 512) original = it }, enabled = enabled, label = { Text("Original text") })
+    if (diff) OutlinedTextField(revised, { if (it.length <= 495) revised = it }, enabled = enabled, label = { Text("Revised text") })
+    Text("$remaining characters left. Line endings use LF. Saving does not run tools.")
+    Button({
+        val body = JSONObject().put("task", task).put("original", original)
+        if (diff) body.put("revised", revised)
+        save(body)
+    }, enabled = enabled && remaining >= 0 && original.isNotBlank() && (!diff || revised.isNotBlank())) {
+        Text("Save local text task")
+    }
+}
+
 @Composable
 fun ObjectiveIntake(api: NativeApi, workspace: String) {
     val scope = rememberCoroutineScope()
@@ -115,7 +234,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 val result = request(operation, values)
                 val proposed = if (result.has("proposals")) result else request("plans")
                 val launching = operation in setOf("launch", "launch_preview")
-                val reviewed = operation in setOf("clarify_candidate", "invalidate_candidate", "clarify_released")
+                val reviewed = operation in setOf("clarify_candidate", "invalidate_candidate", "clarify_released", "choose_release_note")
                 val retained = if (result.has("proposals") || launching || reviewed) request("read") else result
                 require(api.approvalIdentity() == actor)
                 currentCoroutineContext().ensureActive()
@@ -147,6 +266,12 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
     if (!expanded) return
     var hosted by remember { mutableStateOf(false) }
     Column {
+        if (id.isBlank()) androidx.compose.runtime.key(owner) {
+            LocalTextDraft(!pending) { fields ->
+                id = UUID.randomUUID().toString()
+                send("save_tool_draft", fields)
+            }
+        }
         Button({ hosted = !hosted }, enabled = !pending) { Text(if (hosted) "Consider Gemini for separate review" else "Local only · change") }
         OutlinedTextField(instructions, { if (it.length <= 2400) instructions = it },
             label = { Text("Objective instructions") }, enabled = !pending)
@@ -510,13 +635,23 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
             }
             if (retained.has("release_notice")) Text(retained.getString("release_notice"))
             val notes = retained.optJSONArray("release_notes").objects()
-            if (notes.isNotEmpty()) Text("Notes are for review only. They do not change running work or authorize another step.")
+            if (notes.isNotEmpty()) Text("Save a note for review. You can attach it to an eligible local task before approving the exact prompt. Neither action starts work.")
             for (note in notes) {
                 val key = note.getString("key")
                 val outcome = note.getString("outcome")
                 val saved = note.getString("answer")
-                if (saved.isNotEmpty()) Text("$outcome · $saved")
-                else {
+                if (saved.isNotEmpty()) {
+                    Text("$outcome · $saved")
+                    val attached = note.optBoolean("selected")
+                    if (attached) Text("Attached to the local prompt for " + note.getString("anchor") + ".")
+                    if (note.optBoolean("editable")) Button({
+                        send("choose_release_note", JSONObject().put("version", version)
+                            .put("request_id", UUID.randomUUID().toString()).put("anchor", note.getString("anchor"))
+                            .put("released_digest", note.getString("digest")).put("replay_id", note.getString("replay_id"))
+                            .put("choice_version", note.getInt("choice_version")).put("selected", !attached)
+                            .put("confirmed", true))
+                    }, enabled = !pending) { Text(if (attached) "Remove from local prompt" else "Attach to local prompt") }
+                } else {
                     val draft = answers[key].orEmpty()
                     OutlinedTextField(draft, { if (it.toByteArray().size <= 400) answers[key] = it },
                         label = { Text("$outcome · 400 UTF-8 bytes maximum") }, enabled = !pending)
@@ -538,6 +673,47 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                     (prior.optJSONObject("intake")?.optString("instructions") ?: "Unavailable"))
             val contract = retained.optJSONObject("intake")
             var revision by remember(id, version) { mutableStateOf(contract?.toString(2).orEmpty()) }
+            if (contract != null && state in setOf("ready_for_planning", "clarification_required")) {
+                val review = retained.optJSONObject("tool_review")
+                if (review != null && review.optBoolean("live") && review.has("run_id")) {
+                    val run = review.getString("run_id")
+                    var paused by remember(owner, target, version, run) { mutableStateOf(false) }
+                    var stale by remember(owner, target, version, run) { mutableStateOf(false) }
+                    Button({ paused = !paused; stale = false }, enabled = !pending) {
+                        Text(if (paused) "Resume sandbox updates" else "Pause sandbox updates")
+                    }
+                    if (stale) Text("Last known state shown. Resume to reconnect.")
+                    LaunchedEffect(owner, target, version, run, paused, pending, retained) {
+                        if (paused || pending) return@LaunchedEffect
+                        try {
+                            kotlinx.coroutines.delay(5000)
+                            val body = JSONObject().put("operation", "review_tools").put("id", target).put("version", version)
+                            val next = JSONObject(api.templateCommand(workspace, routeActor, "objectives", body))
+                            val updated = next.getJSONObject("tool_review")
+                            require(next.getString("id") == target && next.getInt("version") == version &&
+                                next.getString("workspace_id") == workspace && next.getString("actor_id") == routeActor &&
+                                api.approvalIdentity() == routeActor && !next.getBoolean("execution_authorized") &&
+                                updated.getString("run_id") == run && updated.get("live") is Boolean)
+                            currentCoroutineContext().ensureActive()
+                            if (currentOwner === owner && intake === retained && !pending && id == target)
+                                intake = JSONObject(retained.toString()).put("tool_review", updated)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            if (currentOwner === owner && intake === retained) { paused = true; stale = true }
+                        }
+                    }
+                }
+                ToolReviewControls(review, version,
+                    !pending && revision == contract.toString(2) && answers.values.none { it.isNotEmpty() }, ::send) { draftId ->
+                    id = draftId
+                    intake = null
+                    history = null
+                    launch = null
+                    answers.clear()
+                    send("read")
+                }
+            }
             if (contract != null && state in setOf("ready_for_planning", "clarification_required")) {
                 retained.optJSONObject("evidence_review")?.let { review ->
                     val sources = review.getJSONArray("sources").objects()

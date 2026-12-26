@@ -20,6 +20,7 @@ from objective_planning import (
     propose_intake, retained_compaction,
 )
 from objective_usage import attach_usage
+from objective_tools import PermitTool, PublishToolResult, QueueTools, ReviewTools, SaveRemaining, StopTools, tool_controls
 from offline_api import Bearer, rpc
 
 Key = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
@@ -268,6 +269,36 @@ class Submit(Command):
     intake: Intake = Field(repr=False)
 
 
+class SaveToolDraft(Command):
+    """Expand text-only shortcuts into the same saved contract as advanced intake."""
+    operation: Literal["save_tool_draft"]
+    task: Literal["summary", "sha256", "text_stats", "line_diff"]
+    original: str = Field(min_length=1, max_length=512, repr=False)
+    revised: str | None = Field(default=None, min_length=1, max_length=512, repr=False)
+
+    def submission(self) -> Submit:
+        if (self.task == "line_diff") != (self.revised is not None):
+            raise ValueError("Only a comparison takes revised text")
+        source = self.original.replace("\r\n", "\n")
+        if self.revised is not None:
+            source += "\n--- revised ---\n" + self.revised.replace("\r\n", "\n")
+        if "\x00" in source or not self.original.strip() or self.revised is not None and not self.revised.strip():
+            raise ValueError("Provide nonempty text")
+        labels = {
+            "text_stats": ("Count text", "Return byte, character, line and word counts."),
+            "sha256": ("Calculate SHA-256", "Return the SHA-256 digest of the UTF-8 text."),
+            "line_diff": ("Compare text versions", "Count added, removed and unchanged lines."),
+        }
+        tasks = ("text_stats", "sha256") if self.task == "summary" else (self.task,)
+        outputs = [RequestedDeliverable(
+            id=name, outcome=labels[name][0], completion=labels[name][1],
+            operation=ToolOutput(action="tool", tool=name, input=source),
+        ) for name in tasks]
+        return Submit(workspace_id=self.workspace_id, id=self.id, operation="submit",
+                      intake=Intake(instructions=" ".join(item.completion for item in outputs),
+                                    surface="workflow", privacy="local_only", deliverables=outputs))
+
+
 class Revise(Command):
     operation: Literal["revise"]
     source_assignments: list[Key] | None = Field(default=None, min_length=1, max_length=12)
@@ -311,6 +342,19 @@ class ClarifyReleased(Command):
     answers: dict[Annotated[str, Field(pattern=r"^optional_[a-z][a-z0-9_-]{0,31}$")], Note] = Field(
         min_length=1, max_length=1, repr=False)
     anchor: str = Field(pattern=r"^work_([1-9]|10|11)$")
+
+
+class ChooseReleaseNote(Command):
+    """Opt one saved note into or out of a future local task review."""
+    operation: Literal["choose_release_note"]
+    request_id: UUID
+    version: StrictInt = Field(ge=1, le=16)
+    replay_id: UUID
+    anchor: str = Field(pattern=r"^work_([1-9]|10|11)$")
+    released_digest: Digest
+    choice_version: StrictInt = Field(ge=0, le=7)
+    selected: bool = Field(strict=True)
+    confirmed: bool = Field(strict=True)
 
 
 class ClarifyCandidate(Command):
@@ -589,11 +633,11 @@ class PlanHistory(Command):
 
 
 OBJECTIVE_COMMAND = TypeAdapter(Annotated[
-    Submit | Revise | Read | Clarify | ClarifyReleased | ClarifyCandidate |
+    SaveToolDraft | Submit | Revise | Read | Clarify | ClarifyReleased | ChooseReleaseNote | ClarifyCandidate |
     DiscoverCandidates | RankCandidates | RetrieveCandidates | CorrectCandidate |
     InvalidateCandidate | PreviewCandidate | CompareCandidates | DetectAmbiguity |
     GetClarificationHistory | ReplanCandidate | Propose | Review | Launch |
-    SourceOptions | PlanHistory | ApplyCompaction, Field(discriminator="operation"),
+    ReviewTools | QueueTools | SaveRemaining | StopTools | PermitTool | PublishToolResult | SourceOptions | PlanHistory | ApplyCompaction, Field(discriminator="operation"),
 ])
 
 
@@ -811,6 +855,8 @@ def scoped_plan(result, actor, body):
                         stage = retained_compaction(body.workspace_id, body.id, proposal["intake_version"], plan)
                         proposal["compaction_review"] = stage
                         if "groups" in stage:
+                            if stage["method"] == "reviewed_range_groups_v2":
+                                notes.append("The split keeps the previously selected ranges. Omitted text stays excluded.")
                             notes.append(f"Proposed split keeps all {stage['source_count']} sources in "
                                          f"{len(stage['groups'])} groups. Largest estimated input "
                                          f"{stage['peak_group_bytes']} bytes before instructions.")
@@ -829,8 +875,12 @@ def scoped_plan(result, actor, body):
                     elif (proposal.get("can_compact") is True and proposal.get("state") == "awaiting_review"
                           and all(item.get("kind") in ("document", "memory") and item.get("state") == "retained_exact_reference"
                                   for item in plan["sources"])):
-                        proposal["compaction_action"] = ("Assign all sources to the proposed outputs"
-                                                         if "groups" in stage else "Use all proposed excerpts")
+                        if stage["method"] == "reviewed_range_groups_v2":
+                            proposal["compaction_action"] = "Assign current sources and excerpts to the proposed outputs"
+                        elif "groups" in stage:
+                            proposal["compaction_action"] = "Assign all sources to the proposed outputs"
+                        else:
+                            proposal["compaction_action"] = "Use all proposed excerpts"
             except (KeyError, TypeError, AttributeError, IndexError):
                 proposal["review_notes"] = ["Review details unavailable for this revision."]
     return result
@@ -934,7 +984,7 @@ def review_notes(plan):
             notes.append(f"{provenance['method']} citation · revision {source['version']} · chunk {source['ordinal']} · verify against current document")
         if source.get("excerpt"):
             notes.append(f"Reviewed selection · {source['id']} · {source['excerpt']['start']} to {source['excerpt']['end']} exclusive · all other characters omitted")
-        elif plan.get("compaction") and source.get("suggestion"):
+        elif (plan.get("compaction") or {}).get("method") == "utf8_prefix_review_v1" and source.get("suggestion"):
             import json
             notes.append(f"Optional revision for {source['id']} chunk {source.get('ordinal')} · add excerpt " +
                          json.dumps(source["suggestion"]) + f" · full length {source['characters']}. Review omitted evidence before accepting.")
@@ -1295,6 +1345,27 @@ async def attach_reference_choices(view, upstream, headers, body, actor):
         view["reference_notice"] = "Source discovery unavailable. Read the saved objective again."
 
 
+async def choose_release_note(upstream, headers, actor, body):
+    if not body.confirmed or body.selected != (body.choice_version % 2 == 0):
+        raise HTTPException(400, "Confirm the current local context change")
+    result = await rpc(upstream, headers, "choose_objective_note", {
+        "p_workspace": str(body.workspace_id), "p_id": str(body.id), "p_version": body.version,
+        "p_request": str(body.request_id), "p_replay": str(body.replay_id), "p_anchor": body.anchor,
+        "p_digest": body.released_digest, "p_revision": body.choice_version,
+        "p_selected": body.selected, "p_confirmed": body.confirmed,
+    }, dict)
+    receipt = {
+        "id": str(body.id), "workspace_id": str(body.workspace_id), "actor_id": str(actor),
+        "intake_version": body.version, "anchor": body.anchor, "released_digest": body.released_digest,
+        "request_id": str(body.request_id), "replay_id": str(body.replay_id),
+        "choice_version": body.choice_version + 1, "selected": body.selected,
+        "execution_authorized": False, "released_preserved": True,
+    }
+    if any(type(result.get(k)) is not type(value) or result.get(k) != value for k, value in receipt.items()):
+        raise HTTPException(502, "Read the objective to confirm the saved context")
+    return receipt
+
+
 async def release_clarifications(upstream, headers, actor, body, view=None):
     """SQL rechecks the released root and current ungranted graph node in one transaction."""
     saving = isinstance(body, ClarifyReleased)
@@ -1346,6 +1417,15 @@ async def release_clarifications(upstream, headers, actor, body, view=None):
                     raise ValueError
                 notes[label] = {"anchor": label, "key": key, "outcome": item.outcome,
                                 "answer": answer, "digest": result["released_digest"]}
+                if saved and "choice_version" in row:
+                    revision = row["choice_version"]
+                    if (type(revision) is not int or not 0 <= revision <= 8
+                            or row["selected"] is not bool(revision % 2) or type(row["editable"]) is not bool
+                            or str(UUID(row["replay_id"])) != row["replay_id"]
+                            or row["editable"] and (revision == 8 or item.hosted_model or item.operation)):
+                        raise ValueError
+                    notes[label].update(selected=row["selected"], editable=row["editable"],
+                                        choice_version=revision, replay_id=row["replay_id"])
         return list(notes.values())
     except (ValueError, TypeError, KeyError, IndexError, AttributeError):
         raise HTTPException(502, "Review the current released objective again") from None
@@ -1511,6 +1591,8 @@ def install_objective_intake(app, credentials, authenticated_user, client):
                         raise HTTPException(413, "Objective request too large")
                     raw.extend(chunk)
             body = OBJECTIVE_COMMAND.validate_json(bytes(raw))
+            if isinstance(body, SaveToolDraft):
+                body = body.submission()
         except (ValueError, TimeoutError):
             raise HTTPException(400, "Invalid objective command") from None
         try:
@@ -1527,10 +1609,14 @@ def install_objective_intake(app, credentials, authenticated_user, client):
                     if (catalog.get("workspace_id"), catalog.get("actor_id")) != (str(body.workspace_id), str(actor)):
                         raise HTTPException(502, "Source catalog scope changed")
                     return {**catalog, "id": str(body.id), "execution_authorized": False}
+                if isinstance(body, ReviewTools):
+                    return await tool_controls(upstream, headers, actor, body)
                 if isinstance(body, ApplyCompaction):
                     return await apply_compaction(upstream, headers, actor, body)
                 if isinstance(body, Launch):
                     return await finalize_direct_route(upstream, headers, actor, body, Intake)
+                if isinstance(body, ChooseReleaseNote):
+                    return await choose_release_note(upstream, headers, actor, body)
                 if isinstance(body, ClarifyReleased):
                     return await release_clarifications(upstream, headers, actor, body)
                 if isinstance(body, (DiscoverCandidates, RankCandidates, PreviewCandidate, CompareCandidates)):

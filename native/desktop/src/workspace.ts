@@ -234,9 +234,20 @@ function objectiveIntake(){
     view.append(fit,dispatch);
     const sameObjective=()=>current()&&fit.isConnected&&id.value.trim().toLowerCase()===result.id;
     if(result.release_notice)text(view,result.release_notice);
-    if(result.release_notes?.length)text(view,"Notes are for review only. They do not change running work or authorize another step.");
+    if(result.release_notes?.length)text(view,"Save a note for review. You can attach it to an eligible local task before approving the exact prompt. Neither action starts work.");
     for(const note of result.release_notes??[]){
-      if(note.answer){text(view,note.outcome+" · "+note.answer);continue;}
+      if(note.answer){
+        text(view,note.outcome+" · "+note.answer);
+        if(note.selected)text(view,"Attached to the local prompt for "+note.anchor+".");
+        if(note.editable)button(view,note.selected?"Remove from local prompt":"Attach to local prompt",async()=>{
+          if(!sameObjective())return;
+          await request("choose_release_note",{version:result.version,request_id:uuid(),anchor:note.anchor,
+            released_digest:note.digest,replay_id:note.replay_id,choice_version:note.choice_version,
+            selected:!note.selected,confirmed:true});
+          await refresh();
+        });
+        continue;
+      }
       const input=document.createElement("textarea");input.maxLength=400;
       text(view,note.outcome+" · 400 UTF-8 bytes maximum","label").append(input);
       button(view,"Save review note",async()=>{
@@ -250,6 +261,102 @@ function objectiveIntake(){
       });
     }
     if(["ready_for_planning","clarification_required"].includes(result.state)){
+      const tools=document.createElement("div");
+      view.append(tools);
+      let generation=0;
+      async function inspectRun(operation="review_tools",fields:Row={}){
+        if(!sameObjective())return;
+        const tick=++generation;
+        const response=await request(operation,{version:result.version,...fields});
+        if(tick!==generation||!sameObjective()||response.version!==result.version||!response.tool_review)return;
+        renderRun(response.tool_review);
+      }
+      function renderRun(review:Row){
+        const tick=++generation;
+        const wasOpen=tools.querySelector("details")?.open;
+        tools.replaceChildren();
+        if(review.live===true&&review.run_id){
+          button(tools,"Pause sandbox updates",async()=>{
+            generation++;
+            renderRun({...review,live:false});
+            button(tools,"Resume sandbox updates",()=>inspectRun());
+          });
+          async function poll(){
+            if(!sameObjective()||generation!==tick)return;
+            if(busy||!root.open||document.hidden){window.setTimeout(poll,5000);return;}
+            try{
+              const data=await call("objectives",{operation:"review_tools",id:result.id,version:result.version});
+              if(!sameObjective()||generation!==tick)return;
+              if(busy){window.setTimeout(poll,5000);return;}
+              if(data.workspace_id!==workspace||data.actor_id!==owner||data.id!==result.id||data.version!==result.version||
+                 data.execution_authorized!==false||data.tool_review?.run_id!==review.run_id||
+                 typeof data.tool_review.live!=="boolean")throw Error();
+              renderRun(data.tool_review);
+            }catch{
+              if(sameObjective()&&generation===tick)text(tools,"Showing last known state. Review the sandbox run to reconnect.");
+            }
+          }
+          window.setTimeout(poll,5000);
+        }
+        text(tools,review.summary);
+        if(review.activity){
+          const activity=review.activity;
+          text(tools,activity.summary);
+          const log=document.createElement("details");
+          tools.append(log);
+          log.open=!!wasOpen;
+          text(log,"Assignments and resource use","summary");
+          text(log,"Plan "+activity.plan);
+          text(log,activity.timing);
+          text(log,activity.usage);
+          for(const step of activity.steps)text(log,step);
+          text(log,"Queue history","h4");
+          for(const event of activity.events)text(log,event);
+        }
+        for(const item of review.results??[]){
+          const article=document.createElement("article");
+          tools.append(article);
+          text(article,item.title+" · "+item.status,"h4");
+          text(article,item.answer,"pre");
+          if(item.receipt)text(article,"Publication receipt "+item.receipt);
+          else if(item.publishable===true)change("Publish this result in the workspace","publish_tool_result",
+            {artifact_id:item.id,artifact_version:item.version,plan_id:item.plan,digest:item.digest},article);
+        }
+        for(const event of review.timeline??[])text(tools,event);
+        text(tools,review.capacity);
+        if(review.receipt)text(tools,review.receipt);
+        if(review.blocker)text(tools,review.blocker);
+        text(tools,"Unavailable optional work and its dependents may be skipped.");
+        for(const step of review.steps)text(tools,step,"pre");
+        function change(label:string,op:string,values:Row,parent:HTMLElement=tools){
+          button(parent,label,async()=>{
+            if(!sameObjective()||!window.confirm(label+"?"))return;
+            tools.replaceChildren();
+            await inspectRun(op,{confirmed:true,...values});
+          });
+        }
+        for(const permission of review.permissions){
+          text(tools,permission.label);
+          if(review.owner)change((permission.active?"Revoke ":"Allow for one hour · ")+permission.name+
+            " across this workspace","tool_permission",{capability:permission.name,enabled:!permission.active});
+        }
+        const offer=review.remaining;
+        if(offer?.draft){
+          text(tools,"Recovery draft "+offer.draft);
+          button(tools,"Open recovery draft",async()=>{
+            if(!sameObjective())return;
+            id.value=offer.draft;view.replaceChildren();await refresh();
+          });
+        }else if(offer){
+          text(tools,"Unsent work · completed outputs stay on the original objective","h4");
+          for(const step of offer.steps)text(tools,step,"pre");
+          change("Save a separate draft without executing these steps","save_remaining",{plan_id:offer.plan,digest:offer.digest});
+        }
+        if(review.digest)change("Authorize one tool run for revision "+result.version,"queue_tools",{digest:review.digest});
+        if(review.request_id)change("Cancel tool run for revision "+review.request_version,"stop_tools",
+          {request_id:review.request_id,request_version:review.request_version});
+      }
+      button(view,"Review sandbox run",()=>inspectRun());
       const evidence=document.createElement("div");
       evidence.setAttribute("role","status");
       button(view,"Review recent results across plans",async()=>{
@@ -606,6 +713,30 @@ function objectiveIntake(){
         });
     }
   }
+  const tools=document.createElement("details");root.append(tools);
+  text(tools,"Local text tools","summary");
+  const task=document.createElement("select");
+  for(const [key,title] of Object.entries({summary:"Counts and SHA-256",text_stats:"Counts",sha256:"SHA-256",line_diff:"Compare lines"}))
+    task.append(new Option(title,key));
+  text(tools,"Task","label").append(task);
+  const original=document.createElement("textarea"),revised=document.createElement("textarea");
+  original.maxLength=512;revised.maxLength=495;
+  text(tools,"Original text","label").append(original);
+  const revision=text(tools,"Revised text","label");revision.append(revised);revision.hidden=true;
+  task.onchange=()=>{revision.hidden=task.value!=="line_diff";};
+  text(tools,"512 characters or 495 combined for comparison. Line endings use LF. Saving does not run tools.");
+  const hint=text(tools,"");hint.setAttribute("role","status");
+  button(tools,"Save local text task",async()=>{
+    const diff=task.value==="line_diff";
+    if(id.value){hint.textContent="Clear the saved objective ID first.";return;}
+    if(!original.value.trim()||diff&&(!revised.value.trim()||original.value.length+revised.value.length>495)){
+      hint.textContent="Provide text within the character limit for both versions.";return;
+    }
+    hint.textContent="";
+    const target=uuid();id.value=target;
+    await request("save_tool_draft",{task:task.value,original:original.value,...(diff?{revised:revised.value}:{})},target);
+    if(id.value===target){original.value="";revised.value="";await refresh();}
+  });
   button(root,"Save objective",async()=>{
     if(id.value||!instructions.value.trim())throw Error();
     id.value=uuid();

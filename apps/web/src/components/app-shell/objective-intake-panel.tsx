@@ -12,12 +12,23 @@ type Intake = {
   evidence_review?: EvidenceReview;
   previous_answers?: Record<string, { version: number; answer: string }>;
   id: string; state: string; version: number;
-  release_notes?: { key: string; digest: string; outcome: string; anchor: string; answer: string }[];
+  release_notes?: { key: string; digest: string; outcome: string; anchor: string; answer: string;
+    selected?: boolean; editable?: boolean; replay_id?: string; choice_version?: number }[];
   release_notice?: string;
   shortlist_options?: { label: string; turn: string; anchor: string; digest: string; selection?: string }[];
   shortlist_revision?: string; shortlist_notice?: string;
   reference_choices?: {label: string; reference: string}[]; reference_notice?: string;
   tool_run_blocker?: string | null;
+  tool_review?: {
+    run_id?: string; live?: boolean;
+    remaining?: { plan: string; digest: string; draft?: string; steps?: string[] };
+    activity?: { plan: string; summary: string; usage: string; timing: string; steps: string[]; events: string[] };
+    results?: { id: string; plan: string; title: string; status: string; answer: string; digest: string;
+      version: number; publishable: boolean; receipt: string | null }[];
+    capacity: string; summary: string; timeline?: string[]; receipt?: string; blocker?: string; steps: string[];
+    owner: boolean; permissions: { name: string; active: boolean; label: string }[];
+    digest?: string; request_id?: string; request_version?: number;
+  };
   can_interpret?: boolean; can_continue_interpretation?: boolean;
   model_assessment?: { proposed_outputs?: object[]; state: string; model?: string };
   intake: { privacy?: string; continue_after_interpretation?: boolean; interpretation_only?: boolean; instructions: string; sources?: Source[]; missing_inputs: { id: string; question: string }[] } | null;
@@ -57,6 +68,29 @@ const tools = ['sha256', 'text_stats', 'line_diff', 'json_keys', 'media_info'];
 type Operation = { action: 'tool'; tool: string; input: string } |
   { action: 'media'; family: string; prompt: string; seed: number };
 type Output = { when?: {node: string; field: 'text' | 'kind'; op: 'exists' | 'contains'; value?: string}; hosted_model?: string; operation?: Operation; id: string; outcome: string; completion: string; required: boolean; after: string[] };
+
+function LocalTextDraft({ save, busy }: { save: (fields: Record<string, string>) => void; busy: boolean }) {
+  const [task, setTask] = useState('summary');
+  const [original, setOriginal] = useState('');
+  const [revised, setRevised] = useState('');
+  const diff = task === 'line_diff';
+  const remaining = diff ? 495 - original.length - revised.length : 512 - original.length;
+  return <details>
+    <summary>Local text tools</summary>
+    <fieldset disabled={busy}>
+      <legend>Save inputs for review</legend>
+      <label>Task<select value={task} onChange={event => setTask(event.target.value)}>
+        <option value="summary">Counts and SHA-256</option><option value="text_stats">Counts</option>
+        <option value="sha256">SHA-256</option><option value="line_diff">Compare lines</option>
+      </select></label>
+      <label>Original text<textarea value={original} maxLength={512} onChange={e => setOriginal(e.target.value)} /></label>
+      {diff && <label>Revised text<textarea value={revised} maxLength={495} onChange={e => setRevised(e.target.value)} /></label>}
+      <p>{remaining} characters left. Line endings use LF. Saving does not run tools.</p>
+      <button type="button" disabled={remaining < 0 || !original.trim() || (diff && !revised.trim())}
+        onClick={() => save(diff ? { task, original, revised } : { task, original })}>Save local text task</button>
+    </fieldset>
+  </details>;
+}
 
 export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
   workspace: string; origin?: string; draft?: string;
@@ -120,7 +154,7 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
     try {
       let result = await call(operation, extra);
       if (controller.signal.aborted) return;
-      if (['clarify_candidate', 'invalidate_candidate', 'clarify_released'].includes(operation)) {
+      if (['clarify_candidate', 'invalidate_candidate', 'clarify_released', 'choose_release_note'].includes(operation)) {
         result = await call('read');
       }
       if (controller.signal.aborted) return;
@@ -164,6 +198,42 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
 
   const open = view?.id === id ? view : undefined;
   const [expanded, setExpanded] = useState(false);
+  const [toolPause, setToolPause] = useState<'paused' | 'error'>();
+  const runId = open?.tool_review?.live ? open.tool_review.run_id : undefined;
+  const version = open?.version;
+  useEffect(() => setToolPause(undefined), [workspace, id, version, runId]);
+  useEffect(() => {
+    if (!runId || !version || !expanded || busy || toolPause) return;
+    const controller = new AbortController();
+    let timer: number;
+    async function poll() {
+      if (controller.signal.aborted || pending.current) return;
+      if (!document.hidden) {
+        try {
+          const response = await fetch('/api/ai/objectives', {
+            method: 'POST', cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(22000)]),
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ workspace_id: workspace, id, version, operation: 'review_tools' }),
+          });
+          if (!response.ok) throw Error();
+          const data = await response.json();
+          if (controller.signal.aborted || pending.current) return;
+          if (data.id !== id || data.workspace_id !== workspace || data.version !== version ||
+              data.execution_authorized !== false || data.tool_review?.run_id !== runId ||
+              typeof data.tool_review.live !== 'boolean') throw Error();
+          setView(current => current?.id === id && current.version === version &&
+            current.tool_review?.run_id === runId ? { ...current, tool_review: data.tool_review } : current);
+          if (!data.tool_review.live) return;
+        } catch {
+          if (!controller.signal.aborted && !pending.current) setToolPause('error');
+          return;
+        }
+      }
+      timer = window.setTimeout(poll, 5000);
+    }
+    timer = window.setTimeout(poll, 3000);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [workspace, id, version, runId, expanded, busy, toolPause]);
   const [paused, setPaused] = useState(false);
   const [failed, setFailed] = useState(false);
   const job = open && (launch?.job ?? open.execution);
@@ -217,6 +287,11 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
   return <details onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary>Plan an objective</summary>
     {expanded && workspace && <WorkerAvailability key={workspace} workspace={workspace} />}
+    {!id && <LocalTextDraft key={workspace} busy={busy} save={fields => {
+      const target = crypto.randomUUID();
+      setId(target);
+      void send('save_tool_draft', fields, target);
+    }} />}
     {draft && <button type="button" disabled={busy || !!id || draft.length > 2400}
       onClick={() => setInstructions(draft)}>Use current draft text only</button>}
     <label>Objective instructions<textarea maxLength={2400} value={instructions}
@@ -354,11 +429,20 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
       {open.release_notice && <p role="status">{open.release_notice}</p>}
       {!!open.release_notes?.length && <fieldset disabled={busy}>
         <legend>Optional work after release</legend>
-        <p>Notes are for review only. They do not change running work or authorize another step.</p>
+        <p>Save a note for review. You can attach it to an eligible local task before approving the exact prompt. Neither action starts work.</p>
         {open.release_notes.map(note => {
           const text = answers[note.key] ?? '';
           const bytes = new TextEncoder().encode(text).length;
-          return note.answer ? <p key={note.key}>{note.outcome} · {note.answer}</p> :
+          return note.answer ? <div key={note.key}>
+            <p>{note.outcome} · {note.answer}</p>
+            {note.selected && <p>Attached to the local prompt for {note.anchor}.</p>}
+            {note.editable && note.replay_id && note.choice_version !== undefined &&
+              <button type="button" onClick={() => void send('choose_release_note', {
+                version: open.version, request_id: crypto.randomUUID(), anchor: note.anchor,
+                replay_id: note.replay_id, released_digest: note.digest, choice_version: note.choice_version,
+                selected: !note.selected, confirmed: true,
+              })}>{note.selected ? 'Remove from local prompt' : 'Attach to local prompt'}</button>}
+          </div> :
             <div key={note.key}>
               <label>{note.outcome}<textarea value={text} maxLength={400}
                 onChange={event => setAnswers({ ...answers, [note.key]: event.target.value })} /></label>
@@ -576,9 +660,22 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
             }
           }}>{operation === 'accept' ? 'Accept plan' : 'Reject plan'}</button>)}
       </details>)}
-      {open.state === 'ready_for_planning' &&
-        <ObjectiveRun blocker={open.tool_run_blocker} key={'run:' + workspace + ':' + id + ':' + open.version}
-          workspace={workspace} objective={id} version={open.version} />}
+      {['ready_for_planning', 'clarification_required'].includes(open.state) && <fieldset
+        disabled={busy || revisionText !== undefined || contract !== undefined || !!source.id || Object.values(answers).some(Boolean)}>
+        <legend>Sandbox run</legend>
+        <button type="button" onClick={() => void send('review_tools', { version: open.version })}>
+          {open.tool_review ? 'Refresh sandbox run' : 'Review inputs, permissions and run status'}
+        </button>
+        {runId && <button type="button" disabled={busy} onClick={() => setToolPause(toolPause ? undefined : 'paused')}>
+          {toolPause ? 'Resume sandbox updates' : 'Pause sandbox updates'}
+        </button>}
+        {runId && toolPause === 'error' && <p role="alert">Last known sandbox state shown. Refresh to reconnect.</p>}
+        {open.tool_review && <ToolRunReview review={open.tool_review} version={open.version} send={send} openDraft={target => {
+          if (pending.current || !uuid.test(target)) return;
+          setId(target); setView(undefined); setProposals([]); setEvaluations([]); setAnswers({});
+          void send('read', {}, target);
+        }} />}
+      </fieldset>}
       <LocalRoute planning={busy} propose={() => void send('propose', {
         proposal_id: crypto.randomUUID(), version: open.version,
       })} key={'route:' + workspace + ':' + id + ':' + open.version} workspace={workspace} objective={id} version={open.version} />
@@ -689,65 +786,70 @@ function ObjectiveResults({ workspace, objective, version }: { workspace: string
   </section>;
 }
 
-type RunState = {
-  status: string;
-  job_state?: string;
-  cancel_requested?: boolean;
-  summary?: string;
-};
-
-function ObjectiveRun({ workspace, objective, version, blocker }: {
-  workspace: string; objective: string; version: number; blocker?: string | null;
+function ToolRunReview({ review, version, send, openDraft }: {
+  openDraft: (id: string) => void;
+  review: NonNullable<Intake['tool_review']>; version: number;
+  send: (operation: string, fields: Record<string, unknown>) => Promise<void>;
 }) {
-  const [run, setRun] = useState<RunState>();
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const active = useRef<AbortController | null>(null);
-  // Reuse the objective UUID in the separate request namespace. A repeated
-  // click, reload or ambiguous network response cannot start another job.
-  async function send(operation: 'read' | 'submit' | 'cancel') {
-    if (active.current) return;
-    if (operation === 'submit' && !window.confirm(
-      'Authorize one autonomous run for revision ' + version + ' using available agent tools? Unavailable optional work and its dependents will be skipped.'
-    )) return;
-    const controller = new AbortController();
-    active.current = controller;
-    setBusy(true);
-    setFailed(false);
-    try {
-      const response = await fetch('/api/ai/objective-run', {
-        method: 'POST', signal: controller.signal, cache: 'no-store',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workspace_id: workspace, operation, id: objective, objective_id: objective,
-          objective_version: version }),
-      });
-      if (!response.ok) throw Error();
-      const value: RunState = await response.json();
-      if (!controller.signal.aborted) setRun(value);
-    } catch {
-      if (!controller.signal.aborted) setFailed(true);
-    } finally {
-      if (active.current === controller) {
-        active.current = null;
-        setBusy(false);
-      }
-    }
+  const offer = review.remaining;
+  function change(message: string, operation: string, fields: Record<string, unknown>) {
+    if (window.confirm(message)) void send(operation, { ...fields, version, confirmed: true });
   }
-  useEffect(() => () => { active.current?.abort(); }, []);
-  const state = run?.job_state ?? run?.status;
-  const running = ['pending', 'queued', 'running', 'dispatched', 'CANCEL_REQUESTED'].includes(state ?? '');
-  const label = run?.summary ?? (state === 'CANCEL_REQUESTED' ? 'Cancellation requested'
-    : state === 'CANCELLED' || state === 'ALREADY_CANCELLED' ? 'Run cancelled'
-    : state ? 'Check run status to confirm the outcome.' : undefined);
-  return <section aria-label="Autonomous execution" aria-busy={busy}>
-    {!run && (blocker ? <p>{blocker}</p> :
-      <button type="button" disabled={busy} onClick={() => void send('submit')}>Run objective once</button>)}
-    <button type="button" disabled={busy} onClick={() => void send('read')}>Check run status</button>
-    {running && !failed && !run?.cancel_requested && state !== 'CANCEL_REQUESTED' &&
-      <button type="button" disabled={busy} onClick={() => void send('cancel')}>Cancel run</button>}
-    {label && !failed && <p role="status">{label}</p>}
-    {failed && <p role="alert">Run status unavailable. Check again before retrying.</p>}
-  </section>;
+  return <>
+    {review.receipt && <p role="status">{review.receipt}</p>}
+    <p role="status">{review.summary}</p>
+    {review.activity && <section aria-label="Current execution">
+      <p>{review.activity.summary}</p>
+      <details>
+        <summary>Assignments and resource use</summary>
+        <p>Plan <code>{review.activity.plan}</code></p>
+        <p>{review.activity.timing}</p>
+        <p>{review.activity.usage}</p>
+        <ol>{review.activity.steps.map(step => <li key={step}>{step}</li>)}</ol>
+        <h4>Queue history</h4>
+        <ol>{review.activity.events.map((event, i) => <li key={i}>{event}</li>)}</ol>
+      </details>
+    </section>}
+    {offer && (offer.draft ? <p>Recovery draft <code>{offer.draft}</code>
+      <button type="button" onClick={() => offer.draft && openDraft(offer.draft)}>Open recovery draft</button>
+    </p> : <details>
+      <summary>Review unsent work</summary>
+      <p>Completed outputs stay on this objective. Saving a draft starts no work.</p>
+      {offer.steps?.map(step => <pre key={step} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{step}</pre>)}
+      <button type="button" onClick={() => change('Save only these steps for separate review?', 'save_remaining',
+        { plan_id: offer.plan, digest: offer.digest })}>Save recovery draft</button>
+    </details>)}
+    {review.results?.map(item => <article key={item.id} style={{ overflowWrap: 'anywhere' }}>
+      <h4>{item.title} · {item.status}</h4>
+      <p style={{ whiteSpace: 'pre-wrap' }}>{item.answer}</p>
+      {item.receipt && <p>Publication receipt <code>{item.receipt}</code></p>}
+      {item.publishable && <button type="button" onClick={() => change(
+        'Publish this result in the workspace for revision ' + version + '?', 'publish_tool_result',
+        { artifact_id: item.id, plan_id: item.plan, artifact_version: item.version, digest: item.digest }
+      )}>Publish this result</button>}
+    </article>)}
+    {review.timeline && <ol aria-label="Sandbox step history">
+      {review.timeline.map(event => <li key={event}>{event}</li>)}
+    </ol>}
+    <p>{review.capacity}</p>
+    {review.blocker && <p>{review.blocker}</p>}
+    {review.steps.length > 0 && <p>Unavailable optional steps and their dependents may be skipped.</p>}
+    {review.steps.map((step, index) => <pre key={index} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{step}</pre>)}
+    {review.permissions.map(permission => <div key={permission.name}>
+      <p>{permission.label}</p>
+      {review.owner && <button type="button" onClick={() => change(
+        (permission.active ? 'Revoke ' : 'Allow for one hour · ') + permission.name + ' across this workspace?',
+        'tool_permission', { capability: permission.name, enabled: !permission.active },
+      )}>{permission.active ? 'Revoke workspace permission' : 'Allow across workspace for one hour'}</button>}
+    </div>)}
+    {review.digest && <button type="button" onClick={() => change(
+      'Authorize these operations once for saved revision ' + version + '?', 'queue_tools', { digest: review.digest },
+    )}>Queue tool run</button>}
+    {review.request_id && <button type="button" onClick={() => change(
+      'Stop the tool run for revision ' + review.request_version + '?', 'stop_tools',
+      { request_id: review.request_id, request_version: review.request_version },
+    )}>Cancel tool run</button>}
+  </>;
 }
 
 function SandboxPermission({ workspace }: { workspace: string }) {

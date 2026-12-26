@@ -191,8 +191,9 @@ class TeamAllocator:
         step_allocations: dict[str, list[AgentIdentity]],
         plan: StructuredPlan,
         integrations: ExecutorIntegrations,
+        *, record=None,
     ) -> list[ExecutionResult]:
-        """Execute allocated steps in parallel."""
+        """Drain independent steps and persist each result inside its agent slot."""
         slots = {}
         capacity = asyncio.Semaphore(max(1, min(4, getattr(integrations, "parallel_limit", 1))))
         device = asyncio.Lock()
@@ -200,8 +201,14 @@ class TeamAllocator:
             async with slots.setdefault(agent.agent_id, asyncio.Lock()), capacity:
                 if step.get("estimated_vram_mb", 0):
                     async with device:
-                        return await self._execute_step(agent, step, integrations)
-                return await self._execute_step(agent, step, integrations)
+                        result = await self._execute_step(agent, step, integrations)
+                else:
+                    result = await self._execute_step(agent, step, integrations)
+                if result.step_id != step["id"]:
+                    raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+                if record is not None:
+                    await record(result)
+                return result
 
         tasks = []
         for step_id, agents in step_allocations.items():
@@ -215,6 +222,78 @@ class TeamAllocator:
             if isinstance(result, BaseException):
                 raise result
         return results
+
+    async def execute_ready(self, pending, plan, allocations, record, join):
+        """Release descendants by receipt, with one task per identity and one GPU slot."""
+        scope = self._integrations
+        ceiling = min(4, max(1, getattr(scope, "parallel_limit", 1)))
+        width = getattr(scope, "current_width", lambda: ceiling)
+        steps = {step["id"]: step for step in plan.steps}
+        order = {key: index for index, key in enumerate(steps)}
+        depth = dict.fromkeys(steps, 1)
+        for child in reversed(list(TopologicalSorter(plan.dependencies).static_order())):
+            for parent in plan.dependencies[child]:
+                depth[parent] = max(depth[parent], depth[child] + 1)
+
+        def priority(key):
+            optional = steps[key].get("arguments", {}).get("required", True) is False
+            return optional, -depth[key], order[key]
+
+        ready, running, completed = set(), {}, {}
+
+        async def run(key):
+            parents = plan.dependencies[key]
+            if len(parents) > 1:
+                await join(key)
+            if any(not completed[k].success for k in parents):
+                result = ExecutionResult(key, False, error="DEPENDENCY_BLOCKED")
+            elif key not in allocations:
+                reason = "OPTIONAL_UNAVAILABLE" if steps[key].get("executable") is False else "NO_AGENT_ASSIGNED"
+                result = ExecutionResult(key, False, error=reason)
+            else:
+                result = await self._execute_step(allocations[key][0], steps[key], scope)
+            if result.step_id != key:
+                raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+            await record(result)
+            return result
+
+        try:
+            while pending.is_active():
+                ready.update(pending.get_ready())
+                occupied = {pair[0] for pair in running.values()}
+                gpu_busy = any(pair[1] for pair in running.values())
+                # A drop to zero still permits a single preflight. Authorization
+                # verifies live capacity again before any actual socket write.
+                limit = min(ceiling, max(1, width()))
+                for key in sorted(ready, key=priority):
+                    if len(running) >= limit:
+                        break
+                    agent = allocations[key][0].agent_id if key in allocations else None
+                    gpu = bool(steps[key].get("estimated_vram_mb", 0))
+                    if (agent is not None and agent in occupied) or (gpu and gpu_busy):
+                        continue
+                    ready.remove(key)
+                    occupied.add(agent)
+                    gpu_busy |= gpu
+                    running[asyncio.create_task(run(key))] = (agent, gpu)
+                if not running:
+                    raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+                finished, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+                for task in finished:
+                    running.pop(task)
+                    outcome = task.result()
+                    completed[outcome.step_id] = outcome
+                    pending.done(outcome.step_id)
+        except asyncio.CancelledError:
+            for task in running:
+                task.cancel()
+            raise
+        finally:
+            # On a sibling failure drain already authorized work before
+            # releasing its fences. Never admit a replacement on uncertainty.
+            if running:
+                await asyncio.gather(*running, return_exceptions=True)
+        return [completed[key] for key in steps]
 
     async def _execute_step(
         self,
@@ -620,7 +699,6 @@ class ObservabilityManager:
 
     def __init__(self, integrations: ExecutorIntegrations):
         self._integrations = integrations
-        self._execution_state: dict[str, dict] = {}
 
     async def observe_step(
         self,
@@ -667,87 +745,61 @@ class ObservabilityManager:
             "total_steps": total_steps,
         }
 
-    async def trigger_replan(
-        self,
-        trigger: ReplanTrigger,
-        plan: StructuredPlan,
-        integrations: ExecutorIntegrations,
-    ) -> StructuredPlan | None:
-        """Trigger replanning based on trigger."""
-        # Record replan trigger for audit through the authoritative RPC.
-        await self._record_replan_trigger(trigger, plan, integrations)
-
-        # Use replan_on_validation_failure or handle_dependency_cancellation/recovery
-        try:
-            if trigger.trigger_type == "failure":
-                result = await integrations.handle_dependency_cancellation(
-                    objective_id="",  # Would use actual objective
-                    intake_version=1,
-                    cancelled_task_id=trigger.failed_step_id or "",
-                    plan={"steps": plan.steps, "dependencies": plan.dependencies},
-                )
-            elif trigger.trigger_type == "recovery":
-                result = await integrations.handle_dependency_recovery(
-                    objective_id="",
-                    intake_version=1,
-                    recovered_task_id=trigger.failed_step_id or "",
-                    plan={"steps": plan.steps, "dependencies": plan.dependencies},
-                )
+    async def review_recovery(self, plan, version, results, evidence):
+        """Compute one review-only residual DAG from the committed step receipts."""
+        by_id = {r.step_id: r for r in results}
+        if (len(results) != len(by_id) or by_id.keys() != plan.dependencies.keys()
+                or by_id.keys() != evidence.keys() or not 1 <= len(results) <= 12
+                or type(version) is not int or not 1 <= version <= 16):
+            raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+        retained, actions, blocked = [], {}, {}
+        seen = set()
+        for key in TopologicalSorter(plan.dependencies).static_order():
+            result = by_id[key]
+            receipt = evidence[key]
+            if (receipt["step_id"] != key or receipt["success"] is not result.success
+                    or not _claim_receipt(receipt["receipt_id"], seen)):
+                raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+            parents = [parent for parent in plan.dependencies[key] if not by_id[parent].success]
+            if bool(parents) != (result.error == "DEPENDENCY_BLOCKED"):
+                raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+            if parents:
+                blocked[key] = parents
+            elif result.success:
+                retained.append(key)
+            elif result.error in ("AAI_TOOL_DENIED", "TOOL_NOT_ALLOWED"):
+                actions[key] = "permission"
+            elif result.error in ("INVALID_INPUT", "INVALID_JSON", "JSON_OBJECT_REQUIRED", "JSON_KEYS_EXCEED_BOUND"):
+                actions[key] = "input"
+            elif result.error == "AAI_STEP_BUDGET_EXCEEDED":
+                actions[key] = "budget"
+            elif result.error in ("AAI_TOOL_UNAVAILABLE", "OPTIONAL_UNAVAILABLE", "NO_AGENT_ASSIGNED"):
+                actions[key] = "availability"
             else:
-                # Generic replan
-                result = await integrations.replan_on_validation_failure(
-                    plan={"steps": plan.steps, "dependencies": plan.dependencies},
-                    failed_validation={"errors": [trigger.reason]},
-                )
-            return result
-        except Exception:
-            return None
-
-    async def handle_cancellation(
-        self,
-        execution_id: str,
-        reason: str,
-    ) -> dict:
-        """Handle execution cancellation."""
-        return {
-            "cancelled": True,
-            "execution_id": execution_id,
-            "reason": reason,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+                actions[key] = "review"
+        if not actions:
+            raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+        # No tool input, output, private text or credential belongs in this audit.
+        context = {
+            "objective_id": plan.objective_id, "version": version,
+            "retained": retained, "actions": actions, "blocked": blocked,
+            "receipts": {key: item["receipt_id"] for key, item in evidence.items()},
         }
-
-    async def handle_recovery(
-        self,
-        failed_step_id: str,
-        plan: StructuredPlan,
-        integrations: ExecutorIntegrations,
-    ) -> StructuredPlan | None:
-        """Handle recovery from step failure."""
-        trigger = ReplanTrigger(
-            trigger_type="recovery",
-            failed_step_id=failed_step_id,
-            reason="Step failed, attempting recovery",
-        )
-        return await self.trigger_replan(trigger, plan, integrations)
-
-    async def _record_replan_trigger(
-        self, trigger: ReplanTrigger, plan: StructuredPlan, integrations: ExecutorIntegrations
-    ) -> None:
-        """Record replan trigger for audit through the authoritative RPC.
-
-        A persistence rejection is recorded, not raised, so replanning is
-        never aborted by the audit boundary.
-        """
+        kind = "budget_exceeded" if "budget" in actions.values() else "failure"
+        first = next(key for key in actions if kind == "failure" or actions[key] == "budget")
         try:
-            await integrations.record_replan_trigger(
-                plan_id=plan.plan_id,
-                trigger_type=trigger.trigger_type,
-                failed_step_id=trigger.failed_step_id,
-                reason=trigger.reason,
-                context=trigger.context,
+            saved = await self._integrations.record_replan_trigger(
+                plan_id=plan.plan_id, trigger_type=kind, failed_step_id=first,
+                reason="Incomplete tool execution requires review", context=context,
             )
-        except Exception:
+            if (isinstance(saved, dict) and saved.get("state") == "recorded"
+                    and saved.get("plan_id") == plan.plan_id and saved.get("trigger_type") == kind
+                    and _claim_receipt(saved.get("trigger_id"), seen)):
+                return {"state": "review", "trigger_id": saved["trigger_id"]}
+        except (httpx.HTTPError, TimeoutError, ValueError, RecursionError):
             pass
+        # A missing audit acknowledgement cannot justify repeating the wave.
+        return {"state": "unconfirmed"}
 
 
 class ExecutionFence:
@@ -881,6 +933,9 @@ class AAIExecutionEngine:
         self._fence = ExecutionFence(integrations)
         self._redis_dispatcher = RedisDispatcher()
 
+    async def review_recovery(self, plan, version, results, evidence):
+        return await self._observability.review_recovery(plan, version, results, evidence)
+
     async def execute_plan(
         self,
         plan: StructuredPlan,
@@ -946,45 +1001,26 @@ class AAIExecutionEngine:
                     acquired.pop()
                     raise JobFailure("AAI_RESOURCE_BUSY", retryable=True)
 
-            # Release descendants only after all parents have finished successfully.
-            results = []
-            succeeded = set()
             seen_receipts = set()
             evidence = {}
+            drafts = {}
             joins = {}
             steps = {step["id"]: step for step in plan.steps}
-            while pending.is_active():
-                ready = pending.get_ready()
-                for key in ready:
-                    if len(dependencies[key]) > 1:
-                        joins[key] = await self._delegation_manager.record_join(
-                            plan.plan_id, key, [evidence[parent] for parent in dependencies[key]], seen_receipts
-                        )
-                wave = {key: allocations[key] for key in ready
-                        if key in allocations and succeeded.issuperset(dependencies[key])}
-                batch = await self._team_allocator.execute_parallel(wave, plan, self._integrations)
-                reported = {result.step_id: result for result in batch}
-                if set(reported) != set(wave) or len(batch) != len(wave):
-                    raise ValueError("Unexpected dependency results")
-                for key in ready:
-                    result = reported.get(key)
-                    if result is None:
-                        if not succeeded.issuperset(dependencies[key]):
-                            reason = "DEPENDENCY_BLOCKED"
-                        elif steps[key].get("executable") is False:
-                            reason = "OPTIONAL_UNAVAILABLE"
-                        else:
-                            reason = "NO_AGENT_ASSIGNED"
-                        result = ExecutionResult(step_id=key, success=False, error=reason)
-                    # Persist the whole wave before releasing any descendants.
-                    receipt_id = await self._record_step(
-                        plan, steps[key], allocations.get(key, []), result, seen_receipts
-                    )
-                    evidence[key] = {"step_id": key, "receipt_id": receipt_id, "success": result.success}
-                    results.append(result)
-                    if result.success:
-                        succeeded.add(key)
-                pending.done(*ready)
+            async def persist(result):
+                key = result.step_id
+                if key in evidence:
+                    raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+                receipt_id = await self._record_step(
+                    plan, steps[key], allocations.get(key, []), result, seen_receipts, drafts
+                )
+                evidence[key] = {"step_id": key, "receipt_id": receipt_id, "success": result.success}
+
+            async def join(key):
+                joins[key] = await self._delegation_manager.record_join(
+                    plan.plan_id, key, [evidence[parent] for parent in dependencies[key]], seen_receipts
+                )
+
+            results = await self._team_allocator.execute_ready(pending, plan, allocations, persist, join)
 
             # Observe results
             observations = []
@@ -998,7 +1034,7 @@ class AAIExecutionEngine:
             evaluation["recorded_steps"] = len(evidence)
             evaluation["join_receipts"] = joins
 
-            saved = await self._synthesize_artifacts(plan, results, objective_version, evidence)
+            saved = await self._synthesize_artifacts(plan, results, objective_version, evidence, drafts)
             evaluation["artifacts_saved"] = saved
 
         finally:
@@ -1012,11 +1048,12 @@ class AAIExecutionEngine:
         return {
             "results": results,
             "observations": observations,
+            "evidence": evidence,
             "evaluation": evaluation,
             "success": evaluation["complete"] and saved,
         }
 
-    async def _record_step(self, plan, step, agents, result, seen):
+    async def _record_step(self, plan, step, agents, result, seen, drafts):
         status = result.status.value
         try:
             receipt = await self._integrations.record_execution_step(
@@ -1038,10 +1075,15 @@ class AAIExecutionEngine:
                 or receipt.get("status") != status
                 or not _claim_receipt(receipt.get("step_id"), seen)):
             raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+        if getattr(self._integrations, "atomic_artifacts", False) or "artifact" in receipt:
+            draft = receipt.get("artifact")
+            if not _draft_receipt(draft, seen):
+                raise ExecutionReceiptError("AAI_STEP_UNCONFIRMED")
+            drafts[result.step_id] = draft
         return receipt["step_id"]
 
     async def _synthesize_artifacts(
-        self, plan: StructuredPlan, results: list, objective_version: int | None, evidence: dict
+        self, plan: StructuredPlan, results: list, objective_version: int | None, evidence: dict, drafts: dict
     ) -> bool:
         """Persist deliverable-associated artifacts from actual execution
         results: one intermediate artifact per executed step (tied to its
@@ -1056,7 +1098,7 @@ class AAIExecutionEngine:
         objective_id = plan.objective_id
         revision = {"objective_version": objective_version} if objective_version is not None else {}
         steps_by_id = {str(s.get("id")): s for s in plan.steps}
-        artifacts = set()
+        artifacts = {UUID(item["artifact_id"]) for item in drafts.values()}
         succeeded = 0
         deliverable_outcomes = []
         for result in results:
@@ -1082,6 +1124,11 @@ class AAIExecutionEngine:
                 "success": bool(result.success),
                 "step_status": result.status.value,
             })
+            if result.step_id in drafts:
+                draft = drafts[result.step_id]
+                deliverable_outcomes[-1].update(artifact_id=draft["artifact_id"], digest=draft["content_digest"])
+                continue
+            # Older unbound integration profiles still use a separate ledger call.
             try:
                 receipt = await self._integrations.record_deliverable_artifact(
                     plan_id=plan.plan_id,

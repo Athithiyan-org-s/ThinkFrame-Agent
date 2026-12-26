@@ -216,8 +216,45 @@ private struct IntakeSnapshot: Decodable {
     let reference_choices: [[String: String]]?
     struct ReleaseNote: Decodable, Identifiable {
         let key, digest, outcome, anchor, answer: String
+        let selected, editable: Bool?
+        let replay_id: String?
+        let choice_version: Int?
         var id: String { key }
     }
+    struct ToolReview: Decodable {
+        struct Permission: Decodable {
+            let label, name: String
+            let active: Bool
+        }
+        struct Activity: Decodable {
+            let plan, summary, usage, timing: String
+            let steps, events: [String]
+        }
+        struct Output: Decodable, Identifiable {
+            let id, plan, title, status, answer, digest: String
+            let receipt: String?
+            let version: Int
+            let publishable: Bool
+        }
+        let activity: Activity?
+        let results: [Output]?
+        let summary, capacity: String
+        let timeline: [String]?
+        let steps: [String]
+        let owner: Bool
+        let permissions: [Permission]
+        let digest, request_id, receipt, blocker: String?
+        let request_version: Int?
+        struct Remaining: Decodable {
+            let draft: UUID?
+            let plan, digest: String
+            let steps: [String]?
+        }
+        let remaining: Remaining?
+        let run_id: UUID?
+        let live: Bool?
+    }
+    var tool_review: ToolReview?
     let release_notes: [ReleaseNote]?
     let release_notice: String?
     let shortlist_options: [[String: String]]?
@@ -234,6 +271,140 @@ private struct IntakeSnapshot: Decodable {
     let intake: Intake?
     let answers: [String: String]?
     let proposals: [Proposal]?
+}
+
+private struct ToolReviewControls: View {
+    let review: IntakeSnapshot.ToolReview?
+    let version: Int
+    let submit: (String, [String: Any]) -> Void
+    let openDraft: (UUID) -> Void
+
+    private struct Decision: Identifiable {
+        let id = UUID()
+        let label, operation: String
+        let values: [String: Any]
+    }
+    @State private var decision: Decision?
+
+    var body: some View {
+        Group {
+            Button(review == nil ? "Review sandbox run" : "Refresh sandbox run") {
+                submit("review_tools", ["version": version])
+            }
+            if let review {
+                if let receipt = review.receipt { Text(verbatim: receipt) }
+                Text(verbatim: review.summary)
+                if let activity = review.activity {
+                    Text(verbatim: activity.summary)
+                    DisclosureGroup("Assignments and resource use") {
+                        Text(verbatim: "Plan " + activity.plan)
+                        Text(verbatim: activity.timing)
+                        Text(verbatim: activity.usage)
+                        ForEach(activity.steps, id: \.self) { Text(verbatim: $0) }
+                        Text("Queue history").font(.headline)
+                        ForEach(activity.events.indices, id: \.self) { Text(verbatim: activity.events[$0]) }
+                    }
+                }
+                ForEach(review.results ?? []) { item in
+                    VStack(alignment: .leading) {
+                        Text(verbatim: item.title + " · " + item.status).font(.headline)
+                        Text(verbatim: item.answer).textSelection(.enabled)
+                        if let receipt = item.receipt {
+                            Text(verbatim: "Publication receipt " + receipt).font(.footnote).textSelection(.enabled)
+                        } else if item.publishable {
+                            Button("Publish this result") {
+                                decision = Decision(label: "Publish this result in the workspace for revision " + String(version),
+                                    operation: "publish_tool_result", values: ["plan_id": item.plan,
+                                        "artifact_id": item.id, "artifact_version": item.version, "digest": item.digest])
+                            }
+                        }
+                    }
+                }
+                ForEach(review.timeline ?? [], id: \.self) { event in
+                    Text(verbatim: event).font(.footnote)
+                }
+                Text(verbatim: review.capacity)
+                if let blocker = review.blocker { Text(verbatim: blocker) }
+                Text("Unavailable optional work and dependent steps may be skipped.")
+                ForEach(review.steps, id: \.self) { step in
+                    Text(verbatim: step).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+                }
+                ForEach(review.permissions, id: \.name) { permission in
+                    Text(verbatim: permission.label)
+                    if review.owner {
+                        let label = (permission.active ? "Revoke " : "Allow for one hour · ") + permission.name + " across this workspace"
+                        Button(label) {
+                            decision = Decision(label: label, operation: "tool_permission",
+                                values: ["capability": permission.name, "enabled": !permission.active])
+                        }
+                    }
+                }
+                if let offer = review.remaining {
+                    if let target = offer.draft {
+                        Text(verbatim: "Recovery draft " + target.uuidString).textSelection(.enabled)
+                        Button("Open recovery draft") { openDraft(target) }
+                    } else if let steps = offer.steps {
+                        DisclosureGroup("Review unsent work") {
+                            ForEach(steps, id: \.self) { Text(verbatim: $0) }
+                            Button("Save recovery draft") {
+                                decision = Decision(label: "Save these steps separately without running them",
+                                    operation: "save_remaining", values: ["plan_id": offer.plan, "digest": offer.digest])
+                            }
+                        }
+                    }
+                }
+                if let digest = review.digest {
+                    Button("Queue tool run") {
+                        decision = Decision(label: "Authorize one run of the displayed operations for revision " + String(version),
+                                            operation: "queue_tools", values: ["digest": digest])
+                    }
+                }
+                if let request = review.request_id, let revision = review.request_version {
+                    Button("Cancel tool run", role: .destructive) {
+                        decision = Decision(label: "Stop the tool run for revision " + String(revision),
+                            operation: "stop_tools", values: ["request_id": request, "request_version": revision])
+                    }
+                }
+            }
+        }
+        .alert(item: $decision) { action in
+            Alert(title: Text(action.label + "?"), primaryButton: .default(Text("Confirm")) {
+                var values = action.values
+                values["version"] = version
+                values["confirmed"] = true
+                submit(action.operation, values)
+            }, secondaryButton: .cancel())
+        }
+    }
+}
+
+private struct LocalTextDraft: View {
+    let save: ([String: Any]) -> Void
+    @State private var task = "summary"
+    @State private var original = ""
+    @State private var revised = ""
+
+    var body: some View {
+        let diff = task == "line_diff"
+        let remaining = (diff ? 495 - revised.unicodeScalars.count : 512) - original.unicodeScalars.count
+        DisclosureGroup("Local text tools") {
+            Picker("Task", selection: $task) {
+                Text("Counts and SHA-256").tag("summary")
+                Text("Counts").tag("text_stats")
+                Text("SHA-256").tag("sha256")
+                Text("Compare lines").tag("line_diff")
+            }
+            TextField("Original text", text: $original, axis: .vertical)
+            if diff { TextField("Revised text", text: $revised, axis: .vertical) }
+            Text("\(remaining) characters left. Line endings use LF. Saving does not run tools.")
+            Button("Save local text task") {
+                var values: [String: Any] = ["original": original, "task": task]
+                if diff { values["revised"] = revised }
+                save(values)
+            }.disabled(remaining < 0 || original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                       (diff && revised.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+        }.autocorrectionDisabled()
+    }
 }
 
 private struct EvidenceAssignments: View {
@@ -261,6 +432,9 @@ private struct EvidenceAssignments: View {
 struct ObjectiveIntake: View {
     let api: NativeAPI
     let workspace: UUID
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var sandboxPaused = false
+    @State private var sandboxStale = false
     @State private var retainedContract = ""
     @State private var revisionText = ""
     @State private var instructions = ""
@@ -292,6 +466,12 @@ struct ObjectiveIntake: View {
 
     var body: some View {
         DisclosureGroup("Plan an objective") {
+            if id.isEmpty {
+                LocalTextDraft { fields in
+                    id = UUID().uuidString.lowercased()
+                    send("save_tool_draft", fields)
+                }
+            }
             Toggle("Consider strict-free Gemini for separate review", isOn: $hosted)
             TextField("Objective instructions", text: $instructions, axis: .vertical)
             TextField("Missing information to request, if known", text: $missing)
@@ -310,9 +490,30 @@ struct ObjectiveIntake: View {
                 dispatchControls(view, version: version)
                     .accessibilityHint("Checks the saved objective without running it or reserving capacity.")
                 Text(label(view.state ?? "unavailable") + " · revision " + String(version))
+                if view.state == "ready_for_planning" || view.state == "clarification_required" {
+                    if let run = view.tool_review?.run_id, view.tool_review?.live == true {
+                        Button(sandboxPaused ? "Resume sandbox updates" : "Pause sandbox updates") {
+                            sandboxPaused.toggle()
+                            sandboxStale = false
+                        }
+                        .task(id: sandboxPaused || pending != nil || scenePhase != .active) {
+                            if !sandboxPaused && pending == nil && scenePhase == .active {
+                                await followSandbox(view, version: version, run: run)
+                            }
+                        }
+                        .id(run)
+                        if sandboxStale { Text("Last known state shown. Resume to reconnect.") }
+                    }
+                    ToolReviewControls(review: view.tool_review, version: version, submit: send) { target in
+                        id = target.uuidString.lowercased()
+                        send("read")
+                    }
+                        .id(view.id.uuidString + String(version))
+                        .disabled(revisionText != retainedContract || answers.values.contains { !$0.isEmpty })
+                }
                 if let notice = view.release_notice { Text(notice) }
                 if let notes = view.release_notes, !notes.isEmpty {
-                    Text("Notes are for review only. They do not change running work or authorize another step.")
+                    Text("Save a note for review. You can attach it to an eligible local task before approving the exact prompt. Neither action starts work.")
                     ForEach(notes) { note in
                         if note.answer.isEmpty {
                             TextField(note.outcome, text: Binding(get: { answers[note.key] ?? "" },
@@ -324,7 +525,19 @@ struct ObjectiveIntake: View {
                                     "answers": [note.key: answers[note.key] ?? ""]])
                             }.disabled((answers[note.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                                        (answers[note.key]?.utf8.count ?? 0) > 400)
-                        } else { Text(verbatim: note.outcome + " · " + note.answer) }
+                        } else {
+                            Text(verbatim: note.outcome + " · " + note.answer)
+                            if note.selected == true { Text("Attached to the local prompt for " + note.anchor + ".") }
+                            if note.editable == true, let replay = note.replay_id,
+                               let revision = note.choice_version, let attached = note.selected {
+                                Button(attached ? "Remove from local prompt" : "Attach to local prompt") {
+                                    send("choose_release_note", ["request_id": UUID().uuidString.lowercased(),
+                                        "version": version, "replay_id": replay, "anchor": note.anchor,
+                                        "released_digest": note.digest, "choice_version": revision,
+                                        "selected": !attached, "confirmed": true])
+                                }.disabled(pending != nil)
+                            }
+                        }
                     }
                 }
                 if let job = view.execution {
@@ -564,7 +777,37 @@ struct ObjectiveIntake: View {
         .onDisappear { cancellationReview = nil; switchReview = nil; localPreview = nil; generation = UUID(); pending?.cancel(); pending = nil }
     }
 
+    @MainActor
+    private func followSandbox(_ saved: IntakeSnapshot, version: Int, run: UUID) async {
+        let epoch = generation
+        func current() -> Bool {
+            !Task.isCancelled && !sandboxPaused && pending == nil && generation == epoch &&
+                view?.tool_review?.run_id == run && view?.tool_review?.live == true &&
+                view?.actor_id == saved.actor_id && view?.version == version && workspace == saved.workspace_id &&
+                saved.id == UUID(uuidString: id)
+        }
+        do {
+            while current() {
+                try await Task.sleep(nanoseconds: 5_000_000_000)
+                guard current() else { return }
+                let body: [String: Any] = ["id": saved.id.uuidString.lowercased(), "version": version, "operation": "review_tools"]
+                let data = try await api.templateCommand(workspace, saved.actor_id, "objectives", body)
+                let update = try JSONDecoder().decode(IntakeSnapshot.self, from: data)
+                guard update.id == saved.id, update.workspace_id == workspace, update.actor_id == saved.actor_id,
+                      update.version == version, !update.execution_authorized, let review = update.tool_review,
+                      review.run_id == run, review.live != nil, try await api.approvalIdentity() == saved.actor_id
+                else { throw APIError.invalidResponse }
+                guard current() else { return }
+                view?.tool_review = review
+            }
+        } catch {
+            if current() { sandboxPaused = true; sandboxStale = true }
+        }
+    }
+
     private func resetDispatch() {
+        sandboxStale = false
+        sandboxPaused = false
         cancellationReview = nil
         transition = nil
         transitionMessage = ""
@@ -945,7 +1188,7 @@ struct ObjectiveIntake: View {
                 let history: IntakeSnapshot
                 let intake: IntakeSnapshot
                 let isLaunch = ["launch", "launch_preview"].contains(operation)
-                if isLaunch || ["clarify_candidate", "invalidate_candidate", "clarify_released"].contains(operation) {
+                if isLaunch || ["clarify_candidate", "invalidate_candidate", "clarify_released", "choose_release_note"].contains(operation) {
                     intake = try await request("read")
                     history = try await request("plans")
                 } else if result.proposals != nil {

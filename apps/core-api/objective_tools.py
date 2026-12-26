@@ -1,0 +1,357 @@
+"""Scoped review of saved sandbox inputs, worker capacity and durable requests."""
+from hashlib import sha256
+from typing import Literal
+from uuid import UUID
+
+from fastapi import HTTPException
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt
+
+from aai_deliverables import publish_reviewed_result, reviewed_results, run_summary
+from graph_routing import canonical
+from offline_api import rpc
+
+
+from objective_activity import Activity, Capability, StepId
+
+
+class ReviewTools(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workspace_id: UUID
+    id: UUID
+    version: StrictInt = Field(ge=1, le=16)
+    operation: Literal["review_tools"]
+
+
+class QueueTools(ReviewTools):
+    operation: Literal["queue_tools"]
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    confirmed: StrictBool
+
+
+class SaveRemaining(ReviewTools):
+    operation: Literal["save_remaining"]
+    plan_id: UUID
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    confirmed: StrictBool
+
+
+class PublishToolResult(ReviewTools):
+    operation: Literal["publish_tool_result"]
+    plan_id: UUID
+    artifact_id: UUID
+    artifact_version: StrictInt = Field(ge=1, le=100)
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    confirmed: StrictBool
+
+
+class StopTools(ReviewTools):
+    operation: Literal["stop_tools"]
+    request_id: UUID
+    request_version: StrictInt = Field(ge=1, le=16)
+    confirmed: StrictBool
+
+
+class PermitTool(ReviewTools):
+    operation: Literal["tool_permission"]
+    capability: Capability
+    enabled: StrictBool
+    confirmed: StrictBool
+
+
+class Pool(BaseModel, extra="forbid"):
+    ready_workers: StrictInt = Field(ge=0, le=2147483647)
+    busy_workers: StrictInt = Field(ge=0, le=2147483647)
+    observed_at: AwareDatetime
+
+
+Remedy = Literal["permission", "input", "budget", "availability", "review"]
+
+
+class Recovery(BaseModel, extra="forbid"):
+    version: StrictInt = Field(ge=1, le=16)
+    retained: list[StepId] = Field(max_length=12)
+    actions: dict[StepId, Remedy] = Field(min_length=1, max_length=12)
+    blocked: dict[StepId, list[StepId]] = Field(max_length=12)
+
+    def describe(self, request, version, intake):
+        from graphlib import TopologicalSorter
+        ids = [*self.retained, *self.actions, *self.blocked]
+        if (not request or self.version != request.get("objective_version")
+                or request.get("job_state") != "succeeded" or request.get("execution_status") != "executed"
+                or request.get("execution_success") is not False
+                or len(ids) > 12 or len(ids) != len(set(ids))
+                or any(not 1 <= len(parents) <= 8 or len(set(parents)) != len(parents)
+                       or set(parents) - self.actions.keys() - self.blocked.keys()
+                       for parents in self.blocked.values())):
+            raise ValueError("Unconfirmed recovery scope")
+        if version == self.version:
+            expected = {d.id: [key for key in d.after if key not in self.retained] for d in intake.deliverables}
+            if set(ids) != expected.keys() or {k: v for k, v in expected.items() if v} != self.blocked:
+                raise ValueError("Unconfirmed recovery edges")
+        labels = {
+            "permission": "review permission", "input": "correct input", "budget": "review budget",
+            "availability": "check tool availability", "review": "inspect the recorded outcome",
+        }
+        notes = ["Recovery review for revision " + str(self.version)]
+        if self.retained:
+            notes.append("Completed · " + ", ".join(self.retained))
+        for step in TopologicalSorter({**dict.fromkeys(self.actions, ()), **self.blocked}).static_order():
+            if step in self.actions:
+                notes.append(step + " · " + labels[self.actions[step]])
+            else:
+                notes.append(step + " waits for " + ", ".join(self.blocked[step]))
+        notes.append("No automatic replay.")
+        return " · ".join(notes)
+
+
+class Dispatch(BaseModel, extra="forbid"):
+    step: StepId
+    capability: Capability
+    marked_at: AwareDatetime
+    outcome: Literal["completed", "failed", "unconfirmed"]
+    duration_ms: StrictInt | None = Field(ge=0, le=2147483647)
+
+    def label(self):
+        if (self.outcome == "unconfirmed") != (self.duration_ms is None):
+            raise ValueError("Missing outcome duration")
+        status = ("outcome unconfirmed" if self.duration_ms is None
+                  else f"{self.outcome} in {self.duration_ms} ms")
+        return f"{self.step} · {self.capability} · {status} · marked {self.marked_at.isoformat()}"
+
+
+class Remaining(BaseModel, extra="forbid"):
+    plan: UUID
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    draft: UUID | None = None
+    intake: dict | None = Field(default=None, repr=False)
+
+    def review(self, command, snapshot, original):
+        from objective_intake import Intake, tool_run_blocker
+
+        if (not snapshot.activity or self.plan != snapshot.activity.plan_id or not snapshot.recovery
+                or snapshot.activity.version != command.version or snapshot.recovery.version != command.version):
+            raise ValueError("Recovery belongs to another plan")
+        scope = {"plan": str(self.plan), "digest": self.digest}
+        if self.draft:
+            if self.draft == command.id or self.intake is not None:
+                raise ValueError("Invalid recovery link")
+            return {**scope, "draft": str(self.draft)}
+        proposed = Intake.model_validate(self.intake)
+        retained = set(snapshot.recovery.retained)
+        residual = [item.model_copy(update={"after": [key for key in item.after if key not in retained]})
+                    for item in original.deliverables if item.id not in retained]
+        if (not residual or proposed.privacy != "local_only" or tool_run_blocker(proposed)
+                or proposed != original.model_copy(update={"instructions": proposed.instructions, "deliverables": residual})
+                or any(step.marked != (step.id in retained) or not step.status for step in snapshot.activity.steps)):
+            raise ValueError("Unexpected recovery steps")
+        return {**scope, "steps": [canonical(d.model_dump(mode="json")) for d in residual]}
+
+
+class Snapshot(BaseModel, extra="forbid"):
+    remaining: Remaining | None = None
+    activity: Activity | None = None
+    timeline: list[Dispatch] | None = Field(default=None, max_length=12)
+    recovery: Recovery | None = None
+    id: UUID
+    actor_id: UUID
+    workspace_id: UUID
+    version: StrictInt
+    owner: StrictBool
+    workers: Pool
+    permissions: dict[Capability, AwareDatetime]
+    request: dict | None
+    dispatch_markers: StrictInt = Field(default=0, ge=0, le=12)
+    recorded_steps: StrictInt = Field(default=0, ge=0, le=12)
+
+
+class Permission(BaseModel, extra="forbid"):
+    capability: Capability
+    expires_at: AwareDatetime
+    enabled: StrictBool
+
+
+def review_contract(actor, command, intake):
+    from objective_intake import ToolOutput
+    from tool_registry import CAPABILITIES
+
+    operations = []
+    names = set()
+    for d in intake.deliverables:
+        tool = d.operation
+        eligible = isinstance(tool, ToolOutput) and not d.when and CAPABILITIES[tool.tool].agent_grant
+        if eligible:
+            names.add(tool.tool)
+        operations.append({
+            "id": d.id, "required": d.required, "after": d.after,
+            "operation": tool.model_dump() if eligible else None,
+        })
+    payload = [str(command.workspace_id), str(actor), str(command.id), command.version, operations]
+    return sha256(canonical(payload).encode()).hexdigest(), operations, names
+
+
+async def tool_controls(upstream, headers, actor, command):
+    from objective_intake import Intake, project, tool_run_blocker
+
+    scope = {"p_workspace": str(command.workspace_id), "p_id": str(command.id), "p_version": command.version}
+    row = await rpc(upstream, headers, "objective_intake", {
+        **scope, "p_version": None, "p_operation": "read", "p_data": None, "p_request": None,
+    }, dict)
+    view = project(row, actor=actor, workspace=command.workspace_id, objective_id=command.id)
+    if (view.get("state") not in ("ready_for_planning", "clarification_required") or view.get("execution")
+            or type(view.get("version")) is not int or view["version"] != command.version or not view.get("intake")):
+        raise HTTPException(409, "Read the current objective first")
+    intake = Intake.model_validate(view["intake"])
+    blocker = tool_run_blocker(intake)
+    digest, steps, names = review_contract(actor, command, intake)
+
+    def queue_blocker(snapshot):
+        if blocker or snapshot.request:
+            return blocker
+        missing = {step["operation"]["tool"] for step in steps if step["required"]} - snapshot.permissions.keys()
+        if missing:
+            return "Workspace owner permission needed before queuing · " + ", ".join(sorted(missing))
+        return None
+
+    async def observe():
+        snapshot = await rpc(upstream, headers, "objective_tool_review", scope, Snapshot)
+        if ((snapshot.workspace_id, str(snapshot.actor_id), snapshot.id, snapshot.version)
+                != (command.workspace_id, str(actor), command.id, command.version)):
+            raise HTTPException(502, "Tool review scope changed")
+        request = snapshot.request
+        summary = None
+        cancellable = False
+        if request is not None:
+            identity = UUID(request["id"])
+            summary = run_summary(request, command.workspace_id, actor, command.id, identity)
+            revision = request.get("objective_version")
+            if revision is not None and revision > command.version:
+                raise HTTPException(409, "Review the latest objective version")
+            cancellable = bool(revision and (request["status"] == "pending" or
+                               request.get("job_state") in ("running", "queued")
+                               and request.get("cancel_requested") is False))
+        activity = snapshot.activity.describe(request, command.version, steps) if snapshot.activity else None
+        recovery = snapshot.recovery.describe(request, command.version, intake) if snapshot.recovery else None
+        remaining = snapshot.remaining.review(command, snapshot, intake) if snapshot.remaining else None
+        return snapshot, summary, cancellable, activity, recovery, remaining
+
+    try:
+        snapshot, summary, cancellable, activity, recovery, remaining = await observe()
+        if command.operation != "review_tools" and not command.confirmed:
+            raise HTTPException(400, "Confirm the reviewed operation")
+        receipt = None
+        if isinstance(command, QueueTools):
+            if (queue_blocker(snapshot) or command.digest != digest or view["state"] != "ready_for_planning"
+                    or snapshot.request and snapshot.request["id"] != str(command.id)):
+                raise HTTPException(409, "Review the saved operations again")
+            submitted = await rpc(upstream, headers, "submit_reviewed_aai_execution", {
+                **scope, "p_objective_id": str(command.id), "p_config": {},
+            }, dict)
+            run_summary(submitted, command.workspace_id, actor, command.id, command.id)
+            if submitted.get("objective_version") != command.version:
+                raise HTTPException(502, "Unconfirmed run revision")
+            receipt = "Run request recorded. Check the current worker outcome below."
+        elif isinstance(command, SaveRemaining):
+            offer = snapshot.remaining
+            if not offer or (offer.plan, offer.digest) != (command.plan_id, command.digest):
+                raise HTTPException(409, "Review the remaining work again")
+            saved = await rpc(upstream, headers, "save_remaining_tool_work", {
+                **scope, "p_plan": str(offer.plan), "p_digest": offer.digest, "p_confirmed": True,
+            }, Remaining)
+            if not saved.draft or saved.plan != offer.plan or saved.digest != offer.digest or saved.intake is not None:
+                raise HTTPException(409, "Refresh the original objective to recover the draft ID")
+            receipt = "Saved remaining work for separate review. No tools have been queued."
+        elif isinstance(command, PublishToolResult):
+            proof = await publish_reviewed_result(upstream, headers, actor, command, snapshot)
+            receipt = "Published in this workspace · " + proof
+        elif isinstance(command, StopTools):
+            if (not cancellable or snapshot.request["id"] != str(command.request_id)
+                    or snapshot.request["objective_version"] != command.request_version):
+                raise HTTPException(409, "Check the current request before cancellation")
+            state = await rpc(upstream, headers, "cancel_objective_tool_run", {
+                **scope, "p_request": str(command.request_id), "p_version": command.request_version,
+            }, str)
+            if state not in {"CANCELLED", "ALREADY_CANCELLED", "ALREADY_FAILED", "CANCEL_REQUESTED",
+                             "SUCCEEDED", "FAILED", "RECONCILIATION_REQUIRED"}:
+                raise HTTPException(409, "Read the current cancellation state")
+            receipt = "Cancellation response · " + state.lower().replace("_", " ")
+        elif isinstance(command, PermitTool):
+            if not snapshot.owner or command.capability not in names:
+                raise HTTPException(403, "Workspace owner and saved capability required")
+            permission = await rpc(upstream, headers, "set_aai_sandbox_permission", {
+                "p_workspace": str(command.workspace_id), "p_capability": command.capability,
+                "p_enabled": command.enabled,
+            }, Permission)
+            if (permission.capability, permission.enabled) != (command.capability, command.enabled):
+                raise HTTPException(502, "Permission change unconfirmed")
+            receipt = ("Workspace permission granted until " + permission.expires_at.isoformat()
+                       if command.enabled else "Workspace permission revoked for future dispatches.")
+        if receipt:
+            snapshot, summary, cancellable, activity, recovery, remaining = await observe()
+            if isinstance(command, QueueTools) and (not snapshot.request or snapshot.request["id"] != str(command.id)):
+                raise HTTPException(409, "Refresh the saved run")
+        if isinstance(command, PublishToolResult) and (not activity or activity["plan"] != str(command.plan_id)):
+            raise HTTPException(409, "Read the original plan to recover the publication receipt")
+        if isinstance(command, SaveRemaining) and snapshot.remaining != saved:
+            raise HTTPException(409, "Read the original objective to recover the draft ID")
+        pool = snapshot.workers
+        admission_blocker = queue_blocker(snapshot)
+        controls = {
+            "summary": summary or "No saved tool run.",
+            "capacity": (f"Worker hosts at {pool.observed_at.isoformat(timespec='seconds')} · "
+                         f"{pool.ready_workers} ready · {pool.busy_workers} busy. No capacity reserved."),
+            "steps": [canonical(step) for step in steps],
+            "permissions": [{"name": name, "active": name in snapshot.permissions,
+                             "label": name + (" · allowed until " + snapshot.permissions[name].isoformat()
+                                               if name in snapshot.permissions else " · permission required")}
+                            for name in sorted(names)],
+            "owner": snapshot.owner, "receipt": receipt, "blocker": admission_blocker,
+        }
+        if snapshot.request and snapshot.request.get("objective_version") == command.version:
+            controls["run_id"] = snapshot.request["id"]
+            controls["live"] = (snapshot.request["status"] == "pending" or
+                                snapshot.request.get("job_state") in ("queued", "running"))
+        if remaining:
+            controls["remaining"] = remaining
+        if snapshot.recorded_steps > snapshot.dispatch_markers:
+            raise ValueError("Inconsistent sandbox receipts")
+        if snapshot.timeline is not None:
+            marked = {item.step: item.capability for item in snapshot.timeline}
+            if (len(marked) != len(snapshot.timeline) or len(marked) != snapshot.dispatch_markers
+                    or sum(item.outcome != "unconfirmed" for item in snapshot.timeline) != snapshot.recorded_steps):
+                raise ValueError("Inconsistent dispatch history")
+            if marked:
+                if not snapshot.request or not snapshot.request.get("job_id") or not snapshot.request.get("objective_version"):
+                    raise ValueError("Missing reviewed tool run")
+                if snapshot.request["objective_version"] == command.version:
+                    allowed = {step["id"]: step["operation"]["tool"] for step in steps if step["operation"]}
+                    if not marked.items() <= allowed.items():
+                        raise ValueError("Unexpected dispatch")
+                controls["timeline"] = [item.label() for item in snapshot.timeline]
+        if snapshot.dispatch_markers:
+            controls["summary"] += (f" · {snapshot.dispatch_markers} dispatch markers"
+                                    f" · {snapshot.recorded_steps} recorded step outcomes")
+            if snapshot.recorded_steps < snapshot.dispatch_markers:
+                controls["summary"] += " · missing outcomes cannot be assumed successful"
+        if snapshot.activity:
+            controls["activity"] = activity
+            try:
+                controls["results"] = await reviewed_results(upstream, headers, actor, command, snapshot)
+            except (HTTPException, KeyError, ValueError, TypeError, AttributeError):
+                controls["summary"] += " · saved results unavailable, refresh before publishing"
+            if isinstance(command, PublishToolResult) and not any(
+                item["id"] == str(command.artifact_id) and item["receipt"] == proof
+                for item in controls.get("results", [])
+            ):
+                raise HTTPException(409, "Refresh to confirm publication")
+        if recovery:
+            controls["summary"] += " · " + recovery
+        elif snapshot.request and snapshot.request.get("execution_success") is False:
+            controls["summary"] += " · no confirmed recovery proposal"
+        if not snapshot.request and not admission_blocker and view["state"] == "ready_for_planning":
+            controls["digest"] = digest
+        if cancellable:
+            controls.update(request_id=snapshot.request["id"], request_version=snapshot.request["objective_version"])
+        # This is a refreshed intake view. No graph grant is returned.
+        return {**view, "tool_review": controls}
+    except (KeyError, ValueError, TypeError, AttributeError):
+        raise HTTPException(502, "Refresh the objective before any further action") from None

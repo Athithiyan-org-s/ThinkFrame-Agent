@@ -21,7 +21,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from autonomous_executor_integrations import ExecutorIntegrations, get_executor_integrations
 from objective_intake import Intake, ObjectiveRecord, read_objective as read_objective_record
-from memory_system import search_memory_content as search_persistent_memory
 from mcp_tools import list_mcp_tools
 
 
@@ -377,7 +376,7 @@ class PlanBuilder:
                     "objective_context": intent.reasoning,
                 },
                 "depends_on": list(parents),
-                "estimated_tokens": max(1, intent.estimated_tokens // count) if capability else 0,
+                "estimated_tokens": max(1, intent.estimated_tokens // count) if capability and source != "rust" else 0,
                 "estimated_vram_mb": 0 if source in {"rust", "unavailable"} else max(1, intent.estimated_vram_mb // count),
             })
         return steps
@@ -706,7 +705,7 @@ class AAIOrchestrator:
         if not deliverables:
             return await self._review_text_route(objective)
 
-        context, intent = await self._assess_intent(objective, workspace_id, actor_id)
+        context, intent = await self._assess_intent(objective, deliverables)
         plan = await self._plan_builder.build_plan(
             objective_id=str(objective.id),
             workspace_id=workspace_id,
@@ -786,7 +785,7 @@ class AAIOrchestrator:
         executable plan.
         """
         deliverables = self._extract_deliverables(objective)
-        context, intent = await self._assess_intent(objective, workspace_id, actor_id)
+        context, intent = await self._assess_intent(objective, deliverables)
 
         plan = await self._plan_builder.build_plan(
             objective_id=str(objective.id),
@@ -836,21 +835,19 @@ class AAIOrchestrator:
             },
         }
 
-    async def _assess_intent(self, objective, workspace_id, actor_id):
-        """Retrieve memory context and assess/record objective intent."""
+    async def _assess_intent(self, objective, outputs):
+        """Keep saved tool inputs independent of personal memory and keyword inference."""
         context = []
-        try:
-            memories = await search_persistent_memory(
-                workspace_id=workspace_id,
-                actor_id=actor_id,
-                query=objective.objective_text[:500],
-                max_results=5,
+        if outputs and all((item.get("operation") or {}).get("action") == "tool" for item in outputs):
+            names = list(dict.fromkeys(item["operation"]["tool"] for item in outputs if item["required"]))
+            intent = IntentAssessment(
+                complexity=self._intent_assessor._heuristic_complexity(objective.objective_text),
+                required_capabilities=names, estimated_steps=len(outputs),
+                estimated_tokens=0, estimated_vram_mb=0, confidence=1.0,
+                reasoning="Explicit tool inputs and dependency order from saved objective.",
             )
-            context = [{"type": "memory", "content": m.content} for m in memories]
-        except Exception:
-            pass
-
-        intent = await self._intent_assessor.assess(objective.objective_text, context)
+        else:
+            intent = await self._intent_assessor.assess(objective.objective_text, context)
         try:
             await self._integrations.record_intent_assessment(
                 objective_id=str(objective.id),
@@ -914,8 +911,8 @@ class AAIOrchestrator:
             edges=[(dep, step_id) for step_id, deps in plan.dependencies.items() for dep in deps],
             topological_order=self._topological_sort(plan.dependencies),
         )
-        # The engine drains each ready wave before advancing. Reuse an
-        # identity across waves, never across capability or backend boundaries.
+        # Estimate per-capability width by graph depth. The ready scheduler
+        # serializes a reused identity even when different depths overlap.
         # GPU steps already serialize on the shared device lock.
         slots = max(1, min(4, getattr(self._integrations, "parallel_limit", 1)))
         depth = {}

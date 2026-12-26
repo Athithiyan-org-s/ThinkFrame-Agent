@@ -445,6 +445,13 @@ async def inspect_sources(upstream, headers, workspace, actor, sources, root, ve
                 part = content[source.excerpt.start:source.excerpt.end]
                 if source.excerpt.end > len(content) or sha256(part.encode()).hexdigest() != source.excerpt.digest:
                     status = "excerpt_changed"
+                else:
+                    # Estimate the selected bytes and the partial-range header,
+                    # separately from the fixed per-reference grouping allowance.
+                    # The original digest and character count stay unchanged.
+                    details["encoded_bytes"] = len(canonical({
+                        "range": source.excerpt.model_dump(), "partial": True, "content": part,
+                    }).encode())
             else:
                 limit = max(64, 1050 // len(sources))
                 part = content.encode()[:limit].decode("utf-8", errors="ignore")
@@ -1041,12 +1048,22 @@ def retained_compaction(workspace, root, version, plan):
     if (record["requires_revision"] is not True or type(version) is not int or not 1 <= version <= 15
             or not isinstance(sources, list) or not 1 <= len(sources) <= 12):
         raise ValueError("Invalid compaction scope")
-    if record["method"] == "complete_local_groups_v1":
+    if record["method"] in ("complete_local_groups_v1", "reviewed_range_groups_v2"):
+        has_ranges = any(source.get("excerpt") for source in sources)
+        if has_ranges != (record["method"] == "reviewed_range_groups_v2"):
+            raise ValueError("Group selection changed")
+        if has_ranges:
+            from objective_intake import ReviewedExcerpt
+            for source in sources:
+                if source.get("excerpt"):
+                    span = ReviewedExcerpt.model_validate(source["excerpt"])
+                    if type(source["characters"]) is not int or span.end > source["characters"]:
+                        raise ValueError("Invalid retained range")
         targets = [f"work_{i}" for i, item in enumerate(plan["requirements"]) if i and item["required"] is True]
         groups = complete_evidence_groups(sources, targets)
         if (not groups or record["omitted"] != []
                 or canonical(groups) != canonical(record["groups"])
-                or any(s.get("excerpt") or s.get("assigned_to") for s in sources)):
+                or any(s.get("assigned_to") for s in sources)):
             raise ValueError("Incomplete source grouping")
         measured = sources
         digest = compaction_digest(workspace, root, version, sources, groups)
@@ -1371,10 +1388,12 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
                                   "alternatives": ["select_exact_ranges", "review_smaller_source_groups"]}
         if (not grouped and len(source_observations) > 1 and all(
                 row.get("encoded_bytes") and row["state"] == "retained_exact_reference"
-                and not row.get("excerpt") for row in source_observations)):
+                and row["kind"] in ("document", "memory") for row in source_observations)):
             groups = complete_evidence_groups(source_observations, list(evidence_targets(intake, root)))
             if groups:
-                plan["compaction"] = {"method": "complete_local_groups_v1", "requires_revision": True,
+                method = ("reviewed_range_groups_v2" if any(row.get("excerpt") for row in source_observations)
+                          else "complete_local_groups_v1")
+                plan["compaction"] = {"method": method, "requires_revision": True,
                     "digest": compaction_digest(workspace, root, version, source_observations, groups),
                     "groups": groups, "omitted": [], "alternatives": ["sequential_review", "intermediate_synthesis"]}
     eligible = [item for item in routes if item["state"] == "eligible"]
