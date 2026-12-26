@@ -1,6 +1,6 @@
 """Scoped review of saved sandbox inputs, worker capacity and durable requests."""
 from hashlib import sha256
-from typing import Annotated, Literal
+from typing import Literal
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -11,7 +11,7 @@ from graph_routing import canonical
 from offline_api import rpc
 
 
-Capability = Literal["text_stats", "sha256", "line_diff"]
+from objective_activity import Activity, Capability, StepId
 
 
 class ReviewTools(BaseModel):
@@ -48,7 +48,6 @@ class Pool(BaseModel, extra="forbid"):
     observed_at: AwareDatetime
 
 
-StepId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
 Remedy = Literal["permission", "input", "budget", "availability", "review"]
 
 
@@ -105,6 +104,7 @@ class Dispatch(BaseModel, extra="forbid"):
 
 
 class Snapshot(BaseModel, extra="forbid"):
+    activity: Activity | None = None
     timeline: list[Dispatch] | None = Field(default=None, max_length=12)
     recovery: Recovery | None = None
     id: UUID
@@ -260,6 +260,8 @@ async def tool_controls(upstream, headers, actor, command):
                                     f" · {snapshot.recorded_steps} recorded step outcomes")
             if snapshot.recorded_steps < snapshot.dispatch_markers:
                 controls["summary"] += " · missing outcomes cannot be assumed successful"
+        if snapshot.activity:
+            controls["activity"] = snapshot.activity.describe(snapshot.request, command.version, steps)
         if snapshot.recovery:
             controls["summary"] += " · " + snapshot.recovery.describe(snapshot.request, command.version, intake)
         elif snapshot.request and snapshot.request.get("execution_success") is False:
