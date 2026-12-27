@@ -175,6 +175,20 @@ class Snapshot(BaseModel, extra="forbid"):
     dispatch_markers: StrictInt = Field(default=0, ge=0, le=12)
     recorded_steps: StrictInt = Field(default=0, ge=0, le=12)
 
+    def dispatch_notice(self):
+        """Use only checked markers. Dispatch alone cannot establish an outcome."""
+        if self.dispatch_markers == self.recorded_steps:
+            return None
+        pending = [item.step for item in self.timeline or [] if item.outcome == "unconfirmed"]
+        subject = ("Unconfirmed tool outcomes · " + ", ".join(pending) + ". " if pending
+                   else "Some tool outcomes are unconfirmed. ")
+        request = self.request or {}
+        if request.get("cancel_requested") or request.get("job_state") == "cancelled":
+            return subject + "Cancellation cannot confirm whether these tools ran. Check the run before retrying."
+        if request.get("job_state") == "running":
+            return subject + "The run is active. Wait for results before starting another run."
+        return subject + "These tools may have run. Verify the outcome before retrying."
+
     def active_permissions(self):
         # The database observes worker capacity at statement start. A grant
         # can expire while the review is in transit or while the API is busy.
@@ -183,7 +197,9 @@ class Snapshot(BaseModel, extra="forbid"):
 
     def check_evidence(self, steps):
         """Validate the read before allowing a mutation based on it."""
-        if self.recorded_steps > self.dispatch_markers:
+        if (self.recorded_steps > self.dispatch_markers
+                or self.recorded_steps < self.dispatch_markers
+                and (self.request or {}).get("execution_success") is True):
             raise ValueError("Inconsistent sandbox receipts")
         if self.timeline is None:
             if self.activity:
@@ -289,6 +305,8 @@ def recovery_progress(snapshot, results, child, expected, pending, current):
     if request.get("objective_version") != 1 or request.get("job_id") == str(snapshot.activity.job_id):
         raise ValueError("Wrong recovery request")
     notes = ["Recovery status · " + summary, counts]
+    if notice := current.dispatch_notice():
+        notes.append(notice)
     if current.activity:
         if current.activity.plan_id == snapshot.activity.plan_id:
             raise ValueError("Repeated recovery plan")
@@ -569,7 +587,9 @@ async def tool_controls(upstream, headers, actor, command):
             controls["summary"] += (f" · {snapshot.dispatch_markers} dispatch markers"
                                     f" · {snapshot.recorded_steps} recorded step outcomes")
             if snapshot.recorded_steps < snapshot.dispatch_markers:
+                # Older clients still rely on the summary.
                 controls["summary"] += " · missing outcomes cannot be assumed successful"
+                controls["dispatch_notice"] = snapshot.dispatch_notice()
         results = None
         if snapshot.activity:
             controls["activity"] = activity

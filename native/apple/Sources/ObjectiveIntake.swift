@@ -241,6 +241,7 @@ private struct IntakeSnapshot: Decodable {
         let results: [Output]?
         let summary, capacity: String
         let timeline: [String]?
+        let dispatch_notice: String?
         let steps: [String]
         let owner: Bool
         let permissions: [Permission]
@@ -302,6 +303,7 @@ private struct ToolReviewControls: View {
             if let review {
                 if let receipt = review.receipt { Text(verbatim: receipt) }
                 Text(verbatim: review.summary)
+                if let notice = review.dispatch_notice { Text(verbatim: notice) }
                 if let activity = review.activity {
                     Text(verbatim: activity.summary)
                     if let impact = activity.impact, !impact.isEmpty {

@@ -45,6 +45,11 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Unconfirmed tool outcomes.** All five
+review clients identify dispatched steps awaiting outcomes. The same
+advice follows a recovery draft back to its original objective.
+See [verification and limits](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--unconfirmed-tool-outcomes).
+
 **2026-12-27 · In Progress · Allocation receipts.** Workers verify
 root reserves and specialist assignments against scoped receipts. The
 [offline rehearsal](DATABASE_MIGRATIONS.md#isolated-upgrade-rehearsal)

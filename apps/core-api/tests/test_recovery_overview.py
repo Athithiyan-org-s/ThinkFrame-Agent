@@ -297,3 +297,44 @@ def test_confirm_required_comparison_without_optional_digests_across_two_plans()
     records[CHILD][2].pop(1)
     assert controls_for(records, ROOT)["remaining"]["overview"].startswith("Combined results unavailable")
     assert "original" not in controls_for(records, CHILD)
+
+
+@pytest.mark.parametrize("state,cancel,advice", [
+    ("running", False, "Wait for results"),
+    ("running", True, "Cancellation cannot confirm"),
+    ("cancelled", False, "Cancellation cannot confirm"),
+    ("reconciliation_required", False, "Verify the outcome"),
+    ("failed", False, "Verify the outcome"),
+])
+def test_unconfirmed_dispatch_in_both_reviews(records, state, cancel, advice):
+    _, snapshot, artifacts = records[CHILD]
+    snapshot["request"].update(job_state=state, cancel_requested=cancel, execution_success=None,
+                               execution_status=None)
+    snapshot["activity"]["steps"][-1].update(status=None, duration_ms=None, tokens=None, vram_mb=None)
+    snapshot["timeline"][-1].update(outcome="unconfirmed", duration_ms=None)
+    snapshot["recorded_steps"] -= 1
+    del artifacts[-2:]
+    controls = controls_for(records, CHILD)
+    notice = controls["dispatch_notice"]
+    assert notice.startswith("Unconfirmed tool outcomes · line_diff. ") and advice in notice
+    assert "revised" not in notice and "b c d" not in notice
+    assert notice in review(records)
+    assert not set(controls).intersection({"remaining", "digest"})
+
+
+def test_dispatch_notice_requires_missing_outcomes(records):
+    for key in (ROOT, CHILD):
+        assert "dispatch_notice" not in controls_for(records, key)
+
+
+def test_success_cannot_coexist_with_an_unconfirmed_dispatch(records):
+    from objective_tools import Snapshot
+
+    _, snapshot, _ = records[CHILD]
+    snapshot.update(activity=None, timeline=None, recorded_steps=1)
+    legacy = Snapshot.model_validate(snapshot)
+    with pytest.raises(ValueError, match="Inconsistent sandbox receipts"):
+        legacy.check_evidence([])
+    legacy.request["execution_success"] = None
+    legacy.check_evidence([])
+    assert legacy.dispatch_notice().startswith("Some tool outcomes are unconfirmed.")

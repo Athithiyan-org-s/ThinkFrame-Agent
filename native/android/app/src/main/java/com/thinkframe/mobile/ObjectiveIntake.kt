@@ -88,6 +88,7 @@ private fun ToolReviewControls(review: JSONObject?, version: Int, enabled: Boole
     if (review == null) return
     if (!review.isNull("receipt")) Text(review.getString("receipt"))
     Text(review.getString("summary"))
+    if (!review.isNull("dispatch_notice")) Text(review.getString("dispatch_notice"))
     review.optJSONObject("activity")?.let { activity ->
         var expanded by remember(review) { mutableStateOf(false) }
         Text(activity.getString("summary"))

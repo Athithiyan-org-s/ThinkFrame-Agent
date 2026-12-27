@@ -2396,3 +2396,20 @@ logical budget key separately from the row ID and accepts only the exact
 The isolated 372-migration rehearsal passed four SQL assertion blocks.
 205 focused AAI tests and six migration staging tests passed. Hosted
 concurrency and real sandbox acceptance remain open. No release gate changed.
+
+## PR #90 · Unconfirmed tool outcomes
+
+2026-12-27 · In Progress · AAI-06–09 · S5-01, S5-05, S7-01–04
+
+Use checked dispatch history to identify unconfirmed steps, including a
+leaf with no dependents. Running jobs advise waiting. Cancellation and
+terminal states advise verification before any retry. Older history
+without step identities stays generic. Contradictory success and missing
+receipts stop the review. The linked original shows the recovery warning.
+No review grants permission or resubmits a job.
+
+76 focused Python tests and 394 web tests passed. The 16 hosted catalog
+tests remained skipped. Web and desktop type checks passed. In Chromium,
+the React and Tauri panels showed an unresolved result and cleared the
+notice after refresh. Each used four reads with simulated transport
+and no writes. Swift and Kotlin parsed. Native builds remain open.

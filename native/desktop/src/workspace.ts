@@ -309,6 +309,7 @@ function objectiveIntake(){
           window.setTimeout(poll,5000);
         }
         text(tools,review.summary);
+        if(review.dispatch_notice)text(tools,review.dispatch_notice);
         if(review.activity){
           const activity=review.activity;
           text(tools,activity.summary);

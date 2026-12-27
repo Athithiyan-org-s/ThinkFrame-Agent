@@ -313,6 +313,7 @@ it('shows a linked recovery overview without publishing, requeuing or opening th
     .mockResolvedValueOnce(Response.json({ ...scope, proposals: [] }))
     .mockResolvedValueOnce(Response.json({ ...view, tool_review: {
       summary: 'Original run incomplete', capacity: 'Idle', owner: false, permissions: [], steps: [],
+      dispatch_notice: 'Unconfirmed tool outcomes · <b>example</b>.',
       activity: { summary: 'Attempt 1', plan: id, timing: 'Done', usage: 'Local', steps: [], events: [],
         performance: ['Elapsed from assignment to job finish · 912 ms', 'agent_aabbccdd_0 · text_stats'],
         impact: ['revised failed. Required · line_diff.'] },
@@ -326,6 +327,7 @@ it('shows a linked recovery overview without publishing, requeuing or opening th
   fireEvent.click(screen.getByText('Read objective and history'));
   fireEvent.click(await screen.findByText('Review inputs, permissions and run status'));
   const overview = await screen.findByRole('region', { name: 'Recovery overview', hidden: true });
+  expect(screen.getByText('Unconfirmed tool outcomes · <b>example</b>.')).toBeVisible();
   expect(screen.getByText('Dependency impact')).toBeInTheDocument();
   fireEvent.click(screen.getByText('Assignments and resource use'));
   expect(screen.getByText('Time and agent usage')).toBeVisible();

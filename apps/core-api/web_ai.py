@@ -2278,6 +2278,8 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         if result.get('tool_review'):
             review = record(result['tool_review'])
             content += '<h3>Sandbox run</h3><p>' + e(review['summary']) + '</p><p>' + e(review['capacity']) + '</p>'
+            if review.get('dispatch_notice'):
+                content += '<p role="status">' + e(review['dispatch_notice']) + '</p>'
             if review.get('activity'):
                 activity = record(review['activity'])
                 content += '<p>' + e(activity['summary']) + '</p>'
