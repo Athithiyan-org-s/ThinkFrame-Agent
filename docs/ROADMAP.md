@@ -1344,3 +1344,11 @@ single-tool result and choose **Save private copy to Studio**. The
 Objectives project retains the text and any completion or citation
 warning independently of the original result. The action cannot publish,
 dispatch work or overwrite a later Studio edit.
+
+## 2026-12-27 · PR #90 · Released graph input limits
+
+In Progress · AAI-02–09 · Phases 05, 06, 08, 10–14, 17 and 20.
+Plan review estimates the size of a final synthesis if each dependency
+supplies a 240-byte excerpt. Once results arrive, the five clients show
+the actual serialized size before extra context. An oversized input
+blocks model preview without hiding the graph or cancellation controls.

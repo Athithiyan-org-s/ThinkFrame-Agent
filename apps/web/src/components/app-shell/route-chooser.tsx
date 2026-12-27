@@ -59,6 +59,8 @@ type GraphNode = {
   execution_status?: string;
   status_label?: string;
   status_reason?: string | null;
+  join_notice?: string;
+  join_overflow?: boolean;
   auto_authorized?: boolean;
   grant_revocable?: boolean;
   auto_authorization_state?: string;
@@ -624,6 +626,7 @@ export default function RouteChooser({ workspace }: { workspace: string }) {
               {node.pending_dependencies?.length ? <p>Pending dependencies: {node.pending_dependencies.join(', ')}</p> : null}
               {node.uncertain_dependencies?.length ? <p>Uncertain dependencies: {node.uncertain_dependencies.join(', ')}</p> : null}
               <p>Authorization: {(node.authorization_status ?? node.auto_authorization_state ?? 'not_authorized').replaceAll('_', ' ')}</p>
+              {node.join_notice && <p role={node.join_overflow ? 'alert' : 'status'}>{node.join_notice}</p>}
               {(node.status_reason ?? node.blocked_reason) && <p>{node.status_reason ?? node.blocked_reason}</p>}
               {report.state === 'bound' && report.id && report.graph_digest && (
                 <>
@@ -689,7 +692,7 @@ export default function RouteChooser({ workspace }: { workspace: string }) {
                   </button>}
                 </>
               )}
-              {node.ready && !node.attempt_erased && report.id && report.graph_digest && (
+              {node.ready && !node.join_overflow && !node.attempt_erased && report.id && report.graph_digest && (
                 <button
                   type="button"
                   disabled={busy}

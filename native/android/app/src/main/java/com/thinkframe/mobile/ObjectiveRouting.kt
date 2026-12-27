@@ -444,6 +444,7 @@ fun ObjectiveRouting(api:NativeApi, workspace:String, back:()->Unit) {
                     val erased=n.optBoolean("attempt_erased")
                     if(erased)Text("Erased attempt · Historical state: "+(if(n.isNull("erased_attempt_state"))"unknown" else n.getString("erased_attempt_state"))+". No current job or reusable result.")
                     else if(!n.isNull("execution_state"))Text("Execution · "+n.getString("execution_state"))
+                    if(!n.isNull("join_notice"))Text(n.getString("join_notice"))
                     if(!n.isNull("status_reason"))Text(n.getString("status_reason"))
                     else if(!n.isNull("blocked_reason"))Text(n.getString("blocked_reason"))
                     val cancelled=n.optBoolean("cancellation_requested") || n.optString("state")=="cancelled"
@@ -467,7 +468,7 @@ fun ObjectiveRouting(api:NativeApi, workspace:String, back:()->Unit) {
                         }
                     }
                     if(!n.isNull("job_id"))Text(n.getString("job_id"))
-                    if(n.getBoolean("ready") && !cancelled && !erased)Button({
+                    if(n.getBoolean("ready") && !n.optBoolean("join_overflow") && !cancelled && !erased)Button({
                         selectedMediaRoute="";selectedMediaSource="";selectedCaptionSource=""
                         send("preview",graphRoot=view.getString("id"),node=n.getString("id"),planDigest=view.getString("graph_digest"))
                     }){Text("Review exact node route")}

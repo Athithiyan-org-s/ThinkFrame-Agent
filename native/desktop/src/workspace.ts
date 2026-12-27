@@ -1431,6 +1431,7 @@ function routes(){
       if(n.unavailable_dependencies?.length)text(panel,"Unavailable: "+n.unavailable_dependencies.join(", "));
       if(n.pending_dependencies?.length)text(panel,"Pending: "+n.pending_dependencies.join(", "));
       if(n.uncertain_dependencies?.length)text(panel,"Uncertain: "+n.uncertain_dependencies.join(", "));
+      if(n.join_notice)text(panel,n.join_notice);
       const statusReason=n.status_reason??n.blocked_reason;
       if(statusReason)text(panel,statusReason);
       if(n.attempt_erased===true)text(panel,"Erased attempt · Historical state: "+(n.erased_attempt_state??"unknown")+". No current job or reusable result.");
@@ -1450,7 +1451,7 @@ function routes(){
         if(!finalNode)button(panel,"Cancel branch",()=>graphAction(root,report,n,"cancel_branch"));
       }
       if(n.job_id)text(panel,n.job_id);
-      if(n.ready&&!cancelled&&n.attempt_erased!==true)button(panel,"Review exact node route",()=>preview(false,{root,node:n.id,digest:report.graph_digest,streaming:n.action==="media"&&n.prompt==="captions-stream"}));
+      if(n.ready&&!n.join_overflow&&!cancelled&&n.attempt_erased!==true)button(panel,"Review exact node route",()=>preview(false,{root,node:n.id,digest:report.graph_digest,streaming:n.action==="media"&&n.prompt==="captions-stream"}));
     }
     button(output,"Refresh graph",()=>openGraph(root));
   }

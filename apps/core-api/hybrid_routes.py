@@ -754,6 +754,8 @@ def install_hybrid(app, credentials, authenticated_user, client):
                         if body.operation == "preview":
                             return preview
                         return await submit_operation(body, actor, graph_node, preview, upstream, headers)
+                    if graph_node.get("join_overflow"):
+                        raise HTTPException(413, graph_node["join_notice"])
                     if body.media_completion_seconds is not None:
                         raise HTTPException(400, "Streaming completion consent cannot authorize a model operation")
                     if body.delay:

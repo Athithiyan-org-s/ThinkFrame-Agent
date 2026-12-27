@@ -1155,7 +1155,14 @@ def review_notes(plan):
                          f"{item['agent_grant']} · quota {item['quota']} · no write access".replace("_", " "))
     if registry.get("persistent_agents", {}).get("state") == "synthetic_only":
         notes.append("Saved fixture agents cannot execute live objectives.")
-    for task in (plan.get("route_graph") or {}).get("tasks", []):
+    operations = (plan.get("route_graph") or {}).get("tasks", [])
+    if operations:
+        from graph_routing import final_join_estimate
+
+        estimate = final_join_estimate(operations[-1])
+        if estimate:
+            notes.append(estimate)
+    for task in operations:
         parents = ", ".join(task["after"]) or "root"
         notes.append(f"{task['id']} · {task['action']} · released dependencies {parents}")
         if check := task.get("when"):

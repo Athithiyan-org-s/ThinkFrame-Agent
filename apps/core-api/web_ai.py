@@ -3003,6 +3003,8 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                     if node.get('neural_replacement_reason'):
                         content+='<p>Neural replacement: '+e(node['neural_replacement_reason'].replace('_',' '))+'</p>'
                 content+='<p>Authorization: '+e(node.get('authorization_status',node.get('auto_authorization_state','not_authorized')).replace('_',' '))+'</p>'
+                if node.get('join_notice'):
+                    content += '<p role="status">' + e(node['join_notice']) + '</p>'
                 if node.get('status_reason'):
                     content+='<p>'+e(node['status_reason'])+'</p>'
                 content+='<p>Dependencies: '+e(', '.join(node['after']) or 'Planner release')+' · Output cap '+e(node['max_output'])+'</p>'
@@ -3054,7 +3056,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                             +hidden('graph_digest',result['graph_digest'])+hidden('cancel_branch','yes')
                             +confirm('Cancel this specialist branch and dependent work? Final synthesis may still use other released evidence; in-flight work may require reconciliation'))
                         content+=action(request,path,branch_fields,'Cancel branch')
-                if node['ready'] and not node.get('attempt_erased'):
+                if node['ready'] and not node.get('join_overflow') and not node.get('attempt_erased'):
                     content+=action(request,path,hidden('graph_root',body['id'])+hidden('graph_node',node['id'])
                         +hidden('graph_digest',result['graph_digest']),'Review exact node route')
             if result['state']=='review':

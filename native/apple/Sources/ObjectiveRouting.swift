@@ -103,7 +103,8 @@ private struct RouteReport: Decodable {
         let attempt_erased: Bool?
         let auto_authorized, cancellation_requested, grant_revocable: Bool?
         let auto_authorization_state, authorization_status, execution_status: String?
-        let status_label, status_reason: String?
+        let status_label, status_reason, join_notice: String?
+        let join_overflow: Bool?
         let neural_execution: NeuralExecutionFacts?
         let neural_replacement_reason: String?
 
@@ -327,6 +328,7 @@ struct ObjectiveRouting: View {
                             if node.attempt_erased==true {
                                 Text("Erased attempt · Historical state: "+(node.erased_attempt_state ?? "unknown")+". No current job or reusable result.")
                             } else if let state=node.execution_state { Text("Execution: "+state) }
+                            if let message=node.join_notice { Text(verbatim: message) }
                             if let reason=node.status_reason ?? node.blocked_reason { Text(reason) }
                             if node.cancellation_requested==true { Text("Cancellation requested") }
                             if snapshot.state=="bound", let proof=snapshot.graph_digest {
@@ -353,7 +355,7 @@ struct ObjectiveRouting: View {
                                 }
                             }
                             if let job=node.job_id { Text(job.uuidString).textSelection(.enabled) }
-                            if node.ready,node.attempt_erased != true,node.cancellation_requested != true,node.state != "cancelled",let proof=snapshot.graph_digest {
+                            if node.ready,node.join_overflow != true,node.attempt_erased != true,node.cancellation_requested != true,node.state != "cancelled",let proof=snapshot.graph_digest {
                                 Button(node.action=="tool" || node.action=="knowledge" ? "Review exact tool node" : "Preview exact node route") {
                                     selectedMediaRoute="";selectedMediaSource="";selectedCaptionSource=""
                                     Task { await send("preview", graphRoot:snapshot.id, node:node.id, planDigest:proof) }

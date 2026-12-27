@@ -2803,3 +2803,19 @@ answers and five Rust operations. Concurrent confirmations produced one
 version. Edited documents, expired sources and false confirmations
 blocked reuse. Mocked graph tests covered continuation receipts and
 citation warnings. Device acceptance remains open.
+
+## PR #90 · Released graph input limits
+
+2026-12-27 · In Progress · AAI-02–09 · S2-03, S5-01/02/05, S7-01–04, S8-06
+
+Core measures the same JSON used for route admission after validating
+the dependency receipts, omission lists and any prior synthesis. This
+measurement cannot authorize work. Additional evidence, optional notes
+and restored instructions still require the existing exact route checks.
+An oversized released input is rejected before model discovery. The
+readiness flag continues to describe dependency state.
+
+Isolated API checks covered 1,999, 2,000 and 2,001 bytes, Unicode, escaped
+characters, partial results, continuation and up to fourteen sources.
+Next.js and compatibility view checks retained cancellation. No migration
+or provider call. Device, GPU and full deployment acceptance remain open.
