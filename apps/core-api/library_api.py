@@ -58,6 +58,19 @@ class Target(Scope):
     revision: int = Field(strict=True, ge=0, le=100)
 
 
+class ExportDocument(Target):
+    operation: Literal["export_document"]
+    kind: Literal["artifact"]
+    revision: int = Field(strict=True, ge=1, le=100)
+    format: Literal["docx", "pdf", "xlsx", "pptx"]
+
+
+class DocumentDownload(ExportDocument):
+    actor_id: UUID
+    sha256: str = Field(pattern="^[a-f0-9]{64}$")
+    data: str = Field(min_length=1, max_length=524288, repr=False)
+
+
 class Change(Target):
     operation: Literal["publish", "withdraw", "delete"]
 
@@ -292,7 +305,7 @@ async def marketplace(upstream,headers,actor,body):
     return await page(body.change.model_dump(mode="json", exclude_none=True) if body.change else None)
 
 
-Command = Annotated[Marketplace | TemplateReviewCommand | GovernanceCommand | Delivery | Board | Page | History | Change | Save, Field(discriminator="operation")]
+Command = Annotated[Marketplace | TemplateReviewCommand | GovernanceCommand | Delivery | Board | Page | History | Change | Save | ExportDocument, Field(discriminator="operation")]
 
 
 def exact_saved_version(body: Save, actor: UUID, rows: list[Version]) -> Version:
@@ -333,8 +346,30 @@ async def save_library_version(upstream, headers, actor, body: Save):
     return [exact_saved_version(body, actor, [item for item in history if item.revision == body.revision + 1])]
 
 
+async def export_document(upstream, headers, actor, body: ExportDocument):
+    """Read the current private version under the caller. Never publish or copy it into storage."""
+    import base64
+    from hashlib import sha256
+    from studio_documents import render_artifact
+
+    rows = await rpc(upstream, headers, "workspace_library", {
+        "p_workspace": str(body.workspace_id),
+        "p_command": {"operation": "history", "kind": "artifact", "id": str(body.id), "offset": 0},
+    }, list[Version])
+    if len(rows) > 30 or any((item.actor_id, item.workspace_id, item.id, item.kind) != (
+            actor, body.workspace_id, body.id, "artifact") for item in rows):
+        raise HTTPException(502, "Invalid artifact scope")
+    if not rows or rows[0].revision != body.revision or any(row.revision >= body.revision for row in rows[1:]):
+        raise HTTPException(409, "Open the current saved artifact before downloading")
+    item = rows[0]
+    data = await asyncio.to_thread(render_artifact, item.title, item.content.text, item.content.studio, body.format)
+    receipt = DocumentDownload(**body.model_dump(), actor_id=actor, sha256=sha256(data).hexdigest(),
+                               data=base64.b64encode(data).decode("ascii"))
+    return JSONResponse(receipt.model_dump(mode="json"), headers={"Cache-Control": "no-store"})
+
+
 def install_library_routes(app, credentials, authenticated_user, client):
-    @app.post("/v1/library", response_model=list[Version] | BoardView | Inbox | Catalog | TemplateReview | GovernanceView, response_model_exclude_none=True)
+    @app.post("/v1/library", response_model=list[Version] | BoardView | Inbox | Catalog | TemplateReview | GovernanceView | DocumentDownload, response_model_exclude_none=True)
     async def library(body: Command, authorization: Bearer):
         origin, headers = credentials(authorization)
         # Library reads and copying definitions do not start inference or tools.
@@ -345,6 +380,8 @@ def install_library_routes(app, credentials, authenticated_user, client):
             async with asyncio.timeout(10), client(origin) as upstream:
                 actor = await authenticated_user(upstream, headers)
                 await authorize_workspace(upstream, headers, body.workspace_id, actor)
+                if isinstance(body, ExportDocument):
+                    return await export_document(upstream, headers, actor, body)
                 if isinstance(body, Save):
                     return await save_library_version(upstream, headers, actor, body)
                 if isinstance(body, TemplateReviewCommand):

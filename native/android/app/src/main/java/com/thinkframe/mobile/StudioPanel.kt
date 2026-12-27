@@ -1,6 +1,11 @@
 package com.thinkframe.mobile
 
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import java.security.MessageDigest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -13,6 +18,69 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+
+@Composable
+private fun StudioDownload(api: NativeApi, workspace: String, saved: JSONObject, enabled: Boolean) {
+    val actor = saved.getString("actor_id")
+    val revision = saved.getInt("revision")
+    val resolver = LocalContext.current.contentResolver
+    val scope = rememberCoroutineScope()
+    var format by remember { mutableStateOf("docx") }
+    var pending by remember { mutableStateOf<ByteArray?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf("") }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val bytes = pending
+        pending = null
+        if (uri == null || bytes == null) {
+            busy = false
+            notice = "File not saved."
+        } else scope.launch {
+            try {
+                require(api.approvalIdentity() == actor)
+                withContext(Dispatchers.IO) {
+                    requireNotNull(resolver.openOutputStream(uri, "wt")).use { it.write(bytes) }
+                }
+                notice = "Document saved."
+            } catch (e: CancellationException) { throw e } catch (failure: Exception) { notice = "Document could not be saved." } finally { busy = false }
+        }
+    }
+    Text("Download saved version $revision")
+    Text("Choose DOCX for Unicode text. PDF uses a Western European font.")
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (name in listOf("docx", "pdf", "xlsx", "pptx")) {
+            FilterChip(selected = name == format, onClick = { format = name },
+                label = { Text(name.uppercase()) }, enabled = enabled && !busy)
+        }
+    }
+    OutlinedButton(enabled = enabled && !busy, onClick = {
+        busy = true
+        notice = "Preparing file…"
+        scope.launch {
+            try {
+                require(saved.getString("workspace_id") == workspace)
+                val id = saved.getString("id")
+                val reply = api.artifactRequest(workspace, actor, JSONObject().put("operation", "export_document")
+                    .put("format", format).put("id", id).put("revision", revision))
+                require(reply.getString("operation") == "export_document" && reply.getString("kind") == "artifact"
+                    && reply.getString("format") == format && reply.getString("id") == id
+                    && reply.getInt("revision") == revision)
+                val encoded = reply.getString("data")
+                require(encoded.length in 1..524288)
+                val bytes = android.util.Base64.decode(encoded, android.util.Base64.NO_WRAP)
+                val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+                require(bytes.size in 1..393216 && digest == reply.getString("sha256"))
+                pending = bytes
+                save.launch("thinkframe-v$revision.$format")
+            } catch (e: CancellationException) { throw e } catch (failure: Exception) {
+                pending = null
+                busy = false
+                notice = "Reload the current artifact or try DOCX for Unicode text."
+            }
+        }
+    }) { Text("Save to device") }
+    if (notice.isNotEmpty()) Text(notice)
+}
 
 @Composable
 fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
@@ -169,6 +237,9 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
                 }
             }
             origin?.let { saved ->
+                key(workspace, saved.getString("id"), saved.getInt("revision")) {
+                    StudioDownload(api, workspace, saved, !busy)
+                }
                 OutlinedButton({
                     busy=true;deliveryHost=null
                     scope.launch{

@@ -1,4 +1,5 @@
 """Authenticated views of the existing library. Imported templates are inert."""
+import base64
 import json
 import re
 from hashlib import sha256
@@ -12,6 +13,7 @@ from project_dependency_contracts import BoardTask, DependencyReceipt
 from web_ai import (area, bad_core, bound, choice, confirm, e, enabled, exact, input_box,
                     integer, invalid, link, listing, query, record, rows, select, text, uid)
 
+DOCUMENT_FORMATS = ("docx", "pdf", "xlsx", "pptx")
 KINDS = {"artifact":"Studio artifacts","agent":"Agent presets","workflow":"Workflow templates"}
 STUDIOS = ("research","coding","data","documents","creative")
 STATES = ("planned","active","done")
@@ -272,6 +274,10 @@ def install_library(app, *, invoke, access, ui, action, hidden, read_form, redir
                 continue
             content += link(query(path,view="history",item=key),"Show all versions")
             content += action(request,path+"/export",binding,"Download text" if kind=="artifact" else "Download JSON")
+            if kind=="artifact":
+                content += "<p>Choose DOCX for Unicode text. PDF uses a Western European font.</p>"
+                content += action(request,path+"/export",binding+select("Document format","format",DOCUMENT_FORMATS),
+                                  "Download saved version")
             if kind!="artifact":
                 if asset.get("published"):
                     content += "<p>This revision is published.</p>"
@@ -301,6 +307,25 @@ def install_library(app, *, invoke, access, ui, action, hidden, read_form, redir
         identifier = uid(values.pop("id",None))
         revision = integer(values.pop("revision",""),0,100)
         target = {"id":identifier,"revision":revision}
+        if operation=="export" and kind=="artifact" and "format" in values:
+            exact(values,"format")
+            suffix = choice(values["format"],DOCUMENT_FORMATS)
+            command = {**target,"workspace_id":workspace,"kind":kind,"operation":"export_document","format":suffix}
+            receipt = record(await invoke(session,"POST","/v1/library",command))
+            if (receipt.get("actor_id") != str(session.user_id)
+                    or any(receipt.get(key) != value for key,value in command.items())
+                    or not isinstance(receipt.get("data"),str) or not 1 <= len(receipt["data"]) <= 524288):
+                bad_core()
+            try:
+                payload = base64.b64decode(receipt["data"], validate=True)
+            except ValueError:
+                bad_core()
+            if (not payload.startswith(b"%PDF-" if suffix=="pdf" else b"PK\x03\x04")
+                    or sha256(payload).hexdigest() != receipt.get("sha256")):
+                bad_core()
+            return Response(payload,media_type="application/octet-stream",headers={
+                "Cache-Control":"no-store","X-Content-Type-Options":"nosniff",
+                "Content-Disposition":f'attachment; filename="thinkframe-v{revision}.{suffix}"'})
         if operation=="save":
             if kind=="artifact":
                 exact(values,"title","project","studio","text")

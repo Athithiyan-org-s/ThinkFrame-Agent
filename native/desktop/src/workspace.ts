@@ -1822,6 +1822,25 @@ function render(){
           revision:Number(rev.value),title:title.value,project:project.value,content:kind==="agent"?
             {objective:body.value,max_output:256}:kind==="workflow"?{plan:JSON.parse(body.value)}:{studio:studio.value,text:body.value}}));
       }
+      text(page,"Choose DOCX for Unicode text. PDF uses a Western European font.");
+      const format=select("Saved artifact format",["docx","pdf","xlsx","pptx"]);
+      button(page,"Download saved artifact by ID and revision",async()=>{
+        const suffix=format.value,version=Number(rev.value),key=id.value.trim().toLowerCase();
+        if(!key||!Number.isInteger(version)||version<1||version>100){
+          status.textContent="Enter the saved artifact ID and revision first.";return;
+        }
+        const row=await call("library",{operation:"export_document",kind:"artifact",id:key,revision:version,format:suffix});
+        if(row.workspace_id!==reviewedWorkspace||row.actor_id!==reviewedActor||row.id!==key||row.revision!==version||
+            row.operation!=="export_document"||row.kind!=="artifact"||row.format!==suffix||
+            typeof row.data!=="string"||!row.data.length||row.data.length>524288)throw Error();
+        const bytes=Uint8Array.from(atob(row.data),v=>v.charCodeAt(0));
+        const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),v=>v.toString(16).padStart(2,"0")).join("");
+        if(digest!==row.sha256)throw Error();
+        if(!format.isConnected||space.value!==reviewedWorkspace||actor!==reviewedActor||
+           tab.value!=="Studios"||format.value!==suffix)return;
+        download(page,"thinkframe-v"+version+"."+suffix,new Blob([bytes],{type:"application/octet-stream"}));
+        status.textContent="Download requested for saved version "+version+".";
+      });
       const projects=document.createElement("section");page.append(projects);
       workspaceProjects(projects,reviewedWorkspace,reviewedActor,payload=>call("library",payload),
         ()=>projects.isConnected&&actor===reviewedActor&&space.value===reviewedWorkspace&&tab.value==="Studios");

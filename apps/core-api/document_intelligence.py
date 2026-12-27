@@ -612,9 +612,6 @@ class ArtifactManager:
 class DocumentGenerator:
     """Generates documents: reports, presentations, tables, spreadsheets."""
 
-    def __init__(self):
-        pass
-
     async def generate_report(
         self,
         title: str,
@@ -623,6 +620,13 @@ class DocumentGenerator:
         template: str | None = None,
     ) -> tuple[bytes, str]:
         """Generate a report document."""
+        if template is not None:
+            raise HTTPException(422, "Custom templates are not supported")
+        if format in (DocumentFormat.docx, DocumentFormat.pdf):
+            from studio_documents import render_report
+            return await asyncio.to_thread(render_report, title, sections, format), format.value
+        if format not in (DocumentFormat.markdown, DocumentFormat.txt):
+            raise HTTPException(422, "Unsupported report format")
         content_parts = [f"# {title}\n\n"]
 
         for section in sections:
@@ -642,15 +646,7 @@ class DocumentGenerator:
 
         content = "".join(content_parts)
 
-        if format == DocumentFormat.pdf:
-            # Would use weasyprint or similar
-            return content.encode("utf-8"), "pdf"
-        elif format == DocumentFormat.docx:
-            return content.encode("utf-8"), "docx"
-        elif format == DocumentFormat.markdown:
-            return content.encode("utf-8"), "md"
-        else:
-            return content.encode("utf-8"), "txt"
+        return content.encode("utf-8"), "md" if format == DocumentFormat.markdown else "txt"
 
     async def create_spreadsheet(
         self,
@@ -658,8 +654,10 @@ class DocumentGenerator:
         format: DocumentFormat = DocumentFormat.xlsx,
     ) -> bytes:
         """Create a spreadsheet with multiple sheets."""
-        # Would use openpyxl
-        return b""
+        from studio_documents import render_sheet
+        if format != DocumentFormat.xlsx:
+            raise HTTPException(422, "Unsupported workbook format")
+        return await asyncio.to_thread(render_sheet, sheets)
 
     async def create_presentation(
         self,
@@ -668,8 +666,10 @@ class DocumentGenerator:
         format: DocumentFormat = DocumentFormat.pptx,
     ) -> bytes:
         """Create a presentation."""
-        # Would use python-pptx
-        return b""
+        from studio_documents import render_slides
+        if format != DocumentFormat.pptx:
+            raise HTTPException(422, "Unsupported presentation format")
+        return await asyncio.to_thread(render_slides, title, slides)
 
     async def generate_table(
         self,
@@ -678,13 +678,24 @@ class DocumentGenerator:
         format: DocumentFormat = DocumentFormat.markdown,
     ) -> bytes:
         """Generate a table in specified format."""
+        from studio_documents import table_rows
+        data = table_rows([headers, *rows])
+        if not headers or any(len(row) != len(headers) for row in rows):
+            raise HTTPException(422, "Use equal table widths")
+        if format == DocumentFormat.xlsx:
+            return await self.create_spreadsheet([{"rows": data}])
+        if format == DocumentFormat.csv:
+            stream = io.StringIO(newline="")
+            writer = csv.writer(stream)
+            for row in data:
+                writer.writerow(["'" + str(v) if str(v).lstrip().startswith(("=", "+", "-", "@"))
+                                 else v for v in row])
+            return stream.getvalue().encode("utf-8")
         if format == DocumentFormat.markdown:
-            header = "| " + " | ".join(headers) + " |"
-            separator = "| " + " | ".join(["---"] * len(headers)) + " |"
-            rows = ["| " + " | ".join(str(cell) for cell in row) + " |" for row in rows]
-            table = "\n".join([header, separator] + rows)
-            return table.encode("utf-8")
-        return b""
+            def line(row):
+                return "| " + " | ".join(str(v).replace("|", "\\|").replace("\n", "<br>") for v in row) + " |"
+            return "\n".join([line(headers), line(["---"] * len(headers)), *map(line, rows)]).encode()
+        raise HTTPException(422, "Unsupported table format")
 
     async def generate_formula(
         self,
@@ -881,7 +892,7 @@ async def generate_report_document(
     template: str | None = None,
 ) -> tuple[bytes, str]:
     generator = await get_document_generator()
-    return await generator.generate_report(title, sections, format)
+    return await generator.generate_report(title, sections, format, template)
 
 
 async def create_spreadsheet_document(

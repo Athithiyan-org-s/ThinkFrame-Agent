@@ -190,6 +190,7 @@
 !context_engineering.py
 !data_analysis.py
 !document_intelligence.py
+!studio_documents.py
 !external_action_receiver.py
 !gguf_metadata.py
 !hardware_observability.py

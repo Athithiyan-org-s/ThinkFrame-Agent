@@ -1326,3 +1326,12 @@ Knowledge and chat attachment pickers recognize OpenDocument spreadsheets
 and presentations. Tauri adds a private Knowledge preview with a separate
 editor step. Office reads share the isolated converter, retain the 32 KiB
 upload limit and do not save, publish or start inference.
+
+## 2026-12-27 · PR #90 · Saved Studio document exports
+
+In Progress · AAI-06/08/09 · Phases 05, 08, 15 and 20.
+Owners can download their current saved Studio artifact as DOCX, PDF,
+XLSX or PPTX. Core renders locally after checking the workspace and exact
+revision. The export creates no new version or publication. Data Studio
+CSV cells remain literal, including leading equals signs. Use DOCX for
+Unicode text outside the PDF font repertoire.

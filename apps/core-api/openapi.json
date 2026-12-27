@@ -2831,6 +2831,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/Save"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ExportDocument"
                   }
                 ],
                 "title": "Body",
@@ -2848,7 +2851,8 @@
                     "publish": "#/components/schemas/Change",
                     "withdraw": "#/components/schemas/Change",
                     "delete": "#/components/schemas/Change",
-                    "save": "#/components/schemas/Save"
+                    "save": "#/components/schemas/Save",
+                    "export_document": "#/components/schemas/ExportDocument"
                   }
                 }
               }
@@ -2883,6 +2887,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/GovernanceView"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DocumentDownload"
                     }
                   ],
                   "title": "Response Library V1 Library Post"
@@ -9448,6 +9455,76 @@
         ],
         "title": "Document"
       },
+      "DocumentDownload": {
+        "properties": {
+          "workspace_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Workspace Id"
+          },
+          "kind": {
+            "type": "string",
+            "const": "artifact",
+            "title": "Kind"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "revision": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Revision"
+          },
+          "operation": {
+            "type": "string",
+            "const": "export_document",
+            "title": "Operation"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "docx",
+              "pdf",
+              "xlsx",
+              "pptx"
+            ],
+            "title": "Format"
+          },
+          "actor_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Actor Id"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256"
+          },
+          "data": {
+            "type": "string",
+            "maxLength": 524288,
+            "minLength": 1,
+            "title": "Data"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "workspace_id",
+          "kind",
+          "id",
+          "revision",
+          "operation",
+          "format",
+          "actor_id",
+          "sha256",
+          "data"
+        ],
+        "title": "DocumentDownload"
+      },
       "DocumentReference": {
         "properties": {
           "document_id": {
@@ -10110,6 +10187,57 @@
           "tasks"
         ],
         "title": "ExplicitGraph"
+      },
+      "ExportDocument": {
+        "properties": {
+          "workspace_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Workspace Id"
+          },
+          "kind": {
+            "type": "string",
+            "const": "artifact",
+            "title": "Kind"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "revision": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Revision"
+          },
+          "operation": {
+            "type": "string",
+            "const": "export_document",
+            "title": "Operation"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "docx",
+              "pdf",
+              "xlsx",
+              "pptx"
+            ],
+            "title": "Format"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "workspace_id",
+          "kind",
+          "id",
+          "revision",
+          "operation",
+          "format"
+        ],
+        "title": "ExportDocument"
       },
       "Features": {
         "properties": {

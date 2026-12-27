@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
 import {
   deliveryCommand,
   inboxSchema,
@@ -16,6 +18,15 @@ import { boundedText } from '@/server/ai/python-offline';
 import { privateCoreOrigin } from '@/server/python-core';
 import { marketplaceCommand, confirmedMarketplace } from '@/lib/marketplace';
 
+const documentCommand = z.object({
+  operation: z.literal('export_document'),
+  kind: z.literal('artifact'),
+  workspace_id: z.string().uuid(),
+  id: z.string().uuid(),
+  revision: z.number().int().min(1).max(100),
+  format: z.enum(['pdf', 'docx', 'xlsx', 'pptx']),
+}).strict();
+
 const headers = { 'Cache-Control': 'no-store' };
 const fail = (status: number) =>
   Response.json(
@@ -33,6 +44,7 @@ export async function POST(request: Request) {
     return fail(400);
   try {
     const cmd = libraryCommand
+      .or(documentCommand)
       .or(boardAction)
       .or(deliveryCommand)
       .or(installations)
@@ -76,6 +88,24 @@ export async function POST(request: Request) {
           ? response.status
           : 503,
       );
+    }
+    if (cmd.operation === 'export_document') {
+      const receipt = documentCommand.extend({
+        actor_id: z.string().uuid(), sha256: z.string().regex(/^[a-f0-9]{64}$/),
+        data: z.string().min(1).max(524288),
+      }).parse(JSON.parse(await boundedText(response, 525312)));
+      if (receipt.actor_id !== user.id || receipt.workspace_id !== cmd.workspace_id ||
+          receipt.id !== cmd.id || receipt.revision !== cmd.revision || receipt.format !== cmd.format)
+        return fail(502);
+      const bytes = Buffer.from(receipt.data, 'base64');
+      const signature = cmd.format === 'pdf' ? '%PDF-' : 'PK\x03\x04';
+      if (bytes.toString('base64') !== receipt.data ||
+          bytes.subarray(0, signature.length).toString('latin1') !== signature ||
+          createHash('sha256').update(bytes).digest('hex') !== receipt.sha256) return fail(502);
+      return new Response(new Uint8Array(bytes), { headers: {
+        ...headers, 'Content-Type': 'application/octet-stream', 'X-Content-Type-Options': 'nosniff',
+        'Content-Disposition': `attachment; filename="thinkframe-v${cmd.revision}.${cmd.format}"`,
+      }});
     }
     if (cmd.operation === 'installations') {
       const data = confirmedInstallationCatalog(JSON.parse(await boundedText(response, 1048576)),

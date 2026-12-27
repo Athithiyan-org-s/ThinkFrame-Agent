@@ -2776,3 +2776,14 @@ and API checks covered ODS, ODP, ODT, DOCX, XLSX, PPTX and denied access.
 Desktop preview requires explicit insertion, checks session scope and
 protects unsaved edits. Android and Apple pickers use the existing private
 preview endpoint. Native device acceptance remains pending.
+
+### 2026-12-27 · AAI-06/08/09 · S2-03, S5-01/02, S7-01–04, S8-06
+
+All five clients use the authenticated library for a private saved
+version. Core produces a bounded file in memory and returns the owner,
+revision, format and SHA-256 digest. Local PostgreSQL and PostgREST
+checks exercised real saves and rejected stale and foreign reads.
+Independent readers opened all four formats. Small DOCX, XLSX and PPTX
+files round-tripped through the isolated previewer. PDF uses a limited
+font and rejects unsupported text. Device file pickers, the Python 3.13
+container build and release acceptance remain unverified.

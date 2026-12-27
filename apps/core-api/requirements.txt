@@ -26,3 +26,10 @@ scipy==1.15.3
 uvicorn==0.48.0
 redis==6.4.0
 pillow==12.2.0
+# Local Studio export only. Untrusted uploads continue through the isolated readers.
+charset-normalizer==3.5.3
+lxml==6.1.1
+python-docx==1.2.0
+python-pptx==1.0.2
+reportlab==4.4.10
+xlsxwriter==3.3.5

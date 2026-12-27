@@ -45,6 +45,36 @@ export default function ProjectLibrary({
     active.current = true; setRows([]); setBase(null); setPage(null); setTitle(''); setProject('Personal'); setBusy(false); setMessage('');
     return () => { active.current = false; pendingRequest.current?.abort(); pendingRequest.current = undefined; };
   }, [identity]);
+  async function downloadDocument(row: Version, format: string) {
+    if (!active.current || pendingRequest.current || row.kind !== 'artifact') return;
+    const controller = new AbortController();
+    pendingRequest.current = controller;
+    setBusy(true);
+    try {
+      const response = await fetch('/api/ai/library', {
+        method: 'POST', redirect: 'error', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...scope, operation: 'export_document', id: row.id, revision: row.revision, format }),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(18000)]),
+      });
+      const blob = response.ok ? await response.blob() : null;
+      if (pendingRequest.current !== controller || !active.current || current.current !== identity) return;
+      if (response.status === 409) { setMessage('Version changed. Reload the current artifact.'); return; }
+      if (!blob || blob.type !== 'application/octet-stream' || !blob.size || blob.size > 393216) throw Error();
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = `thinkframe-v${row.revision}.${format}`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+      setMessage('Download requested for saved version ' + row.revision + '.');
+    } catch {
+      if (pendingRequest.current === controller) setMessage('Export unavailable. Try DOCX for Unicode or long text.');
+    } finally {
+      if (pendingRequest.current === controller) { pendingRequest.current = undefined; setBusy(false); }
+    }
+  }
   async function request(build: () => LibraryCommand) {
     if (!active.current || pendingRequest.current) return;
     const controller = new AbortController(); pendingRequest.current = controller;
@@ -249,6 +279,16 @@ export default function ProjectLibrary({
             >
               Export
             </a>
+            {page?.operation === 'browse' && row.kind === 'artifact' && (
+              <fieldset disabled={busy || disabled}>
+                <legend>Download saved version {row.revision}</legend>
+                <p>Choose DOCX for Unicode text. PDF uses a Western European font.</p>
+                {['docx', 'pdf', 'xlsx', 'pptx'].map(format =>
+                  <button type="button" key={format} onClick={() => void downloadDocument(row, format)}>
+                    {format.toUpperCase()}
+                  </button>)}
+              </fieldset>
+            )}
             {page?.operation === 'market' ? (
               <button
                 type="button"

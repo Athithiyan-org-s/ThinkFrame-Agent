@@ -1,4 +1,6 @@
 import SwiftUI
+import CryptoKit
+import UniformTypeIdentifiers
 
 struct StudioReply: Decodable {
     struct Document: Decodable {
@@ -39,6 +41,84 @@ struct StudioAsset: Decodable {
     let revision:Int
     let content:Content
     var key:String { id.uuidString + String(revision) }
+}
+
+private struct StudioDownload: Decodable {
+    let id, workspace_id, actor_id: UUID
+    let revision: Int
+    let operation, kind, format, sha256, data: String
+}
+
+private struct StudioDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.data] }
+    let data: Data
+    init(_ bytes: Data) { data = bytes }
+    init(configuration: ReadConfiguration) throws {
+        guard let bytes = configuration.file.regularFileContents, bytes.count <= 393216 else {
+            throw APIError.invalidResponse
+        }
+        data = bytes
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
+private struct StudioDownloadView: View {
+    let api: NativeAPI
+    let workspace: UUID
+    let saved: StudioAsset
+    @State private var document: StudioDocument?
+    @State private var presenting = false
+    @State private var format = "docx"
+    @State private var notice = ""
+    @State private var loading = false
+    var body: some View {
+        Section("Download saved version \(saved.revision)") {
+            Text("Choose DOCX for Unicode text. PDF uses a Western European font.").font(.caption)
+            Picker("File format", selection: $format) {
+                ForEach(["docx", "pdf", "xlsx", "pptx"], id: \.self) { value in
+                    Text(value.uppercased()).tag(value)
+                }
+            }
+            Button("Save to device") { loading = true }
+            if !notice.isEmpty { Text(notice) }
+        }
+        .disabled(loading || presenting)
+        .task(id: loading) {
+            guard loading else { return }
+            defer { loading = false }
+            do {
+                let data = try await api.artifactRequest(workspace: workspace, actor: saved.actor_id, values: [
+                    "operation":"export_document", "id":saved.id.uuidString.lowercased(),
+                    "revision":saved.revision, "format":format
+                ])
+                let reply = try JSONDecoder().decode(StudioDownload.self, from: data)
+                guard saved.workspace_id == workspace, reply.workspace_id == workspace,
+                      reply.actor_id == saved.actor_id, reply.id == saved.id, reply.revision == saved.revision,
+                      reply.operation == "export_document", reply.kind == "artifact", reply.format == format,
+                      (1...524288).contains(reply.data.utf8.count), let bytes = Data(base64Encoded:reply.data),
+                      SHA256.hash(data:bytes).map({ String(format:"%02x", $0) }).joined() == reply.sha256 else {
+                    throw APIError.invalidResponse
+                }
+                try Task.checkCancellation()
+                document = StudioDocument(bytes)
+                presenting = true
+            } catch is CancellationError {
+                return
+            } catch {
+                notice = "Reload the current artifact or try DOCX for Unicode text."
+            }
+        }
+        .fileExporter(isPresented: $presenting, document: document, contentType: .data,
+                      defaultFilename: "thinkframe-v\(saved.revision).\(format)") { result in
+            document = nil
+            switch result {
+            case .success: notice = "Document saved."
+            case .failure: notice = "Document could not be saved."
+            }
+        }
+    }
 }
 
 struct Studios: View {
@@ -143,6 +223,7 @@ struct Studios: View {
                 }
             }
             if let saved=origin {
+                StudioDownloadView(api:api, workspace:workspace, saved:saved).id(saved.key)
                 Section("Request external review") {
                     Button("Load approved destination") {Task {await prepareDelivery(saved)}}
                     if let host=deliveryHost {
