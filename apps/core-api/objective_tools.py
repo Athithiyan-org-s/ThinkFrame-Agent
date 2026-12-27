@@ -339,9 +339,12 @@ async def recovery_overview(upstream, headers, actor, command, intake, steps, sn
     current = await read_snapshot(upstream, headers, actor, child, pending)
     progress = recovery_progress(snapshot, results, child, expected, pending, current)
     if progress is not None:
-        return progress
+        return progress, None
     recovered = await reviewed_results(upstream, headers, actor, child, current, pending)
-    return combined_outcomes(steps, pending, snapshot, results, current, recovered)
+    overview = combined_outcomes(steps, pending, snapshot, results, current, recovered)
+    # A partial overview is useful for review but cannot stand in for
+    # a completed two-run report. Never grant publication on either run.
+    return overview, recovered.final if current.request["execution_success"] is True else None
 
 
 def recovery_progress(snapshot, results, child, expected, pending, current):
@@ -740,7 +743,7 @@ async def tool_controls(upstream, headers, actor, command):
                 # Older clients still rely on the summary.
                 controls["summary"] += " · missing outcomes cannot be assumed successful"
                 controls["dispatch_notice"] = snapshot.dispatch_notice()
-        results = None
+        results = recovery_final = None
         if snapshot.activity:
             controls["activity"] = activity
             if reason := publication_blocker(snapshot):
@@ -748,10 +751,10 @@ async def tool_controls(upstream, headers, actor, command):
             try:
                 results = await reviewed_results(upstream, headers, actor, command, snapshot, steps)
                 controls["results"] = results.outputs
-                if command.operation == "review_tools" and remaining and remaining.get("draft"):
+                if command.operation in ("review_tools", "save_tool_result") and remaining and remaining.get("draft"):
                     try:
                         async with asyncio.timeout(4):
-                            remaining["overview"] = await recovery_overview(
+                            remaining["overview"], recovery_final = await recovery_overview(
                                 upstream, headers, actor, command, intake, steps, snapshot, results)
                     except (TimeoutError, httpx.HTTPError, HTTPException, KeyError, ValueError, TypeError, AttributeError):
                         remaining["overview"] = "Combined results unavailable. Review the recovery draft separately."
@@ -765,7 +768,7 @@ async def tool_controls(upstream, headers, actor, command):
         if remaining and not remaining.get("draft") and (not results or not results.linked):
             controls.pop("remaining", None)
             controls["summary"] += " · recovery draft unavailable until the original results can be confirmed"
-        if (command.operation == "review_tools" and not remaining
+        if (command.operation in ("review_tools", "save_tool_result") and not remaining
                 and (not snapshot.activity or results is not None) and intake.instructions.startswith(RECOVERY_PREFIX)):
             try:
                 async with asyncio.timeout(4):
@@ -790,7 +793,7 @@ async def tool_controls(upstream, headers, actor, command):
 
             # Keep copy errors outside the optional history read. Never
             # acknowledge an unverified write as a successful refresh.
-            await tool_copies(upstream, headers, actor, view, command, snapshot, results)
+            await tool_copies(upstream, headers, actor, view, command, snapshot, results, remaining, recovery_final)
         # This is a refreshed intake view. No graph grant is returned.
         return {**view, "tool_review": controls}
     except (KeyError, ValueError, TypeError, AttributeError):

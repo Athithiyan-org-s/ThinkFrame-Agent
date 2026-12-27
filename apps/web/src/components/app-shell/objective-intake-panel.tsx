@@ -8,6 +8,7 @@ type EvidenceReview = {
   targets: { id: string; label: string }[];
 };
 
+type CopyTarget = { id: string; studio_copy?: Intake['studio_copy']; studio_notice?: string };
 type Intake = {
   evidence_review?: EvidenceReview;
   previous_answers?: Record<string, { version: number; answer: string }>;
@@ -24,11 +25,10 @@ type Intake = {
     run_id?: string; live?: boolean;
     permission_review?: string[];
     original?: { id: string; overview: string };
-    remaining?: { plan: string; digest: string; draft?: string; overview?: string; notice?: string; steps?: string[] };
+    remaining?: { report?: CopyTarget; plan: string; digest: string; draft?: string; overview?: string; notice?: string; steps?: string[] };
     activity?: { plan: string; summary: string; usage: string; timing: string; impact?: string[]; performance?: string[]; steps: string[]; events: string[] };
-    results?: { id: string; plan: string; title: string; status: string; answer: string; digest: string;
-      version: number; publishable: boolean; receipt: string | null;
-      studio_copy?: Intake['studio_copy']; studio_notice?: string }[];
+    results?: (CopyTarget & { plan: string; title: string; status: string; answer: string; digest: string;
+      version: number; publishable: boolean; receipt: string | null })[];
     capacity: string; summary: string; queue_notice?: string; dispatch_notice?: string; timeline?: string[]; receipt?: string; blocker?: string; steps: string[];
     owner: boolean; permissions: { name: string; active: boolean; label: string; impact?: string; digest?: string }[];
     digest?: string; request_id?: string; request_version?: number;
@@ -182,8 +182,8 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
       if (reviewConflict && (value.version !== values.version || !value.tool_review ||
           typeof value.actor_id !== 'string' || value.actor_id !== view?.actor_id || Array.isArray(value.proposals))) throw Error();
       if (command === 'save_tool_result' && !reviewConflict) {
-        const saved = value.tool_review?.results?.filter((item: { studio_copy?: Intake['studio_copy'] }) =>
-          item.studio_copy?.saved === true);
+        const targets = [...value.tool_review.results, value.tool_review.remaining?.report];
+        const saved = targets.filter((item?: CopyTarget) => item?.studio_copy?.saved === true);
         if (!view?.actor_id || value.actor_id !== view.actor_id || value.version !== values.version ||
             saved?.length !== 1 || saved[0].id !== values.artifact_id ||
             saved[0].studio_copy.digest !== values.digest) throw Error();
@@ -890,6 +890,19 @@ function ToolRunReview({ review, version, send, openDraft }: {
   review: NonNullable<Intake['tool_review']>; version: number;
   send: (operation: string, fields: Record<string, unknown>) => Promise<void>;
 }) {
+  function privateCopy(item: CopyTarget) {
+    return <>
+      {item.studio_notice && <p>{item.studio_notice}</p>}
+      {item.studio_copy && <>
+        <p>{item.studio_copy.title} · {item.studio_copy.bytes} bytes</p>
+        {item.studio_copy.saved ? <p role="status">Saved privately in Studio under Objectives.</p> :
+          <button type="button" onClick={() => change('Keep this private copy in Studio after the result expires?',
+            'save_tool_result', { artifact_id: item.id, digest: item.studio_copy?.digest })}>
+            Save private copy to Studio
+          </button>}
+      </>}
+    </>;
+  }
   const offer = review.remaining;
   function change(message: string, operation: string, fields: Record<string, unknown>) {
     if (window.confirm(message)) void send(operation, { ...fields, version, confirmed: true });
@@ -927,6 +940,7 @@ function ToolRunReview({ review, version, send, openDraft }: {
     {offer && (offer.draft ? <section aria-label="Recovery overview">
       <p>Recovery draft <code>{offer.draft}</code></p>
       {offer.overview && <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{offer.overview}</p>}
+      {offer.report && offer.overview && privateCopy(offer.report)}
       <button type="button" onClick={() => offer.draft && openDraft(offer.draft)}>Open recovery draft</button>
     </section> : <details>
       <summary>Review unsent work</summary>
@@ -939,15 +953,7 @@ function ToolRunReview({ review, version, send, openDraft }: {
     {review.results?.map(item => <article key={item.id} style={{ overflowWrap: 'anywhere' }}>
       <h4>{item.title} · {item.status}</h4>
       <p style={{ whiteSpace: 'pre-wrap' }}>{item.answer}</p>
-      {item.studio_notice && <p>{item.studio_notice}</p>}
-      {item.studio_copy && <>
-        <p>{item.studio_copy.title} · {item.studio_copy.bytes} bytes</p>
-        {item.studio_copy.saved ? <p role="status">Saved privately in Studio under Objectives.</p> :
-          <button type="button" onClick={() => change('Keep this private copy in Studio after the result expires?',
-            'save_tool_result', { artifact_id: item.id, digest: item.studio_copy?.digest })}>
-            Save private copy to Studio
-          </button>}
-      </>}
+      {privateCopy(item)}
       {item.receipt && <p>Publication receipt <code>{item.receipt}</code></p>}
       {item.publishable && <button type="button" onClick={() => change(
         'Publish this result in the workspace for revision ' + version + '?', 'publish_tool_result',

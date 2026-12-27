@@ -2265,7 +2265,10 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 bad_core()
             plans = {}
         elif operation == 'save_tool_result' and not review_conflict:
-            outputs = rows(record(result.get('tool_review')).get('results', []), 13)
+            review = record(result.get('tool_review'))
+            outputs = list(rows(review.get('results', []), 13))
+            if report := record(review.get('remaining', {})).get('report'):
+                outputs.append(record(report))
             saved = [item for item in outputs if record(item.get('studio_copy', {})).get('saved') is True]
             if (len(saved) != 1 or saved[0]['id'] != body['artifact_id']
                     or saved[0]['studio_copy']['digest'] != body['digest'] or result.get('version') != body['version']):
@@ -2322,12 +2325,30 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 content += '<p>Original objective <code>' + e(original['id']) + '</code></p>'
                 content += '<pre>' + e(original['overview']) + '</pre>'
                 content += action(request, path, hidden('op', 'read') + hidden('id', original['id']), 'Open original objective')
+            def private_copy(item):
+                markup = ""
+                if item.get('studio_notice'):
+                    markup += '<p>' + e(item['studio_notice']) + '</p>'
+                if item.get('studio_copy'):
+                    copy = record(item['studio_copy'])
+                    markup += '<p>' + e(copy['title']) + ' · ' + e(str(copy['bytes'])) + ' bytes</p>'
+                    if copy.get('saved') is True:
+                        markup += '<p role="status">Saved privately in Studio under Objectives.</p>'
+                    else:
+                        fields = (fields_for('save_tool_result') + with_version + hidden('artifact_id', item['id'])
+                                  + hidden('digest', copy['digest'])
+                                  + confirm('Keep this private copy in Studio after the result expires'))
+                        markup += action(request, path, fields, 'Save private copy to Studio')
+                return markup
+
             if review.get('remaining'):
                 offer = record(review['remaining'])
                 if offer.get('draft'):
                     content += '<p>Recovery draft <code>' + e(offer['draft']) + '</code></p>'
                     if offer.get('overview'):
                         content += '<pre>' + e(offer['overview']) + '</pre>'
+                        if offer.get('report'):
+                            content += private_copy(record(offer['report']))
                     content += action(request, path, hidden('op', 'read') + hidden('id', offer['draft']), 'Open recovery draft')
                 else:
                     content += '<h4>Unsent work</h4>'
@@ -2339,18 +2360,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                     content += action(request, path, fields, 'Save recovery draft')
             for item in rows(review.get('results', []), 13):
                 content += '<article><h4>' + e(item['title']) + ' · ' + e(item['status']) + '</h4><pre>' + e(item['answer']) + '</pre>'
-                if item.get('studio_notice'):
-                    content += '<p>' + e(item['studio_notice']) + '</p>'
-                if item.get('studio_copy'):
-                    copy = record(item['studio_copy'])
-                    content += '<p>' + e(copy['title']) + ' · ' + e(str(copy['bytes'])) + ' bytes</p>'
-                    if copy.get('saved') is True:
-                        content += '<p role="status">Saved privately in Studio under Objectives.</p>'
-                    else:
-                        fields = (fields_for('save_tool_result') + with_version + hidden('artifact_id', item['id'])
-                                  + hidden('digest', copy['digest'])
-                                  + confirm('Keep this private copy in Studio after the result expires'))
-                        content += action(request, path, fields, 'Save private copy to Studio')
+                content += private_copy(item)
                 if item.get('receipt'):
                     content += '<p>Publication receipt <code>' + e(item['receipt']) + '</code></p>'
                 elif item.get('publishable') is True:

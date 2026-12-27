@@ -1384,3 +1384,12 @@ One reviewed draft can now reduce multiple oversized inputs. Steps
 can share a summary when their first dependencies match in order.
 Different inputs can receive independent summaries. All five clients
 show estimated sizes and the proposed changes before saving.
+
+## 2026-12-28 · PR #90 · Keep a complete recovery report
+
+In Progress · AAI-04, 06–09 · Phases 05, 08, 11, 13–15 and 20.
+After recovery, review the original objective to save one private
+report covering both sandbox runs. Core checks both linked results
+and requires all steps to be complete. The report preserves the
+source run for each step, usage totals and any verified comparison.
+Partial reviews remain readable. Publication is a separate action.

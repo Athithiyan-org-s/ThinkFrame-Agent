@@ -79,6 +79,22 @@ private fun label(value: String) = value.replace('_', ' ')
 private data class ToolDecision(val label: String, val operation: String, val fields: JSONObject)
 
 @Composable
+private fun PrivateToolCopy(item: JSONObject, enabled: Boolean, decide: (ToolDecision) -> Unit) {
+    if (!item.isNull("studio_notice")) Text(item.getString("studio_notice"))
+    item.optJSONObject("studio_copy")?.let { copy ->
+        Text(copy.getString("title") + " · " + copy.getInt("bytes") + " bytes")
+        if (copy.getBoolean("saved")) {
+            Text("Saved privately in Studio under Objectives.")
+        } else {
+            Button({
+                decide(ToolDecision("Keep this private copy in Studio after the result expires", "save_tool_result",
+                    JSONObject().put("artifact_id", item.getString("id")).put("digest", copy.getString("digest"))))
+            }, enabled = enabled) { Text("Save private copy to Studio") }
+        }
+    }
+}
+
+@Composable
 private fun ToolReviewControls(review: JSONObject?, version: Int, enabled: Boolean,
     send: (String, JSONObject) -> Unit, openDraft: (String) -> Unit) {
     var decision by remember(review, version) { mutableStateOf<ToolDecision?>(null) }
@@ -116,18 +132,7 @@ private fun ToolReviewControls(review: JSONObject?, version: Int, enabled: Boole
     for (item in review.optJSONArray("results").objects()) {
         Text(item.getString("title") + " · " + item.getString("status"))
         SelectionContainer { Text(item.getString("answer")) }
-        if (!item.isNull("studio_notice")) Text(item.getString("studio_notice"))
-        item.optJSONObject("studio_copy")?.let { copy ->
-            Text(copy.getString("title") + " · " + copy.getInt("bytes") + " bytes")
-            if (copy.getBoolean("saved")) {
-                Text("Saved privately in Studio under Objectives.")
-            } else {
-                Button({
-                    decision = ToolDecision("Keep this private copy in Studio after the result expires", "save_tool_result",
-                        JSONObject().put("artifact_id", item.getString("id")).put("digest", copy.getString("digest")))
-                }, enabled = enabled) { Text("Save private copy to Studio") }
-            }
-        }
+        PrivateToolCopy(item, enabled) { decision = it }
         if (!item.isNull("receipt")) {
             SelectionContainer { Text("Publication receipt " + item.getString("receipt")) }
         } else if (item.getBoolean("publishable")) {
@@ -177,6 +182,9 @@ private fun ToolReviewControls(review: JSONObject?, version: Int, enabled: Boole
             SelectionContainer { Text("Recovery draft $draft") }
             if (!offer.isNull("overview")) {
                 SelectionContainer { Text(offer.getString("overview")) }
+                offer.optJSONObject("report")?.let { report ->
+                    PrivateToolCopy(report, enabled) { decision = it }
+                }
             }
             Button({ openDraft(draft) }, enabled = enabled) { Text("Open recovery draft") }
         } else {
@@ -299,7 +307,10 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                     updated
                 }
                 if (operation == "save_tool_result" && !reviewConflict) {
-                    val saved = result.getJSONObject("tool_review").getJSONArray("results").objects()
+                    val review = result.getJSONObject("tool_review")
+                    val targets = review.getJSONArray("results").objects() +
+                        listOfNotNull(review.optJSONObject("remaining")?.optJSONObject("report"))
+                    val saved = targets
                         .single { it.optJSONObject("studio_copy")?.opt("saved") == true }
                     require(saved.get("id") == values.get("artifact_id") &&
                         saved.getJSONObject("studio_copy").get("digest") == values.get("digest") &&

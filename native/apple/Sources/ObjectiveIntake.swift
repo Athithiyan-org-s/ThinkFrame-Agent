@@ -263,7 +263,13 @@ private struct IntakeSnapshot: Decodable {
         let permissions: [Permission]
         let digest, request_id, receipt, blocker: String?
         let request_version: Int?
+        struct Report: Decodable {
+            let id: String
+            let studio_copy: StudioCopy?
+            let studio_notice: String?
+        }
         struct Remaining: Decodable {
+            let report: Report?
             let draft: UUID?
             let overview, notice: String?
             let plan, digest: String
@@ -313,6 +319,22 @@ private struct ToolReviewControls: View {
     }
     @State private var decision: Decision?
 
+    @ViewBuilder
+    private func privateCopy(_ artifact: String, _ offer: IntakeSnapshot.StudioCopy?, _ notice: String?) -> some View {
+        if let message = notice { Text(verbatim: message) }
+        if let copy = offer {
+            Text(verbatim: copy.title + " · " + String(copy.bytes) + " bytes")
+            if copy.saved {
+                Text("Saved privately in Studio under Objectives.")
+            } else {
+                Button("Save private copy to Studio") {
+                    decision = Decision(label: "Keep this private copy in Studio after the result expires",
+                        operation: "save_tool_result", values: ["artifact_id": artifact, "digest": copy.digest])
+                }
+            }
+        }
+    }
+
     var body: some View {
         Group {
             Button(review == nil ? "Review sandbox run" : "Refresh sandbox run") {
@@ -346,18 +368,7 @@ private struct ToolReviewControls: View {
                     VStack(alignment: .leading) {
                         Text(verbatim: item.title + " · " + item.status).font(.headline)
                         Text(verbatim: item.answer).textSelection(.enabled)
-                        if let message = item.studio_notice { Text(verbatim: message) }
-                        if let copy = item.studio_copy {
-                            Text(verbatim: copy.title + " · " + String(copy.bytes) + " bytes")
-                            if copy.saved {
-                                Text("Saved privately in Studio under Objectives.")
-                            } else {
-                                Button("Save private copy to Studio") {
-                                    decision = Decision(label: "Keep this private copy in Studio after the result expires",
-                                        operation: "save_tool_result", values: ["artifact_id": item.id, "digest": copy.digest])
-                                }
-                            }
-                        }
+                        privateCopy(item.id, item.studio_copy, item.studio_notice)
                         if let receipt = item.receipt {
                             Text(verbatim: "Publication receipt " + receipt).font(.footnote).textSelection(.enabled)
                         } else if item.publishable {
@@ -404,6 +415,9 @@ private struct ToolReviewControls: View {
                         Text(verbatim: "Recovery draft " + target.uuidString).textSelection(.enabled)
                         if let overview = offer.overview {
                             Text(verbatim: overview).textSelection(.enabled)
+                            if let report = offer.report {
+                                privateCopy(report.id, report.studio_copy, report.studio_notice)
+                            }
                         }
                         Button("Open recovery draft") { openDraft(target) }
                     } else if let steps = offer.steps {
@@ -1313,9 +1327,13 @@ struct ObjectiveIntake: View {
                     reviewConflict = true
                 }
                 if operation == "save_tool_result" && !reviewConflict {
-                    let saved = result.tool_review?.results?.filter { $0.studio_copy?.saved == true } ?? []
-                    guard saved.count == 1, saved[0].id == values["artifact_id"] as? String,
-                          saved[0].studio_copy?.digest == values["digest"] as? String,
+                    guard let outputs = result.tool_review?.results else { throw APIError.invalidResponse }
+                    var saved = outputs.filter { $0.studio_copy?.saved == true }.map { ($0.id, $0.studio_copy?.digest) }
+                    if let report = result.tool_review?.remaining?.report, report.studio_copy?.saved == true {
+                        saved.append((report.id, report.studio_copy?.digest))
+                    }
+                    guard saved.count == 1, saved[0].0 == values["artifact_id"] as? String,
+                          saved[0].1 == values["digest"] as? String,
                           result.version == values["version"] as? Int else { throw APIError.invalidResponse }
                     try Task.checkCancellation()
                     guard try await api.approvalIdentity() == actor, generation == epoch else { return }

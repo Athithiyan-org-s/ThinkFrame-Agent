@@ -222,7 +222,8 @@ function objectiveIntake(){
         return {...refreshed,reviewConflict:true};
       }
       if(operation==="save_tool_result"){
-        const saved=result.tool_review?.results?.filter((item:Row)=>item.studio_copy?.saved===true);
+        const targets=[...result.tool_review.results,result.tool_review.remaining?.report];
+        const saved=targets.filter((item?:Row)=>item?.studio_copy?.saved===true);
         if(result.version!==extra.version||saved?.length!==1||saved[0].id!==extra.artifact_id||
            saved[0].studio_copy.digest!==extra.digest)throw Error();
       }
@@ -343,16 +344,7 @@ function objectiveIntake(){
           tools.append(article);
           text(article,item.title+" · "+item.status,"h4");
           text(article,item.answer,"pre");
-          if(item.studio_notice)text(article,item.studio_notice);
-          const copy=item.studio_copy;
-          if(copy){
-            text(article,copy.title+" · "+copy.bytes+" bytes");
-            if(copy.saved===true)text(article,"Saved privately in Studio under Objectives.");
-            else{
-              text(article,"A private copy stays in Studio after the result expires.");
-              change("Save private copy to Studio","save_tool_result",{artifact_id:item.id,digest:copy.digest},article);
-            }
-          }
+          privateCopy(item,article);
           if(item.receipt)text(article,"Publication receipt "+item.receipt);
           else if(item.publishable===true)change("Publish this result in the workspace","publish_tool_result",
             {artifact_id:item.id,artifact_version:item.version,plan_id:item.plan,digest:item.digest},article);
@@ -366,6 +358,18 @@ function objectiveIntake(){
           for(const line of review.permission_review)text(tools,line);
         }else text(tools,"Unavailable optional work and its dependents may be skipped.");
         for(const step of review.steps)text(tools,step,"pre");
+        function privateCopy(item:Row,article:HTMLElement){
+          if(item.studio_notice)text(article,item.studio_notice);
+          const copy=item.studio_copy;
+          if(copy){
+            text(article,copy.title+" · "+copy.bytes+" bytes");
+            if(copy.saved===true)text(article,"Saved privately in Studio under Objectives.");
+            else{
+              text(article,"A private copy stays in Studio after the result expires.");
+              change("Save private copy to Studio","save_tool_result",{artifact_id:item.id,digest:copy.digest},article);
+            }
+          }
+        }
         function change(label:string,op:string,values:Row,parent:HTMLElement=tools){
           button(parent,label,async()=>{
             if(!sameObjective()||!window.confirm(label+"?"))return;
@@ -391,7 +395,10 @@ function objectiveIntake(){
         const offer=review.remaining;
         if(offer?.draft){
           text(tools,"Recovery draft "+offer.draft);
-          if(typeof offer.overview==="string")text(tools,offer.overview,"pre");
+          if(typeof offer.overview==="string"){
+            text(tools,offer.overview,"pre");
+            if(offer.report)privateCopy(offer.report,tools);
+          }
           button(tools,"Open recovery draft",async()=>{
             if(!sameObjective())return;
             id.value=offer.draft;view.replaceChildren();await refresh();

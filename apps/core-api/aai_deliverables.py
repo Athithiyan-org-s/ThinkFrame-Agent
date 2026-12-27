@@ -308,6 +308,7 @@ class ReviewedResults:
     # Only intermediates covered by the validated final. Never serialize
     # their raw content as part of a recovery review.
     linked: dict[str, Artifact]
+    final: Artifact | None = None
 
 
 def tool_results(rows, activity, version, *, releasable=False, operations=()):
@@ -379,7 +380,7 @@ def tool_results(rows, activity, version, *, releasable=False, operations=()):
             if delta:
                 lines.insert(0, delta)
         outputs.insert(0, display(finals[0], "\n".join([heading, *lines]), required_done))
-    return ReviewedResults(outputs, parts if finals else {})
+    return ReviewedResults(outputs, parts if finals else {}, finals[0] if finals else None)
 
 
 def publication_blocker(snapshot):

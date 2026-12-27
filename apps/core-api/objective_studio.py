@@ -46,7 +46,7 @@ def _document(view, target, schema, source, text):
                 project="Objectives", title=title, content=Artifact(studio="documents", text=text))
 
 
-async def tool_copies(upstream, headers, actor, view, command, snapshot, results):
+async def tool_copies(upstream, headers, actor, view, command, snapshot, results, remaining, recovery_final):
     """Rebuild copy offers only for the current, fully linked attempt."""
     requested = command.operation == "save_tool_result"
     selected = None
@@ -61,6 +61,19 @@ async def tool_copies(upstream, headers, actor, view, command, snapshot, results
             document = _document(view, item, "tool-studio-v1", source, item["title"] + "\n\n" + item["answer"])
             if requested and document and item["id"] == str(command.artifact_id):
                 selected = document, item["studio_copy"]
+        if recovery_final and results.final and remaining and remaining.get("overview"):
+            # Select the recovery artifact through the original objective only.
+            # Neither individual artifact digest authorizes this derived copy.
+            report = {"id": str(recovery_final.id)}
+            source = [request["id"], remaining["draft"], remaining["digest"]]
+            for artifact in (results.final, recovery_final):
+                source.extend([str(artifact.plan_id), str(artifact.id), artifact.version, artifact.content_digest])
+            document = _document(view, report, "recovery-studio-v1", source, remaining["overview"])
+            remaining["report"] = report
+            if requested and document and report["id"] == str(command.artifact_id):
+                if selected:
+                    raise HTTPException(409, "Review the result identity again")
+                selected = document, report["studio_copy"]
     if not requested:
         return
     if not selected or not command.confirmed or selected[1]["digest"] != command.digest:

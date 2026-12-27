@@ -2867,3 +2867,13 @@ expansion, replay, stale writes and zero dispatch were checked. The
 existing seven single-step cases also passed. Core and web suites,
 desktop builds and mobile syntax checks passed. Projected sizes still
 require exact release checks and model and device acceptance.
+
+## 2026-12-28 · S2-03, S5-01/02, S7-01–04, S8-06 · Two-run reports
+
+PostgREST and local Rust workers verified a two-step recovery and
+a five-step comparison. Three simultaneous confirmations produced
+one private revision per report. Cross-run requests, substituted
+digests, missing consent and replay after a Studio edit failed.
+All five clients have controls. Core, web, focused browser checks,
+desktop builds and mobile syntax checks passed. Native device
+acceptance remains open.
