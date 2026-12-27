@@ -611,6 +611,17 @@ class PlanPersistence:
                 raise
         return replace(revision, revision_id=receipt["revision_id"]) if self.required else revision
 
+    def _confirm_allocation(self, receipt, row_key, *, legacy, **allocation):
+        if not self.required:
+            return
+        # 14300 echoed only totals or agent names. During a rolling upgrade
+        # never treat a partial scoped reply as an old acknowledgement.
+        if isinstance(receipt, dict) and set(receipt) == {"state", row_key, *legacy}:
+            self._confirm(receipt, row_key, **legacy)
+        else:
+            self._confirm(receipt, row_key, **legacy, workspace_id=str(self._integrations.workspace),
+                          actor_id=str(self._integrations.actor), **allocation)
+
     async def save_agent_identities(
         self,
         plan: StructuredPlan,
@@ -629,7 +640,12 @@ class PlanPersistence:
                     budget_tokens=agent.budget_tokens,
                     budget_vram_mb=agent.budget_vram_mb,
                 )
-                self._confirm(receipt, "identity_id", plan_id=plan.plan_id, agent_id=agent.agent_id, role=agent.role)
+                self._confirm_allocation(
+                    receipt, "identity_id",
+                    legacy=dict(plan_id=plan.plan_id, agent_id=agent.agent_id, role=agent.role),
+                    capabilities=agent.capabilities, assigned_steps=agent.assigned_steps,
+                    budget_tokens=agent.budget_tokens, budget_vram_mb=agent.budget_vram_mb,
+                )
             except Exception:
                 if self.required:
                     raise
@@ -673,8 +689,14 @@ class PlanPersistence:
                 shared_reserve_tokens=budget.shared_reserve_tokens,
                 shared_reserve_vram_mb=budget.shared_reserve_vram_mb,
             )
-            self._confirm(receipt, "budget_id", plan_id=budget.plan_id, total_tokens=budget.total_tokens,
-                          total_vram_mb=budget.total_vram_mb)
+            self._confirm_allocation(
+                receipt, "budget_id",
+                legacy=dict(plan_id=budget.plan_id, total_tokens=budget.total_tokens,
+                            total_vram_mb=budget.total_vram_mb),
+                budget_key=budget.budget_id, allocated_tokens=budget.allocated_tokens,
+                allocated_vram_mb=budget.allocated_vram_mb, shared_reserve_tokens=budget.shared_reserve_tokens,
+                shared_reserve_vram_mb=budget.shared_reserve_vram_mb,
+            )
         except Exception:
             if self.required:
                 raise

@@ -45,6 +45,11 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Allocation receipts.** Workers verify
+root reserves and specialist assignments against scoped receipts. The
+[offline rehearsal](DATABASE_MIGRATIONS.md#isolated-upgrade-rehearsal)
+now exercises four worker contracts after restoring 372 migrations.
+
 **2026-12-27 · In Progress · Dependency graph receipts.** The staged
 database repair checks the reviewed plan, returns separate node and edge
 counts and reuses the receipt on an identical repeat. See [local worker

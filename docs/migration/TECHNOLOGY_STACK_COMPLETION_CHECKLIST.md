@@ -2380,3 +2380,19 @@ Local checks passed 1,390 Core API tests and 34 subtests with Chromium
 enabled (10 warnings), 394 web tests, both TypeScript checks and six
 migration staging tests. The 16 hosted catalog tests stayed skipped.
 Native builds, live sandbox verification and hosted acceptance remain open.
+
+## PR #90 · Allocation receipts
+
+2026-12-27 · In Progress · AAI-04–07, AAI-09 · S2-03, S5-01, S5-02, S8-06
+
+Require the validated graph before allocating the root budget and
+verify each specialist against the same plan. Token estimates add across
+assigned work. VRAM uses the peak under the shared device lock. Exact
+repeats recover the original row. Changed budgets, overlapping assignments
+and foreign scope fail without replacing records. Core API checks the
+logical budget key separately from the row ID and accepts only the exact
+14300 legacy field set when scoped fields are absent.
+
+The isolated 372-migration rehearsal passed four SQL assertion blocks.
+205 focused AAI tests and six migration staging tests passed. Hosted
+concurrency and real sandbox acceptance remain open. No release gate changed.

@@ -126,6 +126,22 @@ async function inspect(expected) {
   }
 }
 
+async function checkWorkerContracts() {
+  // These tests use exception assertions inside DO blocks. PGlite lacks
+  // pgTAP, so remove only the exact reporting wrapper and keep the rollback.
+  for (const name of ['reviewed_aai_execution', 'bound_aai_dispatch', 'aai_graph_receipts', 'aai_allocation_receipts']) {
+    current = name + '.test.sql'
+    const source = sqlFile('../../supabase/tests/database/' + current).replaceAll('\r\n', '\n')
+    const body = source
+      .replace('create extension if not exists pgtap with schema extensions;\nselect plan(1);', '')
+      .replace(/^select pass\('[^']+'\);\nselect \* from finish\(\);$/m, '')
+    assert.match(body, /^begin;[\s\S]*\ndo \$\w+\$[\s\S]*\nrollback;\s*$/)
+    assert.doesNotMatch(body, /pgtap|^select (?:plan|pass)\(/im)
+    await db.exec(body)
+    console.log('Passed exception assertions from', current)
+  }
+}
+
 async function rehearse() {
   await bootstrap()
   const full = await stage()
@@ -157,6 +173,8 @@ async function rehearse() {
   assert.equal(final.sources.length, 0)
   current = 'restored catalog and workspace visibility'
   await inspect(expected)
+  await checkWorkerContracts()
+  assert.deepEqual(await owners(), expected)
   const inventory = applied.map(s => s.staged_sha256 + '  ' + s.staged + '\n').join('')
   console.log('Staged inventory SHA-256', hash(inventory))
   console.log('Reconciled', applied.length, 'identities and SQL digests. Zero pending.')

@@ -108,6 +108,21 @@ hosted privileges or production data. No hosted history was refreshed and
 no production database was contacted. Keep the separate target review,
 worker drain and rollout gates above.
 
+### Allocation receipt follow-up
+
+On 2026-12-27 the same sequence through `20261216018700` reconciled
+372 rows and zero pending migrations. Inventory SHA-256 was
+`d5fd45ae4161ddb95dad9c62bba28d792cedb25b2b0e74cddfc1afd637658faf`.
+After reopening, the runner executes the exception assertions in the
+reviewed execution, bound dispatch, graph and allocation tests. It omits
+only pgTAP setup and reporting. The test transactions roll back and the
+two baseline owner records are checked again.
+
+Stage `20261216018700_aai_allocation_receipts.sql` after 18600. It
+preserves the service RPC signatures and storage row IDs. Existing
+workers already save the graph before the budget and the budget before
+agents. No historical data repair or hosted migration was performed.
+
 ## Hosted deployment record
 
 The hosted project was inspected before DDL: no public application tables and no migration history. Applied:

@@ -237,3 +237,49 @@ def test_graph_receipts_verify_scoped_counts_and_legacy_shape(change):
             asyncio.run(save)
     else:
         assert asyncio.run(save) == graph.plan_id
+
+
+@pytest.mark.parametrize("kind,field", [
+    (kind, field)
+    for kind, fields in (
+        ("budget", ["budget_key", "allocated_tokens", "allocated_vram_mb",
+                    "shared_reserve_tokens", "shared_reserve_vram_mb"]),
+        ("agent", ["assigned_steps", "capabilities", "budget_tokens", "budget_vram_mb"]),
+    )
+    for field in [None, "workspace_id", "actor_id", "partial", *fields]
+])
+def test_scoped_worker_allocations(kind, field):
+    workspace, actor = uuid4(), uuid4()
+    step = dict(id="first", capability="text_stats", depends_on=[], estimated_tokens=1)
+    plan = StructuredPlan(str(uuid4()), str(uuid4()), str(workspace), str(actor),
+                          [step], {"first": []}, 2, 3, status=PlanStatus.validated)
+
+    def respond(request):
+        payload = json.loads(request.content)
+        row = {k[2:]: v for k, v in payload.items() if k not in {"p_id", "p_workspace", "p_actor"}}
+        row.update(state="recorded", workspace_id=payload["p_workspace"], actor_id=payload["p_actor"])
+        if kind == "budget":
+            row.update(budget_key=row["budget_id"], budget_id=str(uuid4()))
+        else:
+            row["identity_id"] = str(uuid4())
+        if field == "partial":
+            del row["actor_id"]
+        elif field:
+            row[field] = {int: True, list: ["other"], str: str(uuid4())}[type(row[field])]
+        return httpx.Response(200, json=row)
+
+    async def run():
+        async with httpx.AsyncClient(base_url="https://example.test", transport=httpx.MockTransport(respond)) as client:
+            scope = ExecutorIntegrations(client, {}, workspace, actor)
+            store = PlanPersistence(scope, required=True)
+            _, budget, agents = AAIOrchestrator(scope)._build_execution_objects(plan)
+            if kind == "budget":
+                assert await store.save_root_budget(budget) == budget.budget_id
+            else:
+                assert await store.save_agent_identities(plan, agents) == [agents[0].agent_id]
+
+    if field:
+        with pytest.raises(PlanReceiptError):
+            asyncio.run(run())
+    else:
+        asyncio.run(run())
