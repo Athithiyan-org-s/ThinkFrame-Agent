@@ -874,7 +874,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
             for (evaluation in history?.optJSONArray("evaluations").objects()) {
                 if (evaluation.getString("state") == "completed") continue
                 Text("Planning evaluation · " + label(evaluation.getString("state")))
-                if (evaluation.getBoolean("retryable") && state == "ready_for_planning") Button({
+                if (evaluation.getBoolean("retryable") && evaluation.getInt("intake_version") == version && state == "ready_for_planning") Button({
                     send("propose", JSONObject().put("version", evaluation.getInt("intake_version"))
                         .put("proposal_id", evaluation.getString("proposal_id")))
                 }, enabled = !pending) { Text("Resume planning evaluation") }
@@ -905,19 +905,28 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                     val blockers = plan.getJSONArray("blockers")
                     for (index in 0 until blockers.length()) Text(label(blockers.getString(index)))
                 }
-                if (proposal.getString("state") == "accepted" && plan != null && plan.getJSONArray("blockers").length() == 0)
+                val currentPlan = proposal.getInt("intake_version") == version && state == "ready_for_planning"
+                val eligible = plan?.optJSONArray("blockers")?.length() == 0
+                if (currentPlan && eligible && proposal.getString("state") == "accepted" && plan != null)
                     Button({
                         send("launch_preview", JSONObject().put("proposal_id", proposal.getString("id"))
                             .put("digest", proposal.getString("digest"))
-                            .put("seconds", if (plan.getString("strategy") == "direct") 60 else 180))
+                            .put("seconds", when {
+                                plan.optJSONObject("deterministic") != null -> 300
+                                plan.getString("strategy") == "direct" -> 60
+                                else -> 180
+                            }))
                     }, enabled = !pending) { Text("Review exact execution") }
                 val reviewed = launch
-                if (reviewed?.optString("proposal_id") == proposal.getString("id")) {
-                    val job = reviewed?.optJSONObject("job")
+                if (reviewed != null && reviewed.optString("proposal_id") == proposal.getString("id") &&
+                    reviewed.optString("digest") == proposal.getString("digest") &&
+                    proposal.getInt("intake_version") == version && proposal.getString("state") == "accepted" &&
+                    (reviewed.optJSONObject("job") != null || (currentPlan && eligible))) {
+                    val job = reviewed.optJSONObject("job")
                     if (job != null) Text("Objective job " + job.getString("id") + " · " + label(job.getString("state")))
                     else {
-                        SelectionContainer { Text(reviewed?.optString("prompt").orEmpty()) }
-                        val routes = reviewed?.optJSONArray("routes").objects()
+                        SelectionContainer { Text(reviewed.optString("prompt")) }
+                        val routes = reviewed.optJSONArray("routes").objects()
                         if (routes.isEmpty()) Text("No reviewed route is currently available.")
                         for (route in routes) {
                             Text(route.getString("model") + " · " + route.getString("processor") + " · " +
@@ -930,19 +939,19 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                             Button({
                                 executionChoice = JSONObject().put("proposal_id", proposal.getString("id"))
                                     .put("digest", proposal.getString("digest")).put("decision", route.getString("decision"))
-                                    .put("transfer_confirmed", consent).put("seconds", reviewed?.getInt("seconds") ?: 30).put("confirmed", true)
+                                    .put("transfer_confirmed", consent).put("seconds", reviewed.getInt("seconds")).put("confirmed", true)
                                 confirmation = "launch" to proposal
                             }, enabled = !pending && (!route.has("transfer") || consent)) { Text("Authorize execution") }
                         }
                     }
                 }
-                if (proposal.getString("state") == "awaiting_review" && state == "ready_for_planning") {
-                    if (proposal.has("compaction_action") && proposal.getInt("intake_version") == version && contract != null)
+                if (proposal.getString("state") == "awaiting_review" && currentPlan) {
+                    if (proposal.has("compaction_action") && contract != null)
                         Button({ confirmation = "apply_compaction" to proposal },
                             enabled = !pending && revision == contract.toString(2)) {
                             Text(proposal.getString("compaction_action"))
                         }
-                    Button({ confirmation = "accept" to proposal }, enabled = !pending) { Text("Accept plan") }
+                    if (eligible) Button({ confirmation = "accept" to proposal }, enabled = !pending) { Text("Accept plan") }
                     Button({ confirmation = "reject" to proposal }, enabled = !pending) { Text("Reject plan") }
                 }
             }

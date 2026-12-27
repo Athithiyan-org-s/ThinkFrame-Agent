@@ -1637,6 +1637,9 @@ async def finalize_direct_route(upstream, headers, actor, body, intake_schema):
         from tool_registry import enabled as sandbox_enabled
         from workflow_runtime import enabled as workflows_enabled
         operation = binding["plan"]["deterministic"]
+        expiry = datetime.fromisoformat(binding["expires_at"])
+        if (expiry - datetime.now(timezone.utc)).total_seconds() < 301:
+            raise HTTPException(409, "The five-minute sandbox operation no longer fits this deadline")
         state = await capacity_view(upstream, headers, body.workspace_id, actor)
         decision = sha256(("sandbox-v1:" + body.digest).encode()).hexdigest()
         if (len(intake.deliverables) != 1 or intake.deliverables[0].model_dump().get("operation") != operation

@@ -231,10 +231,10 @@ function objectiveIntake(){
       throw error;
     }
   }
-  async function refresh(){
+  async function refresh(reviewed?:Row){
     const result=await request("read");
     const history=await request("plans");
-    if(!current()||id.value.trim().toLowerCase()!==result.id)throw Error();
+    if(!current()||id.value.trim().toLowerCase()!==result.id||history.id!==result.id)throw Error();
     view.replaceChildren();
     text(view,result.state.replaceAll("_"," ")+" · revision "+result.version);
     const fit=document.createElement("p");
@@ -693,7 +693,7 @@ function objectiveIntake(){
     for(const evaluation of history.evaluations??[]){
       if(evaluation.state==="completed")continue;
       text(view,"Planning evaluation · "+evaluation.state.replaceAll("_"," "));
-      if(evaluation.retryable&&result.state==="ready_for_planning")button(view,"Resume planning evaluation",async()=>{
+      if(evaluation.retryable&&evaluation.intake_version===result.version&&result.state==="ready_for_planning")button(view,"Resume planning evaluation",async()=>{
         if(id.value!==result.id)throw Error();
         await request("propose",{version:evaluation.intake_version,proposal_id:evaluation.proposal_id});
         await refresh();
@@ -707,8 +707,9 @@ function objectiveIntake(){
         review:proposal.review_notes, strategy:proposal.plan?.strategy,operations:proposal.plan?.route_graph,requirements:proposal.plan?.requirements,tasks:proposal.plan?.tasks,
         routes:proposal.plan?.routes,capabilities:proposal.plan?.capabilities,blockers:proposal.plan?.blockers,
       });
-      if(proposal.compaction_action&&proposal.state==="awaiting_review"&&result.state==="ready_for_planning"&&
-          proposal.intake_version===result.version)
+      const currentPlan=proposal.intake_version===result.version&&result.state==="ready_for_planning";
+      const eligible=Array.isArray(proposal.plan?.blockers)&&proposal.plan.blockers.length===0;
+      if(proposal.compaction_action&&proposal.state==="awaiting_review"&&currentPlan)
         button(view,proposal.compaction_action,async()=>{
           if(!sameObjective())return;
           if(unsavedContract()){status.textContent="Save or discard the edited objective first.";return;}
@@ -717,15 +718,18 @@ function objectiveIntake(){
             digest:proposal.digest,confirmed:true});
           await refresh();
         });
-      if(proposal.state==="accepted"&&proposal.plan&&!proposal.plan.blockers.length)
-        button(view,"Review exact execution",async()=>{
-          if(id.value!==result.id)throw Error();
-          const scope={proposal_id:proposal.id,digest:proposal.digest,
-            seconds:proposal.plan.deterministic?300:proposal.plan.strategy==="direct"?60:180};
-          const reviewed=await request("launch_preview",scope);
-          await refresh();
+      if(proposal.state==="accepted"&&eligible&&proposal.intake_version===result.version){
+        const scope={proposal_id:proposal.id,digest:proposal.digest,
+          seconds:proposal.plan.deterministic?300:proposal.plan.strategy==="direct"?60:180};
+        if(currentPlan)button(view,"Review exact execution",async()=>{
+          if(!sameObjective())return;
+          const preview=await request("launch_preview",scope);
+          if(sameObjective())await refresh(preview);
+        });
+        if(reviewed&&reviewed.id===result.id&&reviewed.proposal_id===proposal.id&&reviewed.digest===proposal.digest){
+          if(reviewed.job){text(view,"Objective job "+reviewed.job.id+" · "+reviewed.job.state);continue;}
+          if(!currentPlan||reviewed.seconds!==scope.seconds)continue;
           const section=document.createElement("section");view.append(section);
-          if(reviewed.job){text(section,"Objective job "+reviewed.job.id+" · "+reviewed.job.state);return;}
           text(section,reviewed.prompt,"pre");
           if(!reviewed.routes.length)text(section,"No reviewed route is currently available.");
           for(const route of reviewed.routes){
@@ -733,15 +737,15 @@ function objectiveIntake(){
             if(route.transfer)text(section,route.transfer,"pre");
             button(section,route.transfer?"Review Gemini transfer and execution":"Authorize local execution",async()=>{
               if(route.transfer&&!window.confirm("Transfer this exact request to Gemini?"))return;
-              if(id.value!==result.id||!window.confirm("Authorize this exact request on "+route.model+"?"))return;
+              if(!sameObjective()||!window.confirm("Authorize this exact request on "+route.model+"?"))return;
               const receipt=await request("launch",{...scope,decision:route.decision,confirmed:true,transfer_confirmed:Boolean(route.transfer)});
-              await refresh();
-              if(receipt.job)text(view,"Objective job "+receipt.job.id+" · "+receipt.job.state);
+              if(sameObjective())await refresh(receipt);
             });
           }
-        });
-      if(proposal.state==="awaiting_review"&&result.state==="ready_for_planning")
-        for(const operation of ["accept","reject"])button(view,operation==="accept"?"Accept plan":"Reject plan",async()=>{
+        }
+      }
+      if(proposal.state==="awaiting_review"&&currentPlan)
+        for(const operation of eligible?["accept","reject"]:["reject"])button(view,operation==="accept"?"Accept plan":"Reject plan",async()=>{
           if(id.value!==result.id||!window.confirm(operation==="accept"?"Accept the plan? Execution requires separate authorization.":"Reject this plan?"))return;
           await request(operation,{proposal_id:proposal.id,version:proposal.intake_version,digest:proposal.digest,confirmed:true});
           await refresh();

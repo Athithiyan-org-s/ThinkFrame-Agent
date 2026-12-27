@@ -2576,7 +2576,8 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         for evaluation in rows(plans.get('evaluations', []), 16):
             if evaluation['state'] != 'completed':
                 content += '<p>Planning evaluation · ' + e(evaluation['state'].replace('_', ' ')) + '</p>'
-                if evaluation.get('retryable') is True and result['state'] == 'ready_for_planning':
+                if (evaluation.get('retryable') is True and evaluation.get('intake_version') == version
+                        and result['state'] == 'ready_for_planning'):
                     content += action(request, path, fields_for('propose') + hidden('version', str(evaluation['intake_version']))
                                       + hidden('proposal_id', evaluation['proposal_id']), 'Resume planning evaluation')
         for proposal in rows(plans.get('proposals', []), 8):
@@ -2600,13 +2601,17 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                         route['input_tokens'] if route['input_tokens'] is not None else 'unavailable') + '</p>'
                 for blocker in plan.get('blockers', []):
                     content += '<p>' + e(blocker.replace('_', ' ')) + '</p>'
-            if proposal['state'] == 'accepted' and proposal.get('plan') and not proposal['plan']['blockers']:
+            current_plan = (proposal.get('intake_version') == version and result['state'] == 'ready_for_planning')
+            eligible = (proposal.get('plan') or {}).get('blockers') == []
+            if proposal['state'] == 'accepted' and eligible and proposal.get('intake_version') == version:
                 seconds = 300 if proposal['plan'].get('deterministic') else 60 if proposal['plan']['strategy'] == 'direct' else 180
                 review_fields = (hidden('proposal_id', proposal['id']) + hidden('digest', proposal['digest'])
                                  + hidden('seconds', str(seconds)))
-                content += action(request, path, fields_for('launch_preview') + review_fields,
-                                  'Review exact execution')
-                if launch and launch['proposal_id'] == proposal['id']:
+                if current_plan:
+                    content += action(request, path, fields_for('launch_preview') + review_fields,
+                                      'Review exact execution')
+                if (launch and launch['proposal_id'] == proposal['id'] and launch['digest'] == proposal['digest']
+                        and (launch.get('job') or current_plan)):
                     if launch.get('job'):
                         job = record(launch['job'])
                         content += '<p>Objective job ' + e(job['id']) + ' · ' + e(job['state']) + '</p>'
@@ -2623,15 +2628,15 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                                 + hidden('decision', route['decision']) + consent
                                 + '<label><input type="checkbox" name="confirm" value="yes" required>Confirm exact execution</label>',
                                 'Authorize execution')
-            if proposal['state'] == 'awaiting_review' and result['state'] == 'ready_for_planning':
-                if proposal.get('compaction_action') and proposal.get('intake_version') == version:
+            if proposal['state'] == 'awaiting_review' and current_plan:
+                if proposal.get('compaction_action'):
                     content += action(request, path, fields_for('apply_compaction') + with_version
                                       + hidden('request_id', str(uuid4())) + hidden('proposal_id', proposal['id'])
                                       + hidden('digest', proposal['digest'])
                                       + '<label><input type="checkbox" name="confirm" value="yes" required>'
                                         'Save as a new revision and review clarification answers again</label>',
                                       proposal['compaction_action'])
-                for op in ('accept', 'reject'):
+                for op in (('accept', 'reject') if eligible else ('reject',)):
                     content += action(request, path, fields_for(op) + with_version + hidden('proposal_id', proposal['id'])
                                       + hidden('digest', proposal['digest'])
                                       + '<label><input type="checkbox" name="confirm" value="yes" required>Confirm exact plan review</label>',

@@ -46,6 +46,7 @@ type Proposal = {
   id: string; digest: string; intake_version: number; revision: number; state: string;
   plan: {
     recommended_route?: { provider: string; model: string; reason: string };
+    deterministic?: { action: string };
     route_graph?: { tasks: object[] }; strategy: string; blockers: string[];
     local_token_budget?: { input_ceiling: number; output_ceiling: number; final_output_ceiling: number; specialist_output_ceiling: number };
     hosted_routes?: { model: string; state: string; reason: string; reserved_token_ceiling?: number }[];
@@ -174,7 +175,9 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
           typeof value.actor_id !== 'string' || value.actor_id !== view?.actor_id || Array.isArray(value.proposals))) throw Error();
       const launchOperation = ['launch_preview', 'launch'].includes(command);
       if (value.id !== target || value.workspace_id !== workspace || typeof value.execution_authorized !== 'boolean' ||
-          (!launchOperation && value.execution_authorized)) throw Error();
+          (!launchOperation && value.execution_authorized) ||
+          (launchOperation && (value.proposal_id !== values.proposal_id || value.digest !== values.digest ||
+            !view?.actor_id || value.actor_id !== view.actor_id))) throw Error();
       return value;
     };
     try {
@@ -185,7 +188,27 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
       }
       if (controller.signal.aborted) return;
       if (operation === 'source_options') setOptions(result.sources);
-      else if (operation === 'launch' || operation === 'launch_preview') setLaunch(result);
+      else if (operation === 'launch' || operation === 'launch_preview') {
+        // A revision or a new proposal may have superseded the reviewed
+        // route while it was being measured. Never replay the mutation.
+        const [current, history] = await Promise.all([call('read'), call('plans')]);
+        if (controller.signal.aborted) return;
+        if (current.actor_id !== result.actor_id || history.actor_id !== result.actor_id ||
+            !Array.isArray(history.proposals)) throw Error();
+        const latest = history.proposals.find((p: Proposal) => p.id === result.proposal_id);
+        const usable = latest?.state === 'accepted' && latest?.digest === result.digest &&
+          latest.intake_version === current.version && latest.plan?.blockers.length === 0 &&
+          (result.job || (current.state === 'ready_for_planning' && result.seconds === extra.seconds &&
+            !result.execution_authorized && operation === 'launch_preview'));
+        setView(current);
+        setProposals(history.proposals);
+        setEvaluations(history.evaluations ?? []);
+        setLaunch(usable ? result : undefined);
+        if (!usable) {
+          setNotice('The reviewed request is no longer current. Check the saved objective and plan history.');
+          return;
+        }
+      }
       else if (Array.isArray(result.proposals)) {
         setProposals(result.proposals);
         setEvaluations(result.evaluations ?? []);
@@ -613,7 +636,7 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
       {evaluations.filter((evaluation) => evaluation.state !== 'completed').map((evaluation) =>
         <div key={evaluation.proposal_id}>
           <p>Planning evaluation · {label(evaluation.state)}</p>
-          {evaluation.retryable && open.state === 'ready_for_planning' &&
+          {evaluation.retryable && evaluation.intake_version === open.version && open.state === 'ready_for_planning' &&
             <button type="button" disabled={busy} onClick={() => void send('propose', {
               proposal_id: evaluation.proposal_id, version: evaluation.intake_version,
             })}>Resume planning evaluation</button>}
@@ -659,12 +682,14 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
             {label(source.kind)} {source.id} · {label(source.state)}</p>)}
           {proposal.plan.blockers.length > 0 && <ul>{proposal.plan.blockers.map((blocker) => <li key={blocker}>{label(blocker)}</li>)}</ul>}
         </>}
-        {proposal.state === 'accepted' && proposal.plan &&
+        {proposal.state === 'accepted' && proposal.intake_version === open.version && proposal.plan &&
           proposal.plan.blockers.length === 0 && open.state === 'ready_for_planning' &&
           <button type="button" disabled={busy} onClick={() => void send('launch_preview', {
-            proposal_id: proposal.id, digest: proposal.digest, seconds: proposal.plan?.strategy === "direct" ? 60 : 180,
+            proposal_id: proposal.id, digest: proposal.digest, seconds: proposal.plan?.deterministic ? 300 : proposal.plan?.strategy === "direct" ? 60 : 180,
           })}>Review exact execution</button>}
-        {launch?.proposal_id === proposal.id && <div>
+        {launch?.proposal_id === proposal.id && launch.digest === proposal.digest &&
+          proposal.intake_version === open.version && proposal.state === 'accepted' &&
+          (launch.job || (open.state === 'ready_for_planning' && proposal.plan?.blockers.length === 0)) && <div>
           {launch.job ? <p role="status">Objective job {launch.job.id} · {label(launch.job.state)} · deadline {launch.job.deadline}</p> : <>
             <p>{launch.prompt}</p>
             {launch.routes.length === 0 && <p>No reviewed route is currently available.</p>}
@@ -681,8 +706,9 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
             </div>)}
           </>}
         </div>}
-        {proposal.state === 'awaiting_review' && open.state === 'ready_for_planning' &&
-          (['accept', 'reject'] as const).map((operation) => <button key={operation} type="button" disabled={busy} onClick={() => {
+        {proposal.state === 'awaiting_review' && proposal.intake_version === open.version &&
+          open.state === 'ready_for_planning' &&
+          (['accept', 'reject'] as const).filter(op => op === 'reject' || proposal.plan?.blockers.length === 0).map((operation) => <button key={operation} type="button" disabled={busy} onClick={() => {
             if (window.confirm(operation === 'accept' ? 'Accept this plan for review history? Execution requires separate authorization.' : 'Reject this plan?')) {
               void send(operation, { proposal_id: proposal.id, digest: proposal.digest,
                 version: proposal.intake_version, confirmed: true });

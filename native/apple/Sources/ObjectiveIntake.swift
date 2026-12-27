@@ -157,6 +157,8 @@ private struct IntakeSnapshot: Decodable {
                 }
                 let tasks: [Operation]
             }
+            struct Sandbox: Decodable { let action: String }
+            let deterministic: Sandbox?
             let route_graph: Graph?
             let strategy: String
             let blockers: [String]
@@ -699,7 +701,7 @@ struct ObjectiveIntake: View {
                 }
                 ForEach(evaluations.filter { $0.state != "completed" }) { evaluation in
                     Text("Planning evaluation · " + label(evaluation.state))
-                    if evaluation.retryable && view.state == "ready_for_planning" {
+                    if evaluation.retryable && evaluation.intake_version == version && view.state == "ready_for_planning" {
                         Button("Resume planning evaluation") {
                             send("propose", ["proposal_id": evaluation.proposal_id.uuidString.lowercased(),
                                              "version": evaluation.intake_version])
@@ -740,13 +742,16 @@ struct ObjectiveIntake: View {
                             }
                             ForEach(plan.blockers, id: \.self) { Text(label($0)) }
                         }
-                        if proposal.state == "accepted", let plan = proposal.plan, plan.blockers.isEmpty {
+                        let current = proposal.intake_version == version && view.state == "ready_for_planning"
+                        if current, proposal.state == "accepted", let plan = proposal.plan, plan.blockers.isEmpty {
                             Button("Review exact execution") {
                                 send("launch_preview", ["proposal_id": proposal.id.uuidString.lowercased(),
-                                     "digest": proposal.digest, "seconds": plan.strategy == "direct" ? 60 : 180])
+                                     "digest": proposal.digest, "seconds": plan.deterministic != nil ? 300 : (plan.strategy == "direct" ? 60 : 180)])
                             }
                         }
-                        if let launch, launch.proposal_id == proposal.id {
+                        if let launch, launch.proposal_id == proposal.id, launch.digest == proposal.digest,
+                           proposal.intake_version == version, proposal.state == "accepted",
+                           launch.job != nil || (current && proposal.plan?.blockers.isEmpty == true) {
                             if let job = launch.job {
                                 Text("Objective job " + job.id.uuidString + " · " + label(job.state)).textSelection(.enabled)
                             } else {
@@ -766,8 +771,10 @@ struct ObjectiveIntake: View {
                                 }
                             }
                         }
-                        if proposal.state == "awaiting_review" && view.state == "ready_for_planning" {
-                            Button("Accept plan") { selected = proposal; confirmation = "accept" }
+                        if proposal.state == "awaiting_review" && current {
+                            if proposal.plan?.blockers.isEmpty == true {
+                                Button("Accept plan") { selected = proposal; confirmation = "accept" }
+                            }
                             Button("Reject plan", role: .destructive) { selected = proposal; confirmation = "reject" }
                         }
                     }

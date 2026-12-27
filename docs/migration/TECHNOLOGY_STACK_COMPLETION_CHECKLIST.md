@@ -2725,3 +2725,14 @@ for escaped inputs, plain documents, a mixed memory group and a retained
 2,621-byte revision. The new review predicted 1,755 bytes, and the saved
 revision measured 1,755 bytes. A separate 2,179-byte group retained one
 whole reference and fit at 1,759 bytes. No provider or device was used.
+
+2026-12-27 · In Progress · AAI-01–05/07–09 · S2-03, S5-01/02, S7-01–04, S8-06
+
+Next.js, Python compatibility, desktop, Apple and Android now gate review
+actions on the current intake revision and plan blockers. The web and
+desktop clients recheck the saved proposal after an execution preview.
+Local tests covered 14 web and desktop interactions and five Python
+review cases. A direct sandbox workflow rejected a late preview, and a
+separate run admitted one job after three concurrent confirmations.
+One Rust exchange produced a successful result. Replaying the request
+did not start another job. Mobile parsing passed, device acceptance remains open.

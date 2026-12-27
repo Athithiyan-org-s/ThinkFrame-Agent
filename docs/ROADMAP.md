@@ -1286,3 +1286,11 @@ Review now estimates the size after a proposed edit, including range
 metadata and escaped text. It preserves existing selections and leaves
 whole references intact where smaller edits suffice. If no combination
 fits, the owner can revise the assignment instead.
+
+## 2026-12-27 · PR #90 · Current objective review
+
+In Progress · AAI-01–05/07–09 · Phases 05, 08, 10–14, 20 and 21.
+All five clients retain review history and hide stale actions. Blocked
+plans remain available for rejection and eligible revisions. A single
+sandbox operation requires a five-minute window. The server rechecks
+the remaining time before showing or accepting an execution request.
