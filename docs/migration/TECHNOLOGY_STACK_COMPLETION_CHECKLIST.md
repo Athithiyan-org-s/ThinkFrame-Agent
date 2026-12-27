@@ -2578,3 +2578,20 @@ the warning on cancellation. Only report queue and assignment intervals
 for a unique, ordered queue-to-claim pair on the current attempt.
 Activity and recovery passed 57 tests. Core API passed 1,471 tests and
 34 subtests with eight skips. No migration or new authority.
+
+## PR #90 · Review after conflicting writes
+
+2026-12-27 · In Progress · S5-02, S5-05, S7-01–04 · AAI-06–09
+
+Extend the same-revision conflict read to tool cancellation, publication
+and recovery draft save across all five clients. No confirmation or
+mutation data is forwarded to the read. Clear the Next.js intake when
+switching workspaces and pause polling on actor mismatch.
+
+Core API passed 1,480 tests and 34 subtests with eight skips. The opt-in
+Chromium case passed separately with synthetic services. Seven cases
+require a dedicated live Rust sandbox. The isolated Next.js intake panel
+passed 33 tests and strict TypeScript checking. Desktop TypeScript and
+Vite built. Swift, Kotlin and the Rust bridge parsed with tree-sitter.
+Native builds, device acceptance and hosted verification remain open.
+No migration or deployment.

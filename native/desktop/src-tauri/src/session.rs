@@ -511,7 +511,7 @@ pub(crate) async fn desktop_request(window:WebviewWindow,state:State<'_,DesktopS
     }
     let response=request.send().await.map_err(|_|UNAVAILABLE)?;
     if resource=="objectives" && response.status().as_u16()==409
-        && matches!(payload["operation"].as_str(),Some("queue_tools"|"tool_permission")) {
+        && matches!(payload["operation"].as_str(),Some("queue_tools"|"tool_permission"|"stop_tools"|"save_remaining"|"publish_tool_result")) {
         return Err("OBJECTIVE_REVIEW_CONFLICT".into());
     }
     let result=read_response(response,2097152).await?;

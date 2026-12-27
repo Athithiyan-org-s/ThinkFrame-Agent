@@ -504,3 +504,80 @@ it.each([true, false])('confirms only the reviewed permission change and refresh
     { operation: 'review_tools', workspace_id: workspace, id, version: 2 },
   ]);
 });
+
+it.each([
+  ['stop_tools', 'Cancel tool run'],
+  ['save_remaining', 'Save recovery draft'],
+  ['publish_tool_result', 'Publish this result'],
+])('refreshes the saved revision after a %s conflict without replaying the write', async (operation, label) => {
+  const id = '22222222-2222-4222-8222-222222222222';
+  const actor_id = '33333333-3333-4333-8333-333333333333';
+  const digest = 'a'.repeat(64);
+  const view = { workspace_id: workspace, actor_id, id, execution_authorized: false,
+    state: 'ready_for_planning', version: 2, answers: {}, intake: { instructions: 'Compare', missing_inputs: [] } };
+  const review = { capacity: 'Idle', owner: false, permissions: [], steps: [] };
+  const action = operation === 'stop_tools' ? { request_id: id, request_version: 1 }
+    : operation === 'save_remaining' ? { remaining: { plan: id, digest, steps: ['count'] } }
+    : { results: [{ id, plan: id, title: 'Report', answer: 'Done', status: 'draft', publishable: true, version: 1, digest }] };
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json(view))
+    .mockResolvedValueOnce(Response.json({ ...view, proposals: [] }))
+    .mockResolvedValueOnce(Response.json({ ...view, tool_review: { ...review, summary: 'Review', ...action } }))
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ ...view, tool_review: { ...review, summary: 'Updated review' } }));
+  vi.stubGlobal('fetch', fetcher);
+  vi.stubGlobal('confirm', vi.fn().mockReturnValue(true));
+  render(<ObjectiveIntakePanel workspace={workspace} />);
+  change(screen.getByLabelText('Saved objective ID'), id);
+  fireEvent.click(screen.getByText('Read objective and history'));
+  fireEvent.click(await screen.findByText('Review inputs, permissions and run status'));
+  fireEvent.click(await screen.findByText(label));
+  expect(await screen.findByText(/Action unconfirmed/)).toBeInTheDocument();
+  expect(screen.getByText('Updated review')).toBeInTheDocument();
+  expect(screen.queryByText(label)).not.toBeInTheDocument();
+  const writes = fetcher.mock.calls.slice(3).map(([, request]) => JSON.parse(request.body));
+  expect(writes).toEqual([
+    expect.objectContaining({ operation, id, workspace_id: workspace, version: 2, confirmed: true }),
+    { operation: 'review_tools', id, workspace_id: workspace, version: 2 },
+  ]);
+});
+
+it('clears private draft fields and aborts a pending read on a workspace switch', async () => {
+  const fetcher = vi.fn().mockImplementation(() => new Promise(() => {}));
+  vi.stubGlobal('fetch', fetcher);
+  const { rerender } = render(<ObjectiveIntakePanel workspace={workspace} />);
+  change(screen.getByLabelText('Objective instructions'), 'Private notes');
+  change(screen.getByLabelText('Saved objective ID'), '22222222-2222-4222-8222-222222222222');
+  fireEvent.click(screen.getByText('Read objective and history'));
+  const signal = fetcher.mock.calls[0][1].signal;
+  expect(signal.aborted).toBe(false);
+  rerender(<ObjectiveIntakePanel workspace="33333333-3333-4333-8333-333333333333" />);
+  expect(signal.aborted).toBe(true);
+  expect(screen.getByLabelText('Saved objective ID')).toHaveValue('');
+  expect(screen.getByLabelText('Objective instructions')).toHaveValue('');
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it('pauses live tool updates when a different actor returns the same run', async () => {
+  const id = '22222222-2222-4222-8222-222222222222';
+  const actor_id = '33333333-3333-4333-8333-333333333333';
+  const view = { workspace_id: workspace, actor_id, id, execution_authorized: false,
+    state: 'ready_for_planning', version: 2, answers: {}, intake: { instructions: 'Compare', missing_inputs: [] } };
+  const review = { run_id: id, live: true, capacity: 'Idle', owner: false, permissions: [], steps: [] };
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json(view))
+    .mockResolvedValueOnce(Response.json({ ...view, proposals: [] }))
+    .mockResolvedValueOnce(Response.json({ ...view, tool_review: { ...review, summary: 'Last confirmed' } }))
+    .mockResolvedValueOnce(Response.json({ ...view, actor_id: id, tool_review: { ...review, summary: 'Other actor' } }));
+  vi.stubGlobal('fetch', (url: string, request: RequestInit) => url === '/api/ai/worker-availability'
+    ? Promise.resolve(Response.json({}, { status: 503 })) : fetcher(url, request));
+  render(<ObjectiveIntakePanel workspace={workspace} />);
+  fireEvent.click(screen.getByText('Plan an objective'));
+  change(screen.getByLabelText('Saved objective ID'), id);
+  fireEvent.click(screen.getByText('Read objective and history'));
+  fireEvent.click(await screen.findByText('Review inputs, permissions and run status'));
+  expect(await screen.findByText(/Last known sandbox state/, {}, { timeout: 5000 })).toBeInTheDocument();
+  expect(screen.queryByText('Other actor')).not.toBeInTheDocument();
+  expect(screen.getByText('Last confirmed')).toBeInTheDocument();
+  expect(fetcher).toHaveBeenCalledTimes(4);
+}, 8000);

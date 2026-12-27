@@ -215,7 +215,7 @@ function objectiveIntake(){
       try{
         result=await call("objectives",{operation,id:target,...extra});
       }catch(error){
-        if(error!=="OBJECTIVE_REVIEW_CONFLICT"||!["queue_tools","tool_permission"].includes(operation)||
+        if(error!=="OBJECTIVE_REVIEW_CONFLICT"||!["queue_tools","tool_permission","stop_tools","save_remaining","publish_tool_result"].includes(operation)||
            !current()||id.value.trim().toLowerCase()!==target)throw error;
         const refreshed=await request("review_tools",{version:extra.version},target);
         if(refreshed.version!==extra.version||!refreshed.tool_review)throw Error();
@@ -279,7 +279,7 @@ function objectiveIntake(){
         const response=await request(operation,{version:result.version,...fields});
         if(tick!==generation||!sameObjective()||response.version!==result.version||!response.tool_review)return;
         renderRun(response.tool_review);
-        if(response.reviewConflict)status.textContent="Action unconfirmed. Review the refreshed permissions and run status before taking another action.";
+        if(response.reviewConflict)status.textContent="Action unconfirmed. Check the refreshed run, permissions and saved results before taking another action.";
       }
       function renderRun(review:Row){
         const tick=++generation;

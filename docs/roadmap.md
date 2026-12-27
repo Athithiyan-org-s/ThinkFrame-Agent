@@ -52,6 +52,12 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Five-client conflict recovery.** After
+a conflict on cancellation, publication or recovery draft save, each
+client reads the same revision without repeating the write. Next.js
+clears private intake state on workspace switches and checks the actor
+on live updates.
+
 **2026-12-27 · In Progress · Live tool review.** Active attempts and
 linked recovery reviews show which pending steps lack a current grant.
 The activity view separates queue wait from assignment time when both

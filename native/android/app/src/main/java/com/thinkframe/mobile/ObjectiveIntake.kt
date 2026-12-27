@@ -275,7 +275,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 val result = try {
                     request(operation, values)
                 } catch (conflict: APIConflictException) {
-                    if (operation !in setOf("queue_tools", "tool_permission") || currentOwner !== owner) throw conflict
+                    if (operation !in setOf("queue_tools", "tool_permission", "stop_tools", "save_remaining", "publish_tool_result") || currentOwner !== owner) throw conflict
                     currentCoroutineContext().ensureActive()
                     val version = values.getInt("version")
                     val updated = request("review_tools", JSONObject().put("version", version))
@@ -295,7 +295,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 history = proposed
                 launch = if (launching) result else null
                 answers.clear()
-                notice = if (reviewConflict) "Action unconfirmed. Review the refreshed permissions and run status before taking another action." else ""
+                notice = if (reviewConflict) "Action unconfirmed. Check the refreshed run, permissions and saved results before taking another action." else ""
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {

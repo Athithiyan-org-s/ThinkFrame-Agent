@@ -1231,7 +1231,7 @@ struct ObjectiveIntake: View {
                 do {
                     result = try await request(operation, values)
                 } catch let conflict as APIConflict {
-                    guard ["queue_tools", "tool_permission"].contains(operation), generation == epoch,
+                    guard ["queue_tools", "tool_permission", "stop_tools", "save_remaining", "publish_tool_result"].contains(operation), generation == epoch,
                           let version = values["version"] as? Int else { throw conflict }
                     try Task.checkCancellation()
                     let updated = try await request("review_tools", ["version": version])
@@ -1259,7 +1259,7 @@ struct ObjectiveIntake: View {
                 revisionText = rawContract
                 view = intake; proposals = history.proposals ?? []; evaluations = history.evaluations ?? []
                 answers = [:]
-                notice = reviewConflict ? "Action unconfirmed. Review the refreshed permissions and run status before taking another action." : ""
+                notice = reviewConflict ? "Action unconfirmed. Check the refreshed run, permissions and saved results before taking another action." : ""
                 launch = isLaunch ? result : nil
             } catch {
                 if generation == epoch && !Task.isCancelled {

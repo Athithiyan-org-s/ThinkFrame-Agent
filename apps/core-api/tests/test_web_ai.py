@@ -60,7 +60,7 @@ def web(monkeypatch):
         if path == '/v1/intelligence/objectives':
             assert body['id'] == RUN and body['workspace_id'] == WORKSPACE
             scope = dict(id=RUN, workspace_id=WORKSPACE, actor_id=USER, execution_authorized=False)
-            if body['operation'] in ('queue_tools', 'tool_permission'):
+            if body['operation'] in ('queue_tools', 'tool_permission', 'stop_tools', 'save_remaining', 'publish_tool_result'):
                 return httpx.Response(state['conflict_status'], json={'detail': 'private diagnostic'})
             if body['operation'] == 'save_tool_draft':
                 return httpx.Response(200, json=dict(scope, state='ready_for_planning', version=1,
@@ -427,17 +427,23 @@ def test_sandbox_permission_preview_escapes_steps_and_cannot_queue_when_blocked(
     assert [body['operation'] for method, _, _, body in calls if method == 'POST'] == ['review_tools', 'plans']
 
 
-@pytest.mark.parametrize("operation", ["queue_tools", "tool_permission"])
+@pytest.mark.parametrize("operation", ["queue_tools", "tool_permission", "stop_tools", "save_remaining", "publish_tool_result"])
 @pytest.mark.parametrize("status,revision", [(409, 1), (409, 2), (503, 1)])
 def test_tool_conflict_can_only_refresh_same_revision(web, operation, status, revision):
     client, calls, state = web
     state.update(conflict_status=status, version=revision, permission_preview=True)
     login(client)
-    fields = dict(digest='d'*64) if operation == 'queue_tools' else dict(capability='sha256', enabled='yes', digest='e'*64)
+    fields = {
+        'queue_tools': dict(digest='d'*64),
+        'tool_permission': dict(capability='sha256', enabled='yes', digest='e'*64),
+        'stop_tools': dict(request_id=NEW_RUN, request_version='1'),
+        'save_remaining': dict(plan_id=NEW_RUN, digest='f'*64),
+        'publish_tool_result': dict(plan_id=NEW_RUN, artifact_id=RUN, artifact_version='1', digest='a'*64),
+    }[operation]
     response = post(client, BASE + '/intelligence/objectives', op=operation, id=RUN, version='1', confirm='yes', **fields)
     commands = [body for method, _, _, body in calls if method == 'POST']
     assert commands[0]['operation'] == operation and commands[0]['confirmed'] is True
-    assert commands[0]['digest'] == fields['digest']
+    assert commands[0].get('digest') == fields.get('digest')
     assert 'private diagnostic' not in response.text
     if status == 503:
         assert response.status_code == 503 and len(commands) == 1

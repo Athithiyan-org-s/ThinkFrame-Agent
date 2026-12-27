@@ -103,9 +103,14 @@ function LocalTextDraft({ save, busy }: { save: (fields: Record<string, string>)
   </details>;
 }
 
-export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
-  workspace: string; origin?: string; draft?: string;
-}) {
+type PanelProps = { workspace: string; origin?: string; draft?: string };
+
+export default function ObjectiveIntakePanel(props: PanelProps) {
+  // Discard the previous workspace's drafts, reviews and outstanding reads together.
+  return <WorkspaceIntake key={props.workspace} {...props} />;
+}
+
+function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
   const [outputs, setOutputs] = useState<Output[]>([]);
   const outputIssue = outputs.length && !outputs.some(item => item.required)
     ? 'Choose at least one required output.'
@@ -158,7 +163,7 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
       });
     const call = async (command: string, values: Record<string, unknown> = {}) => {
       let response = await post(command, values);
-      if (response.status === 409 && (command === 'queue_tools' || command === 'tool_permission')) {
+      if (response.status === 409 && ['queue_tools', 'tool_permission', 'stop_tools', 'save_remaining', 'publish_tool_result'].includes(command)) {
         // A conflict can follow a write. Only reread this revision, with no consent or mutation fields.
         reviewConflict = true;
         response = await post('review_tools', { version: values.version });
@@ -202,7 +207,7 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
         }
       }
       setNotice(reviewConflict
-        ? 'Action unconfirmed. Review the refreshed permissions and run status before taking another action.'
+        ? 'Action unconfirmed. Check the refreshed run, permissions and saved results before taking another action.'
         : '');
     } catch {
       if (!controller.signal.aborted) {
@@ -224,6 +229,7 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
   const [toolPause, setToolPause] = useState<'paused' | 'error'>();
   const runId = open?.tool_review?.live ? open.tool_review.run_id : undefined;
   const version = open?.version;
+  const actor = open?.actor_id;
   useEffect(() => setToolPause(undefined), [workspace, id, version, runId]);
   useEffect(() => {
     if (!runId || !version || !expanded || busy || toolPause) return;
@@ -241,10 +247,10 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
           if (!response.ok) throw Error();
           const data = await response.json();
           if (controller.signal.aborted || pending.current) return;
-          if (data.id !== id || data.workspace_id !== workspace || data.version !== version ||
+          if (!actor || data.actor_id !== actor || data.id !== id || data.workspace_id !== workspace || data.version !== version ||
               data.execution_authorized !== false || data.tool_review?.run_id !== runId ||
               typeof data.tool_review.live !== 'boolean') throw Error();
-          setView(current => current?.id === id && current.version === version &&
+          setView(current => current?.id === id && current.actor_id === actor && current.version === version &&
             current.tool_review?.run_id === runId ? { ...current, tool_review: data.tool_review } : current);
           if (!data.tool_review.live) return;
         } catch {
@@ -256,7 +262,7 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
     }
     timer = window.setTimeout(poll, 3000);
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [workspace, id, version, runId, expanded, busy, toolPause]);
+  }, [workspace, actor, id, version, runId, expanded, busy, toolPause]);
   const [paused, setPaused] = useState(false);
   const [failed, setFailed] = useState(false);
   const job = open && (launch?.job ?? open.execution);
@@ -284,7 +290,7 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
           if (!response.ok) throw Error();
           const value = await response.json();
           if (disposed || pending.current) return;
-          if (value.id !== id || value.workspace_id !== workspace ||
+          if (!actor || value.actor_id !== actor || value.id !== id || value.workspace_id !== workspace ||
               value.execution_authorized !== false || value.execution?.id !== jobId ||
               typeof value.execution.state !== 'string' || typeof value.state !== 'string') throw Error();
           setView(value);
@@ -305,7 +311,7 @@ export default function ObjectiveIntakePanel({ workspace, origin, draft }: {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [expanded, live, busy, paused, failed, id, workspace, jobId]);
+  }, [expanded, live, busy, paused, failed, id, workspace, actor, jobId]);
 
   return <details onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary>Plan an objective</summary>
