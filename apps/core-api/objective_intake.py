@@ -1901,13 +1901,16 @@ def install_objective_intake(app, credentials, authenticated_user, client):
                     except (HTTPException, TimeoutError, httpx.HTTPError):
                         view["release_notice"] = "No current optional release review could be confirmed."
                 if body.operation == "read" or isinstance(body, SaveAnswer):
-                    from objective_studio import reviewed_copy, retain_copy
+                    from objective_studio import restore_copies, reviewed_copy, retain_copy
 
                     await attach_sandbox_output(view, upstream, headers, body, actor)
                     await attach_synthesis(view, upstream, headers, body, actor)
-                    document = reviewed_copy(view, references=body.operation == "save_referenced_answer")
+                    offers = []
+                    document = reviewed_copy(view, references=body.operation == "save_referenced_answer", offers=offers)
                     if isinstance(body, SaveAnswer):
                         await retain_copy(upstream, headers, actor, view, body, document)
+                    await restore_copies(upstream, headers, actor, offers)
+                    if isinstance(body, SaveAnswer):
                         return view
                 await attach_assessment(view, upstream, headers, body)
                 if view.get("intake") and view["state"] in ("ready_for_planning", "clarification_required"):

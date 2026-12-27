@@ -641,6 +641,10 @@ function objectiveIntake(){
         const copy=result[key];
         if(!copy)continue;
         text(view,copy.title+" · "+copy.bytes+" bytes");
+        if(copy.saved===true){
+          text(view,"Saved privately in Studio under Objectives.");
+          continue;
+        }
         const controls=document.createElement("div");
         view.append(controls);
         text(controls,"The private copy stays in Studio after this result expires.");
@@ -1443,7 +1447,7 @@ function routes(){
     if(report.omitted_work===true)text(output,"Some original work was omitted or unavailable.");
     if(report.synthesis_history_unavailable===true)text(output,"Prior release unavailable. Continuation blocked.");
     if(report.citation_review?.length)sourceReferences(output,report.citation_review);
-    else if(report.missing_citations?.length)text(output,"Missing source citations · "+report.missing_citations.join(", "));
+    if(report.missing_citations?.length)text(output,"Missing source citations · "+report.missing_citations.join(", "));
     for(const part of report.synthesis_parts??[]){
       if(part.manifest_digest)text(output,"Manifest SHA-256 "+part.manifest_digest);
       text(output,part.node+" · "+part.finish_reason+" · "+part.prompt_tokens+" input and "+part.completion_tokens+" output tokens","h4");

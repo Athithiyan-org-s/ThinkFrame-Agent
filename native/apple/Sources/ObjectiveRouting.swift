@@ -292,7 +292,7 @@ struct ObjectiveRouting: View {
                         if snapshot.omitted_work==true { Text("Some original work was omitted or unavailable.") }
                         if snapshot.synthesis_history_unavailable==true { Text("Prior release unavailable. Continuation blocked.") }
                         SourceReferences(lines: snapshot.citation_review)
-                        if snapshot.citation_review == nil, let missing=snapshot.missing_citations, !missing.isEmpty {
+                        if let missing=snapshot.missing_citations, !missing.isEmpty {
                             Text("Missing source citations · "+missing.joined(separator:", "))
                         }
                         ForEach(snapshot.synthesis_parts ?? [],id:\.job_id) { part in

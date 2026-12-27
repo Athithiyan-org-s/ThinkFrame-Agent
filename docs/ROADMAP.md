@@ -1419,3 +1419,12 @@ answer with registered source IDs. The server rebuilds the answer, part
 references and missing-ID warning before accepting confirmation. The
 plain copy keeps its original identity and can be saved independently.
 No source excerpts or prompts are appended.
+
+## 2026-12-28 · PR #90 · Reopen private copy receipts
+
+In Progress · AAI-04, 06–09 · Phases 05, 08, 10–15, 20–21.
+Reviewing a released objective, sandbox step or linked recovery report
+now checks private Studio copies again. Exact matches show as saved,
+edits show a library notice and deletion permits a new confirmation.
+A failed lookup cannot confirm a save. Graph review keeps missing IDs
+visible even when the source list is collapsed.

@@ -406,7 +406,7 @@ fun ObjectiveRouting(api:NativeApi, workspace:String, back:()->Unit) {
                 if(view.optBoolean("omitted_work"))Text("Some original work was omitted or unavailable.")
                 if(view.optBoolean("synthesis_history_unavailable"))Text("Prior release unavailable. Continuation blocked.")
                 SourceReferences(view.optJSONArray("citation_review"))
-                if (view.isNull("citation_review")) view.optJSONArray("missing_citations")?.let { ids ->
+                view.optJSONArray("missing_citations")?.let { ids ->
                     if(ids.length()>0) Text("Missing source citations · "+ids.join(", "))
                 }
                 view.optJSONArray("synthesis_parts")?.let { parts ->

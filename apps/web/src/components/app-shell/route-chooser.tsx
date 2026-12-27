@@ -597,7 +597,7 @@ export default function RouteChooser({ workspace }: { workspace: string }) {
           {report.omitted_work && <p>Some original work was omitted or unavailable.</p>}
           {report.synthesis_history_unavailable && <p role="alert">A prior release is unavailable. Continuation is blocked.</p>}
           <SourceReferences lines={report.citation_review} />
-          {!report.citation_review?.length && !!report.missing_citations?.length && <p>Missing source citations · {report.missing_citations.join(', ')}</p>}
+          {!!report.missing_citations?.length && <p>Missing source citations · {report.missing_citations.join(', ')}</p>}
           {report.synthesis_parts?.map((part, index) => (
             <details key={part.job_id}>
               <summary>Part {index + 1} · {part.node} · {part.finish_reason} · {part.prompt_tokens} input and {part.completion_tokens} output tokens</summary>

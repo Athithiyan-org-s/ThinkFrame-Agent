@@ -2905,3 +2905,13 @@ two private documents from eight concurrent confirmations. Both PDF
 exports, size limits, replay and edited document conflicts were checked.
 Core and web suites, TypeScript, desktop build and Windows cross-build
 passed. Swift and Kotlin syntax checked. Device validation remains open.
+
+## 2026-12-28 · S2-03, S5-01/02, S7-01–04, S8-06 · Reopen private copies
+
+In Progress. Forward migration 20261216019700 adds a bounded author-only
+metadata read and skips extra tool lookups for empty libraries. No hosted
+change. Disposable Postgres and PostgREST verified ownership, revision
+conflicts, deletion, five Rust tools and both two-run recovery cases.
+Invalid and unavailable status responses did not acknowledge new copies.
+Core and web suites, TypeScript and desktop builds passed. Native mobile
+syntax checked. Hardware and device acceptance remains open.

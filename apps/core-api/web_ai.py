@@ -3038,7 +3038,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             if result.get('synthesis_history_unavailable'):
                 content+='<p>Prior release unavailable. Continuation blocked.</p>'
             content += citation_section(result)
-            if result.get('missing_citations') and not result.get('citation_review'):
+            if result.get('missing_citations'):
                 content+='<p>Missing source citations · '+e(', '.join(result['missing_citations']))+'</p>'
             for part in rows(result.get('synthesis_parts',[]),8):
                 if part.get('manifest_digest'):
