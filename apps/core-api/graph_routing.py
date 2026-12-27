@@ -253,6 +253,64 @@ def authorization_overview(state, nodes, outcome=None):
             "nodes_requiring_review": required}
 
 
+def validated_synthesis(result, nodes, root):
+    """Match the exact continuation input to live releases, including older unregistered parts."""
+    parts = result.get("synthesis_parts", [])
+    final = nodes[-1]
+    prior = final.get("prior_parts", [])
+    if (not isinstance(parts, list) or len(parts) > 8 or not isinstance(prior, list)
+            or len(prior) > 7 or any("prior_parts" in node for node in nodes[:-1])):
+        raise ValueError()
+    if not parts and "prior_parts" not in final:
+        return parts
+    revision = result["graph_revision"]
+    if (result["state"] != "bound" or result.get("synthesis_history_unavailable")
+            or type(revision) is not int or not 1 <= revision <= 8 or len(prior) >= revision
+            or result["final_node_id"] != final["id"] or final["action"] != "local"
+            or len(parts) not in (len(prior), len(prior) + 1)
+            or ("prior_parts" in final and not prior)):
+        raise ValueError()
+    jobs, names = set(), set()
+    previous_revision = 0
+    for index, part in enumerate(parts):
+        if (not isinstance(part, dict) or not isinstance(part["job_id"], str)
+                or str(UUID(part["job_id"])) != part["job_id"] or part["job_id"] in jobs
+                or not IDENTIFIER.fullmatch(part["node"]) or part["node"] in names
+                or not isinstance(part["text"], str) or not part["text"].strip()
+                or sha256(part["text"].encode()).hexdigest() != part["digest"]
+                or not DIGEST.fullmatch(part["receipt_digest"])
+                or part["finish_reason"] not in ("length", "stop")):
+            raise ValueError()
+        jobs.add(part["job_id"])
+        names.add(part["node"])
+        current = index == len(prior)
+        if current:
+            if (part["node"], part["job_id"]) != (final["id"], final.get("job_id")):
+                raise ValueError()
+        elif (prior[index] != part["text"] or part["finish_reason"] != "length"
+              or part["node"] == final["id"] or part["job_id"] == final.get("job_id")):
+            raise ValueError()
+        if "manifest" in part or "manifest_digest" in part:
+            manifest = part["manifest"]
+            if (not isinstance(manifest, dict) or manifest["root_id"] != str(root)
+                    or type(manifest["revision"]) is not int
+                    or not previous_revision < manifest["revision"] <= revision
+                    or current != (manifest["revision"] == revision)
+                    or not DIGEST.fullmatch(manifest["graph_digest"])
+                    or (current and manifest["graph_digest"] != result["graph_digest"])
+                    or any(manifest[key] != part[key] for key in (
+                        "job_id", "node", "digest", "receipt_digest", "attempt", "fence",
+                        "prompt_tokens", "completion_tokens", "finish_reason"))
+                    or sha256(canonical(manifest).encode()).hexdigest() != part["manifest_digest"]):
+                raise ValueError()
+            previous_revision = manifest["revision"]
+        else:
+            previous_revision += 1
+    if final.get("state") == "released" and len(parts) == len(prior):
+        raise ValueError()
+    return parts
+
+
 def validate_snapshot(result, workspace, actor, root):
     if (result.get("workspace_id"), result.get("actor_id"), result.get("id")) != (
             str(workspace), str(actor), str(root)):
@@ -282,24 +340,7 @@ def validate_snapshot(result, workspace, actor, root):
         if ("final_node_id" in result and result["final_node_id"] is not None
                 and result["final_node_id"] != nodes[-1]["id"]):
             raise ValueError()
-        parts = result.get("synthesis_parts", [])
-        if not isinstance(parts, list) or len(parts) > 8:
-            raise ValueError()
-        seen = set()
-        for part in parts:
-            if (not isinstance(part, dict) or str(UUID(part["job_id"])) != part["job_id"]
-                    or part["job_id"] in seen or not isinstance(part["text"], str)
-                    or sha256(part["text"].encode()).hexdigest() != part["digest"]
-                    or part["finish_reason"] not in ("length", "stop")):
-                raise ValueError()
-            seen.add(part["job_id"])
-            if "manifest" in part:
-                manifest = part["manifest"]
-                if (not isinstance(manifest, dict) or manifest["root_id"] != str(root)
-                        or any(manifest[key] != part[key] for key in ("job_id", "node", "digest", "receipt_digest",
-                                                                     "prompt_tokens", "completion_tokens", "finish_reason"))
-                        or sha256(canonical(manifest).encode()).hexdigest() != part["manifest_digest"]):
-                    raise ValueError()
+        parts = validated_synthesis(result, nodes, root)
         projected = [execution_projection(node, bound=result["state"] == "bound") for node in nodes]
         final = projected[-1]
         if (parts and parts[-1]["finish_reason"] == "length" and parts[-1]["node"] != final["id"]

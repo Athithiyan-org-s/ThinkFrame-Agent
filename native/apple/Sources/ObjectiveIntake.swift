@@ -194,6 +194,7 @@ private struct IntakeSnapshot: Decodable {
     let job: Job?
     let execution: Job?
     let sandbox_output, sandbox_notice: String?
+    let synthesis_output, synthesis_notice: String?
     struct Evaluation: Decodable, Identifiable {
         var id: UUID { proposal_id }
         let proposal_id: UUID
@@ -593,6 +594,12 @@ struct ObjectiveIntake: View {
                          (job.cancellation_requested == true ? " · cancellation requested" : "")).textSelection(.enabled)
                 }
                 if view.execution?.state == "succeeded" {
+                    if let message = view.synthesis_notice {
+                        Text(verbatim: message).font(.headline)
+                        if let answer = view.synthesis_output {
+                            Text(verbatim: answer).textSelection(.enabled)
+                        }
+                    }
                     if let output = view.sandbox_output {
                         Text("Sandbox result").font(.headline)
                         Text(verbatim: output).font(.body.monospaced()).textSelection(.enabled)

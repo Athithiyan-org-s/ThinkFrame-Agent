@@ -589,6 +589,10 @@ function objectiveIntake(){
     if(result.execution)text(view,"Objective job "+result.execution.id+" · "+result.execution.state.replaceAll("_"," ")+
       (result.execution.cancellation_requested?" · cancellation requested":""));
     if(result.execution?.state==="succeeded"){
+      if(result.synthesis_notice){
+        text(view,result.synthesis_notice);
+        if(result.synthesis_output)text(view,result.synthesis_output,"pre");
+      }
       if(result.sandbox_output){
         text(view,"Sandbox result","h4");
         text(view,result.sandbox_output,"pre");

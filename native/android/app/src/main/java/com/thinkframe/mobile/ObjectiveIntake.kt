@@ -720,6 +720,12 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
             if (execution != null) Text("Objective job " + execution.getString("id") + " · " + label(execution.getString("state")) +
                 if (execution.optBoolean("cancellation_requested")) " · cancellation requested" else "")
             if (execution?.optString("state") == "succeeded") {
+                if (retained.has("synthesis_notice")) {
+                    Text(retained.getString("synthesis_notice"))
+                    if (retained.has("synthesis_output")) {
+                        SelectionContainer { Text(retained.getString("synthesis_output")) }
+                    }
+                }
                 val output = retained.optString("sandbox_output")
                 if (output.isNotBlank()) {
                     Text("Sandbox result")

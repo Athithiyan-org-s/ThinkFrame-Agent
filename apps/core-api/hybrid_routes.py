@@ -635,6 +635,10 @@ def install_hybrid(app, credentials, authenticated_user, client):
                     if current.get("synthesis_output_limited"):
                         if body.graph_node != current.get("final_node_id") or body.revision_plan is not None:
                             raise HTTPException(409, "Select the exact limited final synthesis to continue")
+                        current = validate_snapshot(current, workspace, actor, body.id)
+                        if (current.get("state") != "bound" or current.get("graph_digest") != context["graph_digest"]
+                                or current.get("graph_revision") != context["graph_revision"]):
+                            raise HTTPException(409, "Read the current graph before continuing the answer")
                         parts = current.get("synthesis_parts")
                         if not parts or parts[-1]["job_id"] != current["nodes"][-1]["job_id"]:
                             raise HTTPException(409, "The released synthesis is no longer available")

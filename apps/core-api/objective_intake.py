@@ -837,6 +837,54 @@ async def planning_command(upstream, headers, actor, body):
     return history
 
 
+async def attach_synthesis(view, upstream, headers, body, actor):
+    """Project only the caller's released answer, never the coordinator or specialist prompts."""
+    from graph_routing import validate_snapshot
+
+    execution = view.get("execution")
+    if (view.get("state") != "admitted" or not isinstance(execution, dict)
+            or execution.get("id") != str(body.id) or execution.get("state") != "succeeded"
+            or execution.get("cancellation_requested") is not False
+            or type(execution.get("graph_revision")) is not int or execution.get("graph_active") != 0):
+        return
+    try:
+        async with asyncio.timeout(3):
+            report = await rpc(upstream, headers, "review_route_graph", {
+                "p_workspace": str(body.workspace_id), "p_root": str(body.id),
+                "p_bind": False, "p_digest": None,
+            }, dict)
+        graph = validate_snapshot(report, body.workspace_id, actor, body.id)
+        if (graph["state"] != "bound" or graph["graph_revision"] != execution["graph_revision"]
+                or graph["graph_digest"] != execution["graph_digest"]
+                or len(graph["nodes"]) != execution["graph_nodes"]
+                or graph.get("synthesis_history_unavailable")):
+            raise ValueError()
+        if graph.get("objective_state") not in ("completed", "partially_completed"):
+            return
+        final = graph["nodes"][-1]
+        parts = graph["synthesis_parts"]
+        if (not parts or final["execution_status"] != "released" or final.get("cancellation_requested")
+                or final.get("entitlement_blocked_reason") or parts[-1]["job_id"] != final["job_id"]):
+            raise ValueError()
+        limited = parts[-1]["finish_reason"] == "length" or graph.get("synthesis_output_limited")
+        missing = graph.get("missing_citations", [])
+        if not isinstance(missing, list) or any(not isinstance(item, str) or not item.strip() for item in missing):
+            raise ValueError()
+        partial = (graph["objective_state"] != "completed" or limited or missing or graph.get("omitted_work")
+                   or graph.get("execution_history_erased") or final.get("unavailable_dependencies"))
+        message = "Partial answer" if partial else "Released answer"
+        if limited:
+            message += " · Output limit reached"
+        if missing:
+            message += " · Missing citations for " + ", ".join(missing)
+        if any("manifest" not in part for part in parts):
+            message += " · Release manifest incomplete"
+        view["synthesis_notice"] = message
+        view["synthesis_output"] = "".join(part["text"] for part in parts)
+    except (HTTPException, TimeoutError, httpx.HTTPError, KeyError, TypeError, ValueError):
+        view["synthesis_notice"] = "The retained answer could not be verified. Refresh the objective to retry."
+
+
 async def attach_sandbox_output(view, upstream, headers, body, actor):
     """Read a retained one-tool result under the current caller. Never run a tool."""
     import json
@@ -1248,7 +1296,7 @@ def project(row, *, actor, workspace, objective_id):
         str(actor), str(workspace), str(objective_id)
     ):
         raise HTTPException(502, "Objective response scope changed")
-    row = {k: v for k, v in row.items() if k not in ("sandbox_output", "sandbox_notice")}
+    row = {k: v for k, v in row.items() if k not in ("sandbox_output", "sandbox_notice", "synthesis_output", "synthesis_notice")}
     raw = row.get("intake")
     if raw is None:
         return row
@@ -1799,6 +1847,7 @@ def install_objective_intake(app, credentials, authenticated_user, client):
                         view["release_notice"] = "No current optional release review could be confirmed."
                 if body.operation == "read":
                     await attach_sandbox_output(view, upstream, headers, body, actor)
+                    await attach_synthesis(view, upstream, headers, body, actor)
                 await attach_assessment(view, upstream, headers, body)
                 if view.get("intake") and view["state"] in ("ready_for_planning", "clarification_required"):
                     await attach_reference_choices(view, upstream, headers, body, actor)

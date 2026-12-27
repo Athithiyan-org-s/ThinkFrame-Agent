@@ -2748,3 +2748,13 @@ Repeated reads and confirmations did not execute again. Missing access,
 mismatched inputs, foreign jobs, malformed outputs and HTML-like keys
 were checked separately. Native devices and named-socket integration
 remain unverified.
+
+### 2026-12-27 · AAI-02–09 · S2-03, S5-01/02, S7-01–04, S8-06
+
+Saved objectives use a caller-scoped, non-binding graph read after active
+jobs finish. The answer preserves exact text boundaries, flags missing
+citations and excludes private prompts. Local PostgreSQL release functions
+with a synthetic graph and source fixture verified two retained parts and
+their manifests. Core and client checks covered altered history, stale
+revisions, failed reads and escaped rendering. Native device and model
+execution acceptance remains open.

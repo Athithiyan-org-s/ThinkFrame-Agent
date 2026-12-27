@@ -35,6 +35,8 @@ type Intake = {
   model_assessment?: { proposed_outputs?: object[]; state: string; model?: string };
   intake: { privacy?: string; continue_after_interpretation?: boolean; interpretation_only?: boolean; instructions: string; sources?: Source[]; missing_inputs: { id: string; question: string }[] } | null;
   answers: Record<string, string> | null;
+  synthesis_notice?: string;
+  synthesis_output?: string;
   sandbox_output?: string;
   sandbox_notice?: string;
   execution?: { id: string; state: string; cancellation_requested?: boolean; graph_open?: boolean; graph_revision?: number; graph_active?: number } | null;
@@ -470,6 +472,10 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
         setPaused(!paused && !failed); setFailed(false);
       }}>{failed ? 'Retry status updates' : paused ? 'Resume status updates' : 'Pause status updates'}</button>}
       {live && failed && <p role="alert">Showing the last known job status. Live updates are unavailable.</p>}
+      {open.execution?.state === 'succeeded' && open.synthesis_notice && <section>
+        <p role="status">{open.synthesis_notice}</p>
+        {open.synthesis_output && <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{open.synthesis_output}</div>}
+      </section>}
       {open.execution?.state === 'succeeded' && (open.sandbox_output
         ? <section><h4>Sandbox result</h4><pre>{open.sandbox_output}</pre></section>
         : open.sandbox_notice && <p role="status">{open.sandbox_notice}</p>)}

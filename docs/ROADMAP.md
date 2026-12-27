@@ -1302,3 +1302,11 @@ The saved objective shows verified output for a single Rust tool and line
 locations for comparisons. Reads reuse the workflow receipt. Missing
 or inconsistent output leaves the successful job status visible without
 dispatching again or exposing a different result.
+
+## 2026-12-27 · PR #90 · Private answers on saved objectives
+
+In Progress · AAI-02–09 · Phases 05, 08, 10, 13–16 and 20.
+All five clients show retained final answers and distinguish partial output,
+citation gaps and missing release records. Core checks each ordered part
+against the continuation input and verifies the final job and graph revision.
+Reading an answer does not authorize a successor or publish content.
