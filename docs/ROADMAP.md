@@ -1254,3 +1254,11 @@ The five review surfaces show measured local prompt bytes even when
 text execution is unavailable. A busy worker alone no longer leads
 to an excerpt recommendation. Repeating an identical save can recover
 the committed version when a concurrent confirmation finishes first.
+
+## 2026-12-27 · PR #90 · Per-operation evidence budgets
+
+In Progress · AAI-02–06/08/09 · Phases 08, 10–14, 17 and 20.
+Explicit local source groups retain their assigned outputs while the worker
+is offline. Review shows the minimum size for each operation. Oversized
+groups block launch and can propose smaller ranges without shortening
+other groups. [Database scope](DATABASE_MIGRATIONS.md#assigned-evidence-measurements).

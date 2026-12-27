@@ -661,7 +661,7 @@ OBJECTIVE_COMMAND = TypeAdapter(Annotated[
 
 
 async def reviewed_compaction_edit(upstream, headers, actor, body, proposal, stage, view):
-    from objective_planning import inspect_sources
+    from objective_planning import inspect_sources, scoped_range_suggestions
 
     if view.get("execution") or view.get("execution_authorized") is not False:
         raise ValueError("Intake admitted")
@@ -678,6 +678,7 @@ async def reviewed_compaction_edit(upstream, headers, actor, body, proposal, sta
     intake = Intake.model_validate(view["intake"])
     observed = await inspect_sources(upstream, headers, body.workspace_id, actor,
                                      intake.sources, body.id, body.version)
+    observed = scoped_range_suggestions(observed, proposal["plan"].get("specialist_minimum_bytes"))
     if (observed != proposal["plan"]["sources"] or any(
             item["state"] != "retained_exact_reference" for item in observed)):
         raise ValueError("Source measurements changed")
@@ -943,6 +944,16 @@ def review_notes(plan):
                         f"References and formatting add {total - prompt} bytes.")
             room = (f"{2000 - total} bytes remaining" if total <= 2000 else f"{total - 2000} bytes over limit")
             notes.append(f"Local {scope} input · {total} of 2000 bytes · {room}. {evidence}")
+    sizes = plan.get("specialist_minimum_bytes")
+    assigned = {s.get("assigned_to") for s in plan.get("sources", []) if s.get("assigned_to")}
+    if (isinstance(sizes, dict) and sizes.keys() == assigned and 1 <= len(sizes) <= 11
+            and all(isinstance(k, str) and re.fullmatch(r"work_([1-9]|10|11)", k)
+                    and type(n) is int and 0 < n < 65536 for k, n in sizes.items())):
+        for target in sorted(sizes, key=lambda name: int(name[5:])):
+            size = sizes[target]
+            advice = ("Review a smaller group before running." if size > 2000 else
+                      "Released dependencies still need space.")
+            notes.append(f"{target} · at least {size} of 2000 bytes before released inputs. {advice}")
     if plan.get("continue_after_interpretation"):
         notes.append("Original instructions are restored before exact operation measurement. The 2,000-byte prompt limit includes all evidence.")
         if any(route.get("state") == "eligible" for route in plan.get("hosted_routes", [])):

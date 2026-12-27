@@ -260,6 +260,7 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
     measured = []
     content = CONTENT
     expansion = ""
+    extra_preview = {}
     allow_knowledge = True
     launch = {}
 
@@ -274,7 +275,7 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
         if name == "preview_objective_knowledge":
             assert params["p_id"] == ROOT and params["p_version"] == 2
             prompt = params["p_prompt"] + expansion
-            return httpx.Response(200, json=dict(SCOPE, input=prompt, digest=sha256(prompt.encode()).hexdigest()))
+            return httpx.Response(200, json=dict(SCOPE, input=prompt, digest=sha256(prompt.encode()).hexdigest(), **extra_preview))
         if name == "intelligence_inventory":
             assert params["p_hosted"] is False
             return httpx.Response(200, json=scope)
@@ -349,6 +350,24 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
             result = await preview()
             assert result["routes"][0]["processor"] == "cpu" and result["execution_authorized"] is False
             assert CONTENT not in result["prompt"] and result["job"] is None
+            if not medium:
+                # Earlier plans still load, but a live oversized assignment
+                # must prevent a coordinator launch even with no stored sizes.
+                groups = {"work_1": {"positions": [1], "bytes": 1980},
+                          "work_3": {"positions": [2], "bytes": 600}}
+                extra_preview["assigned_groups"] = groups
+                with pytest.raises(HTTPException, match="specialist evidence sizes"):
+                    await preview()
+                groups["work_1"]["bytes"] = 620
+                launch["plan"]["specialist_minimum_bytes"] = planning.specialist_input_sizes(
+                    groups, Intake.model_validate(data).sources, plan["route_graph"])
+                groups["work_1"]["bytes"] += 1
+                with pytest.raises(HTTPException, match="specialist evidence sizes"):
+                    await preview()
+                extra_preview.clear()
+                with pytest.raises(HTTPException, match="current source assignments"):
+                    await preview()
+                launch["plan"].pop("specialist_minimum_bytes")
             for key, bad in (("assigned_to", "work_3"), ("ordinal", 1), ("version", "0" * 64)):
                 row = launch["plan"]["sources"][0]
                 old, row[key] = row[key], bad
@@ -413,9 +432,31 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
             data["deliverables"][3]["required"] = False
             assert not (await propose()).get("compaction", {}).get("groups")
 
+            data.update(contract())
+            content = "é" * 350
+            for source, target in zip(data["sources"], ("work_1", "work_3"), strict=True):
+                source.update(assigned_to=target, digest=sha256(content.encode()).hexdigest())
+            extra_preview["assigned_groups"] = {"work_1": {"positions": [1], "bytes": 1920},
+                                                 "work_3": {"positions": [2], "bytes": 700}}
+            monkeypatch.setattr(planning, "enabled", lambda: False)
+            blocked = await propose()
+            assert "specialist_evidence_exceeds_route_limit" in blocked["blockers"]
+            assert "required_local_evidence_graph_missing" not in blocked["blockers"]
+            assert blocked["routes"] == [] and not blocked["execution_authorized"]
+            assert blocked["specialist_minimum_bytes"]["work_1"] > 2000
+            assert blocked["specialist_minimum_bytes"]["work_3"] < 2000
+            assert not blocked["tasks"][0]["inputs"]["exact_sources"]
+            assert "suggestion" in blocked["sources"][0] and "suggestion" not in blocked["sources"][1]
+            review = planning.retained_compaction(WORKSPACE, ROOT, 2, blocked)
+            assert [item["position"] for item in review["ranges"]] == [1]
+            blocked["sources"][1]["suggestion"] = blocked["sources"][0]["suggestion"]
+            with pytest.raises(ValueError, match="fitting group"):
+                planning.retained_compaction(WORKSPACE, ROOT, 2, blocked)
+            assert any("work_1" in note and "smaller group" in note for note in review_notes(blocked))
+            extra_preview.clear()
+            data.update(contract())
             # Worker availability alone must not cause omissions. The
             # private database can still measure the full text for review.
-            monkeypatch.setattr(planning, "enabled", lambda: False)
             data.update(instructions="Review the source", deliverables=[])
             data["sources"] = data["sources"][:1]
             content = "é" * 550
@@ -791,3 +832,33 @@ def test_knowledge_preview_classifies_only_confirmed_payload_limits(error, statu
                 assert exc.value.status_code == (status if method == "preview_objective_knowledge" else 400)
                 assert "private" not in exc.value.detail
     asyncio.run(check())
+
+
+def test_specialist_measurement_matches_nested_json_and_omits_private_inputs():
+    from types import SimpleNamespace
+    from graph_routing import base_model_payload, canonical
+    from objective_planning import specialist_input_sizes
+
+    node = dict(action="local", id="work_1", objective="Read தமிழ்")
+    evidence = dict(assigned_evidence='Private "text"\nதமிழ்', group_digest=DIGEST)
+    groups = {"work_1": dict(positions=[1], bytes=len(canonical(evidence).encode()))}
+    sources = [SimpleNamespace(assigned_to="work_1")]
+    sizes = specialist_input_sizes(groups, sources, dict(tasks=[node]))
+    assert sizes == {"work_1": len(canonical({**base_model_payload(node, []), **evidence}).encode())}
+    assert "Private" not in str(sizes)
+
+
+@pytest.mark.parametrize("groups", [
+    {}, {"work_2": {"positions": [1], "bytes": 400}}, {"work_1": None},
+    {"work_1": {"positions": [True], "bytes": 400}},
+    {"work_1": {"positions": [2], "bytes": 400}},
+    {"work_1": {"positions": [1], "bytes": True}},
+    {"work_1": {"positions": [1], "bytes": -1}},
+    {"work_1": {"positions": [1], "bytes": 1, "assigned_evidence": "private"}},
+])
+def test_changed_group_size_contract_is_rejected(groups):
+    from types import SimpleNamespace
+    from objective_planning import specialist_input_sizes
+    with pytest.raises(HTTPException, match="current"):
+        specialist_input_sizes(groups, [SimpleNamespace(assigned_to="work_1")],
+                               {"tasks": [dict(id="work_1", action="local", objective="Read")]})

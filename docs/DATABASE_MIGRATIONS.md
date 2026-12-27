@@ -382,3 +382,13 @@ the chosen range under shared locks. Compaction saves now recheck
 prefixes individually and complete assignments by group. The migration
 adds no RPC, grant or data backfill. Older proposals with escape-heavy
 text may need a new review because Core now budgets JSON escapes.
+
+## Assigned evidence measurements
+
+Stage `20261216019300_assigned_evidence_measurements.sql` after 19200.
+The private grouping function adds the ordered source positions and
+serialized fragment size for each destination to the existing preview.
+The coordinator input and digest stay unchanged. Existing readers can
+ignore this metadata. Core rechecks any measured assignments on launch.
+A reader that can no longer obtain a saved measurement requires a new
+review. No public function, grant or historical payload changes.

@@ -17,7 +17,7 @@ declare
   src jsonb;
   span jsonb;
   result jsonb;
-  changed jsonb;
+  changed jsonb; fragment jsonb;
   target uuid; proposal uuid; req uuid; fence uuid; proof text;
 begin
   select id into strict workspace from public.workspaces where created_by=owner_id and kind='personal';
@@ -38,6 +38,19 @@ begin
   if position(part in result->>'input')=0 or position('excluded' in result::text)>0
      or result ? 'references' or octet_length(result->>'input')>2000 then
     raise exception 'Unexpected excerpt';
+  end if;
+  -- Count the canonical operation fragment, including JSON escapes,
+  -- without returning any of its content to the coordinator.
+  fragment:=jsonb_build_object('assigned_evidence',
+    private.objective_group_context(workspace,owner_id,jsonb_build_array(src),'')->>'input',
+    'group_digest',private.graph_model_payload_digest(jsonb_build_array(src)));
+  result:=private.objective_local_knowledge(workspace,owner_id,
+    jsonb_build_array(src||jsonb_build_object('assigned_to','work_1')),'Read');
+  if result->>'input' is distinct from 'Read' or position(part in result::text)>0
+    or result->'assigned_groups' is distinct from jsonb_build_object('work_1',
+      jsonb_build_object('positions',jsonb_build_array(1),
+        'bytes',octet_length(private.graph_model_canonical_json(fragment)))) then
+    raise exception 'Missing or unsafe group size';
   end if;
   for changed in select value from jsonb_array_elements(jsonb_build_array(
     src||jsonb_build_object('digest',repeat('a',64)),

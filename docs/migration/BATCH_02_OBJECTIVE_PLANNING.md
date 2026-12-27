@@ -1211,3 +1211,12 @@ A root measurement includes its resolved references. Assigned sources
 stay out of the coordinator prompt. Review each local operation again
 once its dependencies are released. Reusing the same evidence revision
 request can confirm the saved version without another edit.
+
+### 2026-12-27 · Specialist prompt review
+
+Each assigned operation has a separate 2,000-byte input limit. The minimum
+includes the operation objective, instructions, status fields and the
+escaped JSON for its assigned evidence. Released results still need space.
+A proposed range edit affects only groups whose fixed portion exceeds the
+limit. If the fixed portion fits but a later join does not, the existing
+exact operation review still blocks execution.

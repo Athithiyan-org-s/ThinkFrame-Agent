@@ -475,6 +475,42 @@ async def inspect_sources(upstream, headers, workspace, actor, sources, root, ve
     return await asyncio.gather(*(inspect(source) for source in sources))
 
 
+def scoped_range_suggestions(observed, sizes):
+    """Leave sources on unaffected specialists intact, including their selected ranges."""
+    if sizes is None:
+        return observed  # Earlier proposals did not record per-operation measurements.
+    if (not isinstance(sizes, dict) or not sizes
+            or sizes.keys() != {s.get("assigned_to") for s in observed}
+            or any(type(n) is not int or not 0 < n < 65536 for n in sizes.values())):
+        raise ValueError("Group measurements changed")
+    return [s if sizes[s["assigned_to"]] > 2000 else {k: v for k, v in s.items() if k != "suggestion"}
+            for s in observed]
+
+
+def specialist_input_sizes(groups, sources, route_graph):
+    """Count the fixed part only. No released dependency has been observed yet."""
+    from graph_routing import base_model_payload
+
+    targets = {}
+    for position, source in enumerate(sources, 1):
+        targets.setdefault(source.assigned_to, []).append(position)
+    if (not isinstance(groups, dict) or not groups or groups.keys() != targets.keys()
+            or not route_graph or None in targets):
+        raise HTTPException(409, "Review the current source assignments")
+    operations = {node["id"]: node for node in route_graph["tasks"] if node["action"] == "local"}
+    measured = {}
+    for target, positions in targets.items():
+        entry = groups[target]
+        if (target not in operations or not isinstance(entry, dict)
+                or set(entry) != {"positions", "bytes"} or canonical(entry["positions"]) != canonical(positions)
+                or type(entry["bytes"]) is not int or not 1 <= entry["bytes"] <= 32768):
+            raise HTTPException(409, "Review the current group measurements")
+        # Merging two nonempty JSON objects removes two braces and adds one comma.
+        base = base_model_payload(operations[target], [])
+        measured[target] = len(canonical(base).encode()) + entry["bytes"] - 1
+    return measured
+
+
 async def knowledge_prompt(upstream, headers, actor, workspace, root, version, prompt, *, grouped=False):
     result = await rpc(upstream, headers, "preview_objective_knowledge", {
         "p_workspace": str(workspace), "p_id": str(root), "p_version": version, "p_prompt": prompt,
@@ -487,7 +523,9 @@ async def knowledge_prompt(upstream, headers, actor, workspace, root, version, p
         # A matching digest alone cannot distinguish a current group-aware
         # response from an older database that expanded the root prompt.
         raise HTTPException(409, "Review the isolated evidence context again")
-    return context, result["digest"]
+    if "assigned_groups" in result and (not grouped or not isinstance(result["assigned_groups"], dict)):
+        raise HTTPException(409, "Unexpected evidence group measurements")
+    return context, result["digest"], result.get("assigned_groups")
 
 
 def hosted_payload(candidate):
@@ -823,7 +861,7 @@ def classify_blocker(reason):
                   "local_text_unavailable", "sandbox_unavailable"}:
         return "refresh_availability"
     if reason in {"operation_type_incompatible", "context_payload_exceeds_route_limit", "aggregate_output_exceeded",
-                  "evidence_payload_exceeds_route_limit",
+                  "evidence_payload_exceeds_route_limit", "specialist_evidence_exceeds_route_limit",
                   "artifact_storage_ceiling_exceeded", "required_work_depends_on_optional_output",
                   "required_local_evidence_graph_missing", "hosted_specialist_budget_exceeded"}:
         return "revise_contract"
@@ -1084,6 +1122,8 @@ def retained_compaction(workspace, root, version, plan):
         summary = {"groups": groups, "peak_group_bytes": max(g["estimated_bytes"] for g in groups)}
     elif record["method"] == "utf8_prefix_review_v1" and not record.get("groups"):
         from objective_intake import ReviewedExcerpt
+        if sources != scoped_range_suggestions(sources, plan.get("specialist_minimum_bytes")):
+            raise ValueError("Unexpected suggestion on a fitting group")
         measured = []
         ranges = []
         for position, source in enumerate(sources, 1):
@@ -1141,7 +1181,11 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
                 and not restriction_reason(capacity, "workflows"))
     agents = not restriction_reason(capacity, "agents")
     text_ready = enabled() and "local_chat" not in capacity["denied"]
-    plan = plan_tasks(intake, root, can_delegate=text_ready and agents and (not intake.interpretation_only or intake.continue_after_interpretation))
+    grouped = any(source.assigned_to for source in intake.sources)
+    # Assigned evidence must never fall back to direct execution. Retain
+    # its advisory graph even when the local model is unavailable.
+    plan = plan_tasks(intake, root, can_delegate=(text_ready or grouped) and agents
+                      and (not intake.interpretation_only or intake.continue_after_interpretation))
     if intake.interpretation_only:
         plan["interpretation_only"] = True
     plan["interpretation"] = grounded_interpretation(intake, plan["requirements"], plan["obligations"], answers)
@@ -1235,7 +1279,6 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
                                   "workflow": workflow, "approved_tools": tools_ready, "knowledge": False,
                                   "policy_revision": capacity["execution_policy"]["revision"]})
         return plan
-    grouped = any(source.assigned_to for source in intake.sources)
     if grouped and any(s.kind in EXTRACTION_KINDS for s in intake.sources) and restriction_reason(capacity, "media"):
         blockers.append("workspace_restricts_media")
     if grouped and not assigned_evidence_fits(intake.sources):
@@ -1314,9 +1357,15 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
     review_ranges = False
     if has_knowledge and (not blockers or offline_text_review):
         try:
-            measured_prompt, context_digest = await knowledge_prompt(
+            measured_prompt, context_digest, groups = await knowledge_prompt(
                 upstream, headers, actor, workspace, root, version, prompt, grouped=grouped,
             )
+            if groups is not None:
+                sizes = specialist_input_sizes(groups, intake.sources, route_graph)
+                plan["specialist_minimum_bytes"] = sizes
+                source_observations = scoped_range_suggestions(source_observations, sizes)
+                if any(size > 2000 for size in sizes.values()):
+                    blockers.append("specialist_evidence_exceeds_route_limit")
         except HTTPException as error:
             # A bounded SQL envelope can reject the full payload before it
             # is returned. Never shorten on permission, conflict or IO errors.
@@ -1425,10 +1474,13 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
                       else "unavailable")
     if not route_graph and any(item["state"] == "eligible" for item in hosted_routes):
         blockers = [reason for reason in blockers if reason not in {"no_eligible_local_route", "local_text_unavailable"}]
-    if has_knowledge and (review_ranges or "context_payload_exceeds_route_limit" in blockers
+    if has_knowledge and (review_ranges or "specialist_evidence_exceeds_route_limit" in blockers
+                          or "context_payload_exceeds_route_limit" in blockers
                           or "no_eligible_local_route" in blockers):
         excerpts = [row for row in source_observations if row.get("suggestion")]
-        if excerpts and (review_ranges or measured_context_overflow(routes, intake.ceilings.local_input_tokens)):
+        # Reducing a specialist's private group cannot shorten the coordinator.
+        if excerpts and ("specialist_evidence_exceeds_route_limit" in blockers or not grouped and (
+                review_ranges or measured_context_overflow(routes, intake.ceilings.local_input_tokens))):
             plan["compaction"] = {"method": "utf8_prefix_review_v1", "requires_revision": True,
                                   "digest": compaction_digest(workspace, root, version, excerpts),
                                   "alternatives": ["select_exact_ranges", "review_smaller_source_groups"]}
@@ -1572,10 +1624,16 @@ async def finalize_direct_route(upstream, headers, actor, body, intake_schema):
                 raise HTTPException(409, "Select current retrieval evidence")
         if await measure_uploads(upstream, headers, body.workspace_id, actor, intake.sources) != binding["plan"].get("media_inputs", []):
             raise HTTPException(409, "Uploaded bytes changed. Review a new objective proposal.")
-        measured_prompt, digest = await knowledge_prompt(
+        measured_prompt, digest, groups = await knowledge_prompt(
             upstream, headers, actor, body.workspace_id, body.id, binding["intake_version"], prompt,
             grouped=grouped,
         )
+        prior_sizes = binding["plan"].get("specialist_minimum_bytes")
+        if groups is not None or prior_sizes is not None:
+            sizes = specialist_input_sizes(groups, intake.sources, binding["plan"].get("route_graph"))
+            if (any(size > 2000 for size in sizes.values())
+                    or prior_sizes is not None and canonical(prior_sizes) != canonical(sizes)):
+                raise HTTPException(409, "Review the current specialist evidence sizes")
         if digest != binding["plan"].get("context_digest") or len(measured_prompt.encode()) > 2000:
             raise HTTPException(409, "The exact approved source context changed")
     hosted = (intake.privacy == "review_hosted" and not intake.sources and (

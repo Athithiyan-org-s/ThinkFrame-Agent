@@ -2677,3 +2677,22 @@ parallel saves recovered one revision. Two complete chunks and two
 reviewed ranges each reached separate assignments without starting jobs.
 The Windows x64 desktop debug build cross-compiled. Launch on Windows,
 the named Rust listener, mobile builds and hosted acceptance remain open.
+
+## PR #90 · Per-operation evidence budgets
+
+2026-12-27 · In Progress · AAI-02–06/08/09 · S2-03, S5-01/02, S7-01–04, S8-06
+
+Migration 19300 measures each serialized group by source position in the
+same private resolver used for authorization. Core combines that size with
+the graph prompt fields. The preview exposes only sizes and destinations
+through shared review notes. Missing, reordered or changed measurements
+for a previously measured launch require review. Older unmeasured plans
+still receive fresh checks when the resolver is available.
+
+Isolated PostgreSQL, PostgREST and Core preserved a 616-byte coordinator
+and a 1,373-byte specialist while an independent 2,432-byte specialist
+was reduced to 1,357 bytes by a confirmed revision. A second case retained
+two full chunks. A third retained both reviewed excerpts through separate
+group assignment. No job started. The 378-migration rehearsal passed all
+six rollback groups. These figures exclude future dependency releases.
+Final joins, native devices, GPU workers and hosted acceptance remain open.
