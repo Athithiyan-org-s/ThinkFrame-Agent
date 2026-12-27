@@ -977,11 +977,15 @@ class AAIExecutionEngine:
 
         dependencies = {step["id"]: step.get("depends_on", []) for step in plan.steps}
         edges = [(parent, child) for child, parents in dependencies.items() for parent in parents]
-        if (len(set(edges)) != len(edges) or plan.dependencies != dependencies
+        order = {key: i for i, key in enumerate(dependency_graph.topological_order)}
+        executable = {step["id"] for step in plan.steps if step.get("executable") is not False}
+        if (set(allocations) != executable
+                or len(order) != len(dependency_graph.topological_order) or order.keys() != dependencies.keys()
+                or len(set(edges)) != len(edges) or plan.dependencies != dependencies
                 or dependency_graph.plan_id != plan.plan_id
                 or dependency_graph.nodes != {step["id"]: step for step in plan.steps}
                 or sorted(dependency_graph.edges) != sorted(edges)
-                or any(parent not in dependencies for parent, _ in edges)
+                or any(parent not in order or order[parent] >= order[child] for parent, child in edges)
                 or budget.plan_id != plan.plan_id
                 or any(type(n) is not int or n < 0 for n in (
                     budget.total_tokens, budget.total_vram_mb, budget.allocated_tokens,

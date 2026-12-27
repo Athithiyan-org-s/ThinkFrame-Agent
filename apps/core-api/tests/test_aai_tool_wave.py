@@ -17,7 +17,8 @@ from objective_intake import SaveToolDraft, stored_intake
 @pytest.mark.parametrize("scenario", ["success", "before_write", "lost_reply", "partial", "text", "interpret",
                                       "report", "blocked", "missing_draft", "wrong_counts", "digests",
                                       "optional_denied", "revoked_before", "revoked_after",
-                                      "hashes_allowed", "hashes_denied"])
+                                      "hashes_allowed", "hashes_denied", "intent_foreign", "intent_invalid",
+                                      "intent_missing", "intent_rejected", "intent_count"])
 def test_tool_wave(monkeypatch, scenario):
     worker = uuid4()
     job = SimpleNamespace(id=uuid4(), workspace_id=uuid4(), actor_id=uuid4(), resource_id=uuid4(), fence=2)
@@ -99,6 +100,21 @@ def test_tool_wave(monkeypatch, scenario):
             assert p == binding
             row = dict(**ids, id=ids["objective_id"], job_id=str(job.id), worker_id=str(worker),
                        fence=2, objective_version=3, version=3, intake=intake, cancelled_at=None)
+        elif name == "record_intent_assessment":
+            if scenario == "intent_rejected":
+                return httpx.Response(403)
+            if scenario == "intent_invalid":
+                return httpx.Response(200, content=b"{")
+            if scenario == "intent_missing":
+                return httpx.Response(200, json={})
+            assert p["p_estimated_steps"] == len(intake["deliverables"])
+            assert p["p_complexity"] == ("complex" if report else "moderate")
+            row = dict(**ids, assessment_id=str(uuid4()), state="recorded",
+                       complexity=p["p_complexity"], estimated_steps=p["p_estimated_steps"])
+            if scenario == "intent_foreign":
+                row["objective_id"] = str(uuid4())
+            if scenario == "intent_count":
+                row["estimated_steps"] = float(p["p_estimated_steps"])
         elif name == "bind_aai_attempt":
             assert binding.items() <= p.items()
             row = dict(job=str(job.id), fence=2, plan=p["p_plan"], steps=len(intake["deliverables"]), width=p["p_width"])
@@ -162,7 +178,7 @@ def test_tool_wave(monkeypatch, scenario):
             row.update(budget_id=str(uuid4()), total_tokens=p["p_total_tokens"], total_vram_mb=p["p_total_vram_mb"])
         else:
             row.update({
-                "record_intent_assessment": {}, "aai_capacity_tick": {"ready": True},
+                "aai_capacity_tick": {"ready": True},
                 "validate_dependency_graph": {"valid": True},
                 "check_runtime_compatibility": {"compatible": True},
                 "record_plan_validation": dict(validation_id=str(uuid4()), valid=True),
@@ -176,6 +192,13 @@ def test_tool_wave(monkeypatch, scenario):
             rpc = AAIRPC(client, worker)
             return await make_aai_handler(client, {}, WorkerStore(rpc), worker, rpc)(job)
 
+    if scenario.startswith("intent_"):
+        code = "AAI_PLAN_RPC_REJECTED" if scenario == "intent_rejected" else "AAI_PLAN_UNCONFIRMED"
+        with pytest.raises(JobFailure, match=code) as caught:
+            asyncio.run(run())
+        assert not caught.value.retryable and calls[-1] == "record_intent_assessment"
+        assert not markers and not writes and not receipts and not artifacts
+        return
     if scenario in ("lost_reply", "missing_draft", "wrong_counts", "revoked_after"):
         code = "AAI_DISPATCH_UNCONFIRMED" if scenario != "missing_draft" else "AAI_STEP_UNCONFIRMED"
         with pytest.raises(JobFailure, match=code) as caught:

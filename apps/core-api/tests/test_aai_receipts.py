@@ -406,3 +406,28 @@ def test_receipts_use_monotonic_integer_milliseconds(monkeypatch):
     monkeypatch.setattr("aai_execution.monotonic_ns", lambda: next(ticks))
     asyncio.run(AAIExecutionEngine(ledger).execute_plan(plan, agents, graph, budget))
     assert ledger.records[0]["execution_time_ms"] == 6
+
+
+@pytest.mark.parametrize("fault", ["missing_agent", "missing_step", "duplicate_step", "foreign_step", "inverted"])
+def test_execution_rejects_incomplete_assignment_or_inconsistent_graph_before_fences(fault):
+    ledger = PartialLedger()
+    plan = replace(build(ledger, [requested("a"), requested("b"), requested("c", after=["a"])]),
+                   status=PlanStatus.validated)
+    graph, budget, agents = AAIOrchestrator(ledger)._build_execution_objects(plan)
+    if fault == "missing_agent":
+        agents.pop()
+    else:
+        order = {"missing_step": ["a", "c"], "duplicate_step": ["a", "b", "b", "c"],
+                 "foreign_step": ["a", "d", "c"], "inverted": ["c", "a", "b"]}[fault]
+        graph = replace(graph, topological_order=order)
+    with pytest.raises(ValueError, match="graph or budget"):
+        asyncio.run(AAIExecutionEngine(ledger).execute_plan(plan, agents, graph, budget))
+    assert not ledger.reservations and not ledger.events and not ledger.drafts
+
+
+@pytest.mark.parametrize("deps", [{}, {"a": [], "b": ["a", "a"]}])
+def test_plan_validation_rejects_invalid_edges_before_remote_checks(deps):
+    from aai_pipeline import PlanValidator
+    plan = SimpleNamespace(steps=[dict(id=k, depends_on=v) for k, v in deps.items()], dependencies=deps)
+    result = asyncio.run(PlanValidator(None).validate(plan))
+    assert not result["valid"] and result["errors"] == ["Invalid dependency references"]

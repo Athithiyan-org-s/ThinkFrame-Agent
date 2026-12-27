@@ -44,6 +44,11 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Worker planning evidence.** Explicit
+sandbox objectives use the requested operations and graph shape to
+assess intent. Workers stop before tool dispatch on missing planning
+evidence or incomplete assignment. See [worker checks](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--worker-planning-evidence).
+
 **2026-12-27 · In Progress · Attempt timing.** The five objective
 review screens show recorded time per agent and the longest completed
 required path separately from elapsed time. See [evidence and limits](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--attempt-timing).

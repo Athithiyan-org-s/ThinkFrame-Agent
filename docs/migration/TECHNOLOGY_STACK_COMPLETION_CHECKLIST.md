@@ -2323,3 +2323,22 @@ the narrow React panel and desktop controls using Core API output with
 simulated storage and transport. Each exercise made three objective reads
 and no writes. Tree-sitter parsed Swift, Kotlin and Rust. Native builds,
 device checks and live measurements remain open.
+
+## PR #90 · Worker planning evidence
+
+2026-12-27 · In Progress · AAI-02–07 · S5-01, S5-02, S5-05
+
+Worker preparation checks the retained objective and integration scope,
+then requires a recorded intent assessment for the same workspace, actor,
+objective, complexity and step count. A preview still works without the
+privileged write. A single explicit operation is simple. A fork or join
+is complex. Other multi-step plans are moderate. These labels confer no
+permission or extra slots. Unsupported optional outputs do not turn
+instruction keywords into new required capabilities.
+
+Empty plans and repeated dependencies fail local validation. Execution
+checks every runnable assignment and the supplied topological order
+before acquiring any capability fence. Simulated worker cases cover
+missing, malformed, rejected, foreign and mistyped assessment responses
+with no tool writes. Core API passed 1,381 tests and 34 subtests with
+Chromium enabled and 10 warnings. Hosted worker acceptance remains open.

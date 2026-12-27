@@ -149,3 +149,60 @@ def test_worker_validation_receipt_required(changed):
             asyncio.run(call)
     else:
         asyncio.run(call)
+
+
+@pytest.mark.parametrize("fault", ["actor", "workspace", "execution_scope", "no_outputs"])
+def test_worker_does_not_infer_tool_authority_or_cross_scope(fault):
+    scope = SimpleNamespace(workspace=uuid4(), actor=uuid4())
+    objective = SimpleNamespace(workspace_id=str(scope.workspace), actor_id=str(scope.actor),
+                                intake={"instructions": "search and process data"})
+    if fault == "actor":
+        objective.actor_id = str(uuid4())
+    if fault == "workspace":
+        objective.workspace_id = str(uuid4())
+    args = (str(scope.workspace), str(scope.actor))
+    if fault == "execution_scope":
+        scope.workspace = uuid4()
+    worker = AAIOrchestrator(scope, require_persistence=True)
+    if fault == "no_outputs":
+        result = asyncio.run(worker.prepare_execution(objective, *args))
+        assert result == {"status": "limited", "reason": "tool_review_required"}
+    else:
+        with pytest.raises(PlanReceiptError, match="AAI_OBJECTIVE_SCOPE_MISMATCH"):
+            asyncio.run(worker.prepare_execution(objective, *args))
+
+
+@pytest.mark.parametrize(("parents", "complexity"), [
+    ([[]], "simple"), ([[], []], "moderate"), ([[], ["a"]], "moderate"),
+    ([[], ["a"], ["a"]], "complex"), ([[], [], ["a", "b"]], "complex"),
+])
+def test_explicit_tool_preview_uses_structure_without_privileged_persistence(parents, complexity):
+    async def denied(**fields):
+        raise PermissionError()
+
+    scope = SimpleNamespace(record_intent_assessment=denied)
+    objective = SimpleNamespace(id=str(uuid4()), workspace_id=str(uuid4()), actor_id=str(uuid4()),
+                                objective_text="analyze implement debug design")
+    outputs = [dict(id=key, after=after, required=True, operation=dict(action="tool", tool="text_stats"))
+               for key, after in zip("abc", parents)]
+    context, intent = asyncio.run(AAIOrchestrator(scope)._assess_intent(objective, outputs))
+    assert not context and intent.complexity.value == complexity
+    assert intent.required_capabilities == ["text_stats"] and intent.estimated_steps == len(outputs)
+    assert intent.estimated_tokens == intent.estimated_vram_mb == 0
+
+
+def test_optional_unbound_output_does_not_add_inferred_required_tools():
+    async def record(**params):
+        assert params["required_capabilities"] == ["sha256"]
+        return dict(state="recorded", assessment_id=str(uuid4()), workspace_id=objective.workspace_id,
+                    actor_id=objective.actor_id, objective_id=objective.id,
+                    estimated_steps=2, complexity="moderate")
+
+    scope = SimpleNamespace(record_intent_assessment=record)
+    objective = SimpleNamespace(id=str(uuid4()), workspace_id=str(uuid4()), actor_id=str(uuid4()),
+                                objective_text="research code, write report and generate video")
+    outputs = [dict(id="a", after=[], required=True, operation=dict(action="tool", tool="sha256")),
+               dict(id="b", after=[], required=False)]
+    worker = AAIOrchestrator(scope, require_persistence=True)
+    _, intent = asyncio.run(worker._assess_intent(objective, outputs))
+    assert intent.required_capabilities == ["sha256"] and intent.estimated_tokens == 0

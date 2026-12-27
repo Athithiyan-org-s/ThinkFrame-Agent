@@ -157,6 +157,19 @@ class IntentAssessor:
             reasoning=f"Heuristic assessment based on objective text analysis",
         )
 
+    @staticmethod
+    def tool_complexity(outputs: list[dict]) -> IntentComplexity:
+        """Classify coordination in the reviewed DAG independently of prompt wording."""
+        if len(outputs) == 1:
+            return IntentComplexity.simple
+        parents = set()
+        for output in outputs:
+            after = output["after"]
+            if len(after) > 1 or parents.intersection(after):
+                return IntentComplexity.complex  # fan-in or fan-out
+            parents.update(after)
+        return IntentComplexity.moderate
+
     def _heuristic_complexity(self, text: str) -> IntentComplexity:
         """Heuristic complexity assessment based on keywords."""
         text_lower = text.lower()
@@ -435,7 +448,8 @@ class PlanValidator:
         from graphlib import CycleError, TopologicalSorter
 
         ids = [step["id"] for step in plan.steps]
-        if (len(ids) != len(set(ids)) or set(ids) != set(plan.dependencies)
+        if (not ids or len(ids) != len(set(ids)) or set(ids) != set(plan.dependencies)
+                or any(len(parents) != len(set(parents)) for parents in plan.dependencies.values())
                 or any(step.get("depends_on", []) != plan.dependencies[step["id"]]
                        for step in plan.steps)
                 or any(dep not in plan.dependencies
@@ -822,7 +836,13 @@ class AAIOrchestrator:
         bundle carries authoritative validation errors. No bundle fabricates an
         executable plan.
         """
+        scope = (workspace_id, actor_id)
+        if (scope != (objective.workspace_id, objective.actor_id)
+                or scope != (str(self._integrations.workspace), str(self._integrations.actor))):
+            raise PlanReceiptError("AAI_OBJECTIVE_SCOPE_MISMATCH")
         deliverables = self._extract_deliverables(objective)
+        if not deliverables:
+            return {"status": "limited", "reason": "tool_review_required"}
         context, intent = await self._assess_intent(objective, deliverables)
 
         plan = await self._plan_builder.build_plan(
@@ -876,10 +896,11 @@ class AAIOrchestrator:
     async def _assess_intent(self, objective, outputs):
         """Keep saved tool inputs independent of personal memory and keyword inference."""
         context = []
-        if outputs and all((item.get("operation") or {}).get("action") == "tool" for item in outputs):
-            names = list(dict.fromkeys(item["operation"]["tool"] for item in outputs if item["required"]))
+        required = [item for item in outputs if item["required"]]
+        if required and all((item.get("operation") or {}).get("action") == "tool" for item in required):
+            names = list(dict.fromkeys(item["operation"]["tool"] for item in required))
             intent = IntentAssessment(
-                complexity=self._intent_assessor._heuristic_complexity(objective.objective_text),
+                complexity=self._intent_assessor.tool_complexity(outputs),
                 required_capabilities=names, estimated_steps=len(outputs),
                 estimated_tokens=0, estimated_vram_mb=0, confidence=1.0,
                 reasoning="Explicit tool inputs and dependency order from saved objective.",
@@ -887,7 +908,7 @@ class AAIOrchestrator:
         else:
             intent = await self._intent_assessor.assess(objective.objective_text, context)
         try:
-            await self._integrations.record_intent_assessment(
+            receipt = await self._integrations.record_intent_assessment(
                 objective_id=str(objective.id),
                 complexity=getattr(intent.complexity, "value", str(intent.complexity)),
                 required_capabilities=intent.required_capabilities,
@@ -897,8 +918,18 @@ class AAIOrchestrator:
                 confidence=intent.confidence,
                 reasoning=intent.reasoning,
             )
+            self._plan_persistence._confirm(
+                receipt, "assessment_id", workspace_id=objective.workspace_id, actor_id=objective.actor_id,
+                objective_id=str(objective.id), complexity=intent.complexity.value,
+                estimated_steps=intent.estimated_steps,
+            )
+        except (ValueError, RecursionError):
+            if self._plan_persistence.required:
+                raise PlanReceiptError("AAI_INVALID_ASSESSMENT") from None
         except Exception:
-            pass
+            # Only the caller-scoped preview can proceed without a service-role write.
+            if self._plan_persistence.required:
+                raise
         return context, intent
 
     async def _record_plan_validation(self, plan, validation) -> None:
