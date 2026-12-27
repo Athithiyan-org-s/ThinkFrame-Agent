@@ -31,12 +31,13 @@ Cross-phase requirement: [ADR-009](architecture/adr/ADR-009-autonomous-adaptive-
 - Phase 20 — Native clients: Tauri/TypeScript/Rust desktop; Swift/SwiftUI Apple; Kotlin/Jetpack Compose Android; versioned API and actual platform builds.
 - Phase 21 — Production and security: Docker, Terraform/HCL, Bash/YAML and GitHub Actions; all mandatory layers verified, security/performance/restore and approved rollout.
 
-### Phase 03 · In Progress · 2026-12-26
+### Phase 03 · In Progress · 2026-12-27
 
-[Pending migration staging](DATABASE_MIGRATIONS.md#preparing-pending-migrations-for-an-existing-project)
-on PR #90 matches recorded versions, names and SQL digests before preparing
-the remaining sequence. The connected project matched 16 records and has
-354 pending sources at the last recorded check. Target rehearsal and production rollout remain open.
+The [isolated upgrade rehearsal](DATABASE_MIGRATIONS.md#isolated-upgrade-rehearsal)
+on PR #90 reconstructed the 16 recorded migrations, applied the 354 pending
+sources from the December 26 inventory and then applied graph receipts.
+All 371 history rows reconciled after reopening the database. Hosted
+acceptance and production rollout remain open.
 
 ## MVP and final target
 

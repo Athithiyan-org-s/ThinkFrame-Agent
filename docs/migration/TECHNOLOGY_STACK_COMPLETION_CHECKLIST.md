@@ -30,6 +30,15 @@ history, preserves both 66000 identities and omits confirmed records and seeds.
 See the [procedure and observed prerequisites](../DATABASE_MIGRATIONS.md#preparing-pending-migrations-for-an-existing-project).
 Hosted rehearsal, tenant isolation acceptance and rollout remain open.
 
+### S2-03 and S8-06 · Isolated upgrade rehearsal
+
+2026-12-27 · PR #90 · In Progress. [Rehearsal procedure and results](../DATABASE_MIGRATIONS.md#isolated-upgrade-rehearsal).
+`scripts/rehearsal/replay.mjs` upgraded an in-memory PostgreSQL 17.5
+snapshot from 16 to 370 records, then applied graph receipts. All 371
+versions, names and SQL digests reconciled after reopening. Two synthetic
+owners retained their separate workspaces. Managed services used fixtures.
+Hosted acceptance, real data recovery and rollout remain open.
+
 ### Worker host capacity
 
 2026-12-26 · PR #90 · In Progress · AAI-03/05/07/08/09

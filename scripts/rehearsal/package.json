@@ -1,0 +1,7 @@
+{
+  "name": "thinkframe-isolated-rehearsal",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "dependencies": { "@electric-sql/pglite": "0.3.14" }
+}

@@ -58,6 +58,56 @@ Keep the coordinated step output and worker upgrade together. Drain workers
 before changing the draft receipt contract in `20261216018400`. The offline
 inventory establishes history coverage only. No hosted SQL was applied.
 
+## Isolated upgrade rehearsal
+
+On 2026-12-27, PR #90 at `2d0b2a3f` passed the following sequence in
+PostgreSQL 17.5 (PGlite 0.3.14 with pgvector). The goal was to apply every
+pending migration in order, retain existing workspace ownership, then reopen
+the database and verify a complete history with zero outstanding files.
+
+| Step | Applied | Last version | Total recorded |
+| --- | ---: | --- | ---: |
+| Reconstruct the documented baseline | 16 | `20261202162929` | 16 |
+| Install prerequisites | 339 | `20261216017000` | 355 |
+| Finish the original 354 pending migrations | 15 | `20261216018500` | 370 |
+| Add graph receipts from the current branch | 1 | `20261216018600` | 371 |
+
+Run from the checkout root with Node 22+ and Python 3.11+ on PATH as `python`.
+
+```sh
+npm ci --prefix scripts/rehearsal --ignore-scripts --no-audit --no-fund
+node scripts/rehearsal/replay.mjs
+```
+
+The runner accepts no target or connection string. It uses an in-memory
+database and temporary staging directories. It provisions two synthetic
+owners at the baseline and reopens that snapshot before the upgrade.
+It runs each staged file unchanged, records the SQL as one history entry
+after success and stops on the first error. At each boundary it reads back
+versions, names and normalized digests, checks the two collision identities
+against the execution manifest and stages only the remainder. It uses the
+existing offline repairs. No historical migration was edited.
+
+After reopening the final snapshot, all 371 history rows reconciled. Both
+owners retained their profiles and active memberships. Each authenticated
+owner could read only their own workspace. The catalog contained 233 public
+and private tables, 124 policies and no invalid indexes. The output and
+dispatch triggers were enabled, and graph receipt execution remained
+restricted to the service role among the three application roles.
+`knowledge_document_retention_bound` was the sole unvalidated constraint,
+as declared by `20261215002400`. Existing document data still needs review
+before any future validation on a populated target.
+
+The staged inventory SHA-256 was
+`0e54f9526b1d3aabc83f13993995c7d757b7e6272dd607451b7f19259e307ab2`.
+It covers the ordered lines of each staged SHA-256, two spaces, filename and LF.
+
+This rehearsal uses local SQL fixtures for Auth, Storage, Vault and pgcrypto.
+It does not exercise real secret operations, managed extension installation,
+hosted privileges or production data. No hosted history was refreshed and
+no production database was contacted. Keep the separate target review,
+worker drain and rollout gates above.
+
 ## Hosted deployment record
 
 The hosted project was inspected before DDL: no public application tables and no migration history. Applied:
