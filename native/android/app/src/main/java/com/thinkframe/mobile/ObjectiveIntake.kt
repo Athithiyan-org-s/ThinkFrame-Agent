@@ -17,6 +17,20 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+@Composable
+internal fun SourceReferences(lines: JSONArray?) {
+    if (lines == null || lines.length() == 0) return
+    var expanded by remember(lines) { mutableStateOf(false) }
+    TextButton(onClick = { expanded = !expanded }) {
+        Text(if (expanded) "Hide source references" else "Source references")
+    }
+    if (expanded) {
+        for (i in 0 until lines.length()) {
+            SelectionContainer { Text(lines.getString(i)) }
+        }
+    }
+}
+
 private fun JSONArray?.objects(): List<JSONObject> =
     if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }
 
@@ -770,6 +784,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                     Text(retained.getString("synthesis_notice"))
                     if (retained.has("synthesis_output")) {
                         SelectionContainer { Text(retained.getString("synthesis_output")) }
+                        SourceReferences(retained.optJSONArray("citation_review"))
                     }
                 }
                 val output = retained.optString("sandbox_output")

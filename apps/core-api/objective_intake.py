@@ -918,6 +918,8 @@ async def attach_synthesis(view, upstream, headers, body, actor):
             message += " · Missing citations for " + ", ".join(missing)
         if any("manifest" not in part for part in parts):
             message += " · Release manifest incomplete"
+        if graph.get("citation_review"):
+            view["citation_review"] = graph["citation_review"]
         view["synthesis_notice"] = message
         view["synthesis_output"] = "".join(part["text"] for part in parts)
     except (HTTPException, TimeoutError, httpx.HTTPError, KeyError, TypeError, ValueError):
@@ -1343,7 +1345,7 @@ def project(row, *, actor, workspace, objective_id):
     ):
         raise HTTPException(502, "Objective response scope changed")
     row = {k: v for k, v in row.items() if k not in ("sandbox_output", "sandbox_notice", "synthesis_output", "synthesis_notice",
-                                                        "studio_copy", "studio_notice", "summary_revision")}
+                                                        "studio_copy", "studio_notice", "summary_revision", "citation_review")}
     raw = row.get("intake")
     if raw is None:
         return row

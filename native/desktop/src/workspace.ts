@@ -27,6 +27,16 @@ let actor="",busy=false;
 function text(parent:HTMLElement,value:string,tag="p"){
   const el=document.createElement(tag);el.textContent=value;parent.append(el);return el;
 }
+function sourceReferences(parent:HTMLElement,lines?:string[]){
+  if(!lines?.length)return;
+  const panel=document.createElement("details");
+  text(panel,"Source references","summary");
+  text(panel,lines[0]);
+  const list=document.createElement("ul");
+  for(const line of lines.slice(1))text(list,line,"li");
+  panel.append(list);
+  parent.append(panel);
+}
 function field(label:string,initial="",multi=false){
   const input=multi?document.createElement("textarea"):document.createElement("input");
   input.value=initial;input.autocomplete="off";input.spellcheck=false;
@@ -613,7 +623,10 @@ function objectiveIntake(){
     if(result.execution?.state==="succeeded"){
       if(result.synthesis_notice){
         text(view,result.synthesis_notice);
-        if(result.synthesis_output)text(view,result.synthesis_output,"pre");
+        if(result.synthesis_output){
+          text(view,result.synthesis_output,"pre");
+          sourceReferences(view,result.citation_review);
+        }
       }
       if(result.sandbox_output){
         text(view,"Sandbox result","h4");
@@ -1424,7 +1437,8 @@ function routes(){
     if(report.execution_history_erased===true)text(output,"Some retained attempts were erased. Historical states do not establish current execution or released evidence.");
     if(report.omitted_work===true)text(output,"Some original work was omitted or unavailable.");
     if(report.synthesis_history_unavailable===true)text(output,"Prior release unavailable. Continuation blocked.");
-    if(report.missing_citations?.length)text(output,"Missing source citations · "+report.missing_citations.join(", "));
+    if(report.citation_review?.length)sourceReferences(output,report.citation_review);
+    else if(report.missing_citations?.length)text(output,"Missing source citations · "+report.missing_citations.join(", "));
     for(const part of report.synthesis_parts??[]){
       if(part.manifest_digest)text(output,"Manifest SHA-256 "+part.manifest_digest);
       text(output,part.node+" · "+part.finish_reason+" · "+part.prompt_tokens+" input and "+part.completion_tokens+" output tokens","h4");

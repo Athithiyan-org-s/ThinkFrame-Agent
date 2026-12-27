@@ -312,6 +312,54 @@ def validated_synthesis(result, nodes, root):
     return parts
 
 
+SOURCE_REFERENCE = re.compile(
+    r"(?<![a-z0-9_-])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![a-z0-9_-])"
+)
+
+
+def citation_review(report, parts):
+    """Summarize identifiers in verified release manifests without retrieving private inputs."""
+    report.pop("citation_review", None)
+    if (not parts or report.get("objective_state") not in ("completed", "partially_completed")
+            or report.get("execution_history_erased") or report.get("synthesis_history_unavailable")):
+        return
+    references = {}
+    for number, part in enumerate(parts, 1):
+        if "manifest" not in part:
+            continue
+        sources = part["manifest"].get("sources")
+        if not isinstance(sources, list) or not 1 <= len(sources) <= MAX_DEPENDENCIES:
+            raise ValueError("Invalid synthesis sources")
+        for source in sources:
+            identity = source.get("id") if isinstance(source, dict) else None
+            if not isinstance(identity, str) or not SOURCE_REFERENCE.fullmatch(identity):
+                raise ValueError("Invalid synthesis source ID")
+            numbers = references.setdefault(identity, [])
+            if numbers and numbers[-1] == number:
+                raise ValueError("Duplicate synthesis source")
+            numbers.append(number)
+    if not references:
+        return
+
+    answer = "".join(part["text"] for part in parts).lower()
+    present = set(SOURCE_REFERENCE.findall(answer))
+    missing = [identity for identity in references if identity not in present]
+    retained = report.get("missing_citations", [])
+    if not isinstance(retained, list) or any(key not in missing for key in retained):
+        raise ValueError("Citation receipt disagrees with answer")
+    if missing:
+        report.update(objective_state="partially_completed", missing_citations=missing)
+    lines = [f"{len(references) - len(missing)} of {len(references)} registered source IDs appear in the answer. "
+             "This checks references only. Review the evidence before relying on a claim."]
+    if any("manifest" not in part for part in parts):
+        lines.append("Some answer parts lack a release manifest. Their source lists are unavailable.")
+    for identity, numbers in references.items():
+        label = "Present" if identity in present else "Missing"
+        scope = "part" if len(numbers) == 1 else "parts"
+        lines.append(f"{label} · {identity} · supplied to {scope} " + ", ".join(map(str, numbers)))
+    report["citation_review"] = lines
+
+
 def validate_snapshot(result, workspace, actor, root):
     if (result.get("workspace_id"), result.get("actor_id"), result.get("id")) != (
             str(workspace), str(actor), str(root)):
@@ -342,6 +390,8 @@ def validate_snapshot(result, workspace, actor, root):
                 and result["final_node_id"] != nodes[-1]["id"]):
             raise ValueError()
         parts = validated_synthesis(result, nodes, root)
+        result = dict(result)
+        citation_review(result, parts)
         projected = [execution_projection(node, bound=result["state"] == "bound") for node in nodes]
         for node in projected:
             for field in ("join_bytes", "join_notice", "join_overflow"):

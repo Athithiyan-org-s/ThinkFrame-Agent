@@ -1401,3 +1401,12 @@ Studio PDF export handles the line mapping arrows in saved comparisons
 using the built-in symbol fonts. Text wraps to the measured page width
 and retains repeated spaces. Choose DOCX for scripts outside the
 supported fonts. No font download or external conversion is required.
+
+## 2026-12-28 · PR #90 · Source references across continued answers
+
+In Progress · AAI-04–09 · Phases 05, 08, 10, 12–14, 19–21.
+Open Source references in objective or graph review to see the retained
+parts that received each registered source ID. A missing reference from
+an earlier part keeps the result partial. IDs may span parts. A match
+checks the identifier only and cannot establish support for a claim.
+No source text is fetched. Erased history gets no new reference list.

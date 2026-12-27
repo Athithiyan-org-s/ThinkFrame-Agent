@@ -2,6 +2,15 @@
 
 import { useEffect, useRef, useState } from 'react';
 
+export function SourceReferences({ lines }: { lines?: string[] }) {
+  if (!lines?.length) return null;
+  return <details style={{ overflowWrap: 'anywhere' }}>
+    <summary>Source references</summary>
+    <p>{lines[0]}</p>
+    <ul>{lines.slice(1).map(line => <li key={line}>{line}</li>)}</ul>
+  </details>;
+}
+
 type Source = { retrieval?: object; kind: string; id: string; version: string; digest: string; ordinal?: number };
 type EvidenceReview = {
   sources: { label: string; selected: string }[];
@@ -41,6 +50,7 @@ type Intake = {
   studio_notice?: string;
   synthesis_notice?: string;
   synthesis_output?: string;
+  citation_review?: string[];
   sandbox_output?: string;
   sandbox_notice?: string;
   execution?: { id: string; state: string; cancellation_requested?: boolean; graph_open?: boolean; graph_revision?: number; graph_active?: number } | null;
@@ -489,6 +499,7 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
       {open.execution?.state === 'succeeded' && open.synthesis_notice && <section>
         <p role="status">{open.synthesis_notice}</p>
         {open.synthesis_output && <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{open.synthesis_output}</div>}
+        {open.synthesis_output && <SourceReferences lines={open.citation_review} />}
       </section>}
       {open.execution?.state === 'succeeded' && (open.sandbox_output
         ? <section><h4>Sandbox result</h4><pre>{open.sandbox_output}</pre></section>

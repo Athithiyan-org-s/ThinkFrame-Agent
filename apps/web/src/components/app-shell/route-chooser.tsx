@@ -5,7 +5,7 @@ import NeuralExecutionStatus from './neural-execution-status';
 import { type NeuralExecutionFacts } from '@/lib/workflows';
 import RootResourcePanel from './root-resource-panel';
 import GraphAdaptationPanel from './graph-adaptation-panel';
-import ObjectiveIntakePanel from './objective-intake-panel';
+import ObjectiveIntakePanel, { SourceReferences } from './objective-intake-panel';
 
 type Item = {
   provider: string;
@@ -126,6 +126,7 @@ type Report = {
   synthesis_output_limited?: boolean;
   synthesis_history_unavailable?: boolean;
   missing_citations?: string[];
+  citation_review?: string[];
   synthesis_parts?: {manifest_digest?:string;node:string;job_id:string;text:string;finish_reason:string;prompt_tokens:number;completion_tokens:number}[];
   nodes?: GraphNode[];
   routes?: Item[];
@@ -595,7 +596,8 @@ export default function RouteChooser({ workspace }: { workspace: string }) {
           {report.execution_history_erased && <p>Some retained attempts were erased. Their historical states do not establish current execution or released evidence.</p>}
           {report.omitted_work && <p>Some original work was omitted or unavailable.</p>}
           {report.synthesis_history_unavailable && <p role="alert">A prior release is unavailable. Continuation is blocked.</p>}
-          {!!report.missing_citations?.length && <p>Missing source citations · {report.missing_citations.join(', ')}</p>}
+          <SourceReferences lines={report.citation_review} />
+          {!report.citation_review?.length && !!report.missing_citations?.length && <p>Missing source citations · {report.missing_citations.join(', ')}</p>}
           {report.synthesis_parts?.map((part, index) => (
             <details key={part.job_id}>
               <summary>Part {index + 1} · {part.node} · {part.finish_reason} · {part.prompt_tokens} input and {part.completion_tokens} output tokens</summary>

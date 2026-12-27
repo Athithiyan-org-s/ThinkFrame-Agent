@@ -120,6 +120,16 @@ def record(value: object) -> dict:
     return value
 
 
+def citation_section(report):
+    lines = report.get("citation_review")
+    if not lines:
+        return ""
+    if not isinstance(lines, list) or len(lines) > 114 or any(not isinstance(line, str) for line in lines):
+        bad_core()
+    return ('<details><summary>Source references</summary><p>' + e(lines[0]) + '</p>'
+            + listing([e(line) for line in lines[1:]]) + '</details>')
+
+
 def deliverable_review(value, workspace, actor, objective, version):
     page = record(value)
     scope = (workspace, actor, objective)
@@ -2532,6 +2542,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 content += '<p role="status">' + e(result['synthesis_notice']) + '</p>'
                 if result.get('synthesis_output'):
                     content += '<pre>' + e(result['synthesis_output']) + '</pre>'
+                    content += citation_section(result)
             if result.get('sandbox_output'):
                 content += '<h3>Sandbox result</h3><pre>' + e(result['sandbox_output']) + '</pre>'
             elif result.get('sandbox_notice'):
@@ -3021,7 +3032,8 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 content+='<p>Some original work was omitted or unavailable.</p>'
             if result.get('synthesis_history_unavailable'):
                 content+='<p>Prior release unavailable. Continuation blocked.</p>'
-            if result.get('missing_citations'):
+            content += citation_section(result)
+            if result.get('missing_citations') and not result.get('citation_review'):
                 content+='<p>Missing source citations · '+e(', '.join(result['missing_citations']))+'</p>'
             for part in rows(result.get('synthesis_parts',[]),8):
                 if part.get('manifest_digest'):

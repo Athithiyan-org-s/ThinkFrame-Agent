@@ -142,6 +142,7 @@ private struct RouteReport: Decodable {
         let prompt_tokens, completion_tokens: Int
     }
     let missing_citations: [String]?
+    let citation_review: [String]?
     let synthesis_parts: [SynthesisPart]?
     let synthesis_history_unavailable: Bool?
     let execution_history_erased, omitted_work, synthesis_output_limited: Bool?
@@ -290,7 +291,8 @@ struct ObjectiveRouting: View {
                         if snapshot.execution_history_erased==true { Text("Some retained attempts were erased. Historical states do not establish current execution or released evidence.") }
                         if snapshot.omitted_work==true { Text("Some original work was omitted or unavailable.") }
                         if snapshot.synthesis_history_unavailable==true { Text("Prior release unavailable. Continuation blocked.") }
-                        if let missing=snapshot.missing_citations, !missing.isEmpty {
+                        SourceReferences(lines: snapshot.citation_review)
+                        if snapshot.citation_review == nil, let missing=snapshot.missing_citations, !missing.isEmpty {
                             Text("Missing source citations · "+missing.joined(separator:", "))
                         }
                         ForEach(snapshot.synthesis_parts ?? [],id:\.job_id) { part in

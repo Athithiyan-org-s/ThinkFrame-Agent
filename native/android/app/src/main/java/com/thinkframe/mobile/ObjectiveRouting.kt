@@ -182,8 +182,9 @@ fun ObjectiveRouting(api:NativeApi, workspace:String, back:()->Unit) {
                     report=result
                     notice="Graph authorization state refreshed from the server."
                 }
-            }catch(e:CancellationException){throw e}
-            catch(_:Exception){
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
                 val currentActor=try{api.approvalIdentity()}catch(e:CancellationException){throw e}catch(_:Exception){null}
                 currentCoroutineContext().ensureActive()
                 if(currentRequestOwner===requestOwner){
@@ -335,8 +336,9 @@ fun ObjectiveRouting(api:NativeApi, workspace:String, back:()->Unit) {
                     require(result.optString("decision")==digest)
                     notice=id+" · "+result.optString("state")+". Open run history for activity and cancellation."
                 }
-            }catch(e:CancellationException){throw e}
-            catch(_:Exception){if(currentRequestOwner===requestOwner)notice="Route unavailable or changed. Read history before resubmitting."}
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {if(currentRequestOwner===requestOwner)notice="Route unavailable or changed. Read history before resubmitting."}
             finally{if(currentRequestOwner===requestOwner)busy=false}
         }
     }
@@ -403,7 +405,8 @@ fun ObjectiveRouting(api:NativeApi, workspace:String, back:()->Unit) {
                 if(view.optBoolean("execution_history_erased"))Text("Some retained attempts were erased. Historical states do not establish current execution or released evidence.")
                 if(view.optBoolean("omitted_work"))Text("Some original work was omitted or unavailable.")
                 if(view.optBoolean("synthesis_history_unavailable"))Text("Prior release unavailable. Continuation blocked.")
-                view.optJSONArray("missing_citations")?.let { ids ->
+                SourceReferences(view.optJSONArray("citation_review"))
+                if (view.isNull("citation_review")) view.optJSONArray("missing_citations")?.let { ids ->
                     if(ids.length()>0) Text("Missing source citations · "+ids.join(", "))
                 }
                 view.optJSONArray("synthesis_parts")?.let { parts ->

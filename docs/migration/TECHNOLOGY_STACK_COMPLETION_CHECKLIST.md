@@ -2886,3 +2886,13 @@ layout whitespace, including line change arrows. Tests covered measured
 widths, literal spacing, page limits, foreign workspace denial, stale
 revisions and the Tamil DOCX fallback. Desktop builds, Core, web and
 Swift/Kotlin syntax checks passed. Native file pickers need device checks.
+
+## 2026-12-28 · S2-03, S5-01/02, S7-01–04, S8-06 · Continuation citations
+
+Forward migration 20261216019600 extends private graph review. Core
+also checks the IDs against the verified parts before presenting them.
+Six local PostgreSQL scenarios used fixture upstream graph data and
+actual retained release receipts. They covered earlier and later gaps,
+embedded and split IDs, both missing, and erased history. Local Core,
+web, TypeScript, desktop and mobile syntax checks passed. No hosted
+migration was applied. Device and live inference acceptance remain open.

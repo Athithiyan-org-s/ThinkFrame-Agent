@@ -137,6 +137,20 @@ private struct ObjectiveDispatch: Decodable {
     var active: Bool { ["queued", "running"].contains(state) }
 }
 
+struct SourceReferences: View {
+    let lines: [String]?
+
+    var body: some View {
+        if let lines, !lines.isEmpty {
+            DisclosureGroup("Source references") {
+                ForEach(lines.indices, id: \.self) { index in
+                    Text(verbatim: lines[index]).textSelection(.enabled)
+                }
+            }
+        }
+    }
+}
+
 private struct IntakeSnapshot: Decodable {
     struct Intake: Decodable {
         struct Missing: Decodable, Identifiable { let id, question: String }
@@ -195,6 +209,7 @@ private struct IntakeSnapshot: Decodable {
     let execution: Job?
     let sandbox_output, sandbox_notice: String?
     let synthesis_output, synthesis_notice: String?
+    let citation_review: [String]?
     struct StudioCopy: Decodable {
         let id: UUID
         let title, digest: String
@@ -636,6 +651,7 @@ struct ObjectiveIntake: View {
                         Text(verbatim: message).font(.headline)
                         if let answer = view.synthesis_output {
                             Text(verbatim: answer).textSelection(.enabled)
+                            SourceReferences(lines: view.citation_review)
                         }
                     }
                     if let output = view.sandbox_output {
