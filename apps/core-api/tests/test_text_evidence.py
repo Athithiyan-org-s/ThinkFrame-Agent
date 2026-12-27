@@ -124,3 +124,9 @@ def test_render_receipt_checks_design_palette():
     design["palette"][1][0] = 9
     with pytest.raises(ValueError):
         verify_tool_result("render_media", data, json.dumps(design))
+
+
+@pytest.mark.parametrize("source", ['{"a":1e999}', '{"a":NaN}', '{"a":2,"a":3}', '{"a":{"n":1,"n":2}}'])
+def test_ambiguous_json_cannot_confirm_fields(source):
+    with pytest.raises(ValueError):
+        verify_tool_result("json_keys", {"keys": ["a"]}, source)

@@ -45,6 +45,10 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Tool evidence.** Live sandbox replies
+and restored JSON key lists now use the same strict decoder as worker
+decisions, including numeric overflow rejection.
+
 **2026-12-27 · In Progress · Windows desktop.** The Tauri launcher
 now builds for Windows x64 with locked dependencies and the shared
 ThinkFrame icon. [Build evidence](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--windows-desktop)

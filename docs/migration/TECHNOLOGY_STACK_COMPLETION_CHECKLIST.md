@@ -2514,3 +2514,14 @@ Chromium with simulated native commands exercised all 24 destinations,
 appearance loading, disabled update and clear controls and local draft
 handling. Windows execution, real secure storage, signing, installer,
 other platforms and device acceptance remain open.
+
+## PR #90 · Shared execution decoder
+
+2026-12-27 · In Progress · S4-03, S5-02, S5-06 · AAI-06–09
+
+Use the execution decoder introduced in aefd2d34 for sandbox replies
+and the source of restored JSON field lists. Reject overflowing numbers
+and duplicate keys at every nesting level. The focused worker and
+evidence suite passed 250 tests. The seven opt-in cases passed separately
+through 42 paired-socket Rust exchanges with simulated SQL and capacity.
+Named listener restart remains unverified.

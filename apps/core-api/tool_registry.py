@@ -8,7 +8,7 @@ from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
-from catalog_support import decode_catalog_json
+from execution_json import decode_execution_json
 from media_render_contracts import DESIGN, validate_artifact
 from text_evidence import check_text_receipt
 
@@ -64,7 +64,7 @@ class ToolResult(BaseModel):
 def _checked_reply(frame: bytes, request: ToolRequest) -> ToolResult:
     # The same field cannot be both a failure and a success. Check duplicate
     # names (including nested names) before model validation can erase them.
-    raw = decode_catalog_json(frame)
+    raw = decode_execution_json(frame)
     if not isinstance(raw, dict) or raw.get("invocation_id") != str(request.invocation_id):
         raise ValueError("Invalid invocation binding")
     result = ToolResult.model_validate(raw)
@@ -210,10 +210,7 @@ def verify_tool_result(name: ToolName, data: object, source: str) -> list[str]:
         if not isinstance(source, str) or len(source.encode()) > CAPABILITIES[name].input_bytes:
             raise ValueError("Invalid tool input")
     if name == "json_keys":
-        try:
-            value = decode_catalog_json(source.encode())
-        except RecursionError:
-            raise ValueError("JSON nesting limit exceeded") from None
+        value = decode_execution_json(source)
         if not isinstance(value, dict) or data["keys"] != sorted(value):
             raise ValueError("Unconfirmed JSON fields")
     elif name == "media_info":
