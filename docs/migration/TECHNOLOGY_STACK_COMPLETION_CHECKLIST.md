@@ -2926,3 +2926,12 @@ exercise covered deep history, actor mismatch, changed and recreated
 documents, Unicode and six racing confirmations with one append. Core,
 web, focused browser-component and form checks, TypeScript and desktop
 builds passed. Mobile syntax checked. No hosted migration or device run.
+
+## 2026-12-28 · S2-03, S5-01/02, S7-01–04, S8-06 · Shaped PDF text
+
+In Progress. The Core image includes local Noto fonts and a bounded
+one-shot PDF helper. Other Linux installations need libpangocairo,
+fontconfig and fonts covering the requested scripts. The five clients
+explain the DOCX fallback. Local PostgREST export, Tamil and Telugu
+text extraction, Arabic layout, long-line and page bounds, absent glyphs,
+Core, web and desktop checks passed. No Docker image or mobile device run.

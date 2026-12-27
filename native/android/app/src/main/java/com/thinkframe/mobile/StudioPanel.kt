@@ -46,7 +46,7 @@ private fun StudioDownload(api: NativeApi, workspace: String, saved: JSONObject,
         }
     }
     Text("Download saved version $revision")
-    Text("PDF supports Western European text and common symbols. Choose DOCX for other scripts.")
+    Text("PDF uses local fonts for multilingual text. Choose DOCX if a character is unavailable.")
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         for (name in listOf("docx", "pdf", "xlsx", "pptx")) {
             FilterChip(selected = name == format, onClick = { format = name },

@@ -78,7 +78,7 @@ private struct StudioDownloadView: View {
     @State private var loading = false
     var body: some View {
         Section("Download saved version \(saved.revision)") {
-            Text("PDF supports Western European text and common symbols. Choose DOCX for other scripts.").font(.caption)
+            Text("PDF uses local fonts for multilingual text. Choose DOCX if a character is unavailable.").font(.caption)
             Picker("File format", selection: $format) {
                 ForEach(["docx", "pdf", "xlsx", "pptx"], id: \.self) { value in
                     Text(value.uppercased()).tag(value)

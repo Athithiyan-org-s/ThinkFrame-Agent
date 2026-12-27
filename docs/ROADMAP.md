@@ -1437,3 +1437,11 @@ revision. Review its project, title and content before confirming. The
 editor draft and earlier revisions stay intact. The action is unavailable
 for the current contents and at the 100-version limit. A changed or
 recreated document requires a fresh review. No sharing or delivery runs.
+
+## 2026-12-28 · PR #90 · Multilingual private PDFs
+
+In Progress · AAI-06, 08–09 · Phases 05, 12, 15, 20–21.
+Studio uses the local Pango and Cairo font stack when a report needs
+glyphs beyond the built-in PDF fonts. Tamil and other supported scripts
+remain selectable text. No fonts or document data are sent to a service.
+Choose DOCX when the installed fonts cannot display the full text.

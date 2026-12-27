@@ -304,7 +304,7 @@ export default function ProjectLibrary({
             {page?.operation === 'browse' && row.kind === 'artifact' && (
               <fieldset disabled={busy || disabled}>
                 <legend>Download saved version {row.revision}</legend>
-                <p>PDF supports Western European text and common symbols. Choose DOCX for other scripts.</p>
+                <p>PDF uses local fonts for multilingual text. Choose DOCX if a character is unavailable.</p>
                 {['docx', 'pdf', 'xlsx', 'pptx'].map(format =>
                   <button type="button" key={format} onClick={() => void downloadDocument(row, format)}>
                     {format.toUpperCase()}

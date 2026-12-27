@@ -3,6 +3,7 @@ import csv
 from io import BytesIO, StringIO
 import math
 import re
+from threading import BoundedSemaphore
 from textwrap import wrap
 
 from fastapi import HTTPException
@@ -111,6 +112,42 @@ def render_slides(title, slides):
     return bounded(stream)
 
 
+_pdf_slots = BoundedSemaphore(2)
+
+
+def shaped_pdf(blocks):
+    """Run the local font stack with a fixed input, time and memory budget."""
+    import json
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    raw = json.dumps(blocks, ensure_ascii=False).encode("utf-8")
+    if len(raw) > 256 * 1024:
+        raise HTTPException(413, "PDF input limit exceeded")
+    if not _pdf_slots.acquire(blocking=False):
+        raise HTTPException(503, "PDF renderer busy. Try again.")
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", str(Path(__file__).with_name("unicode_pdf.py"))],
+            input=raw, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5,
+            env={"LANG": "C.UTF-8", "HOME": "/nonexistent"},
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise HTTPException(503, "PDF renderer unavailable. Choose DOCX.") from None
+    finally:
+        _pdf_slots.release()
+    if result.returncode == 2:
+        raise HTTPException(413, "PDF page or file limit exceeded")
+    if result.returncode == 3:
+        raise HTTPException(422, "Text cannot be displayed by the installed fonts. Choose DOCX.")
+    data = result.stdout
+    if (result.returncode or len(data) > MAX_BYTES or not data.startswith(b"%PDF-")
+            or not data.rstrip().endswith(b"%%EOF")):
+        raise HTTPException(503, "Unicode PDF renderer unavailable. Choose DOCX.")
+    return data
+
+
 def pdf_lines(value, font, size, width):
     """Wrap literal text at measured boundaries, including the built-in symbol fonts."""
     from reportlab.pdfbase.pdfmetrics import getFont, stringWidth
@@ -185,26 +222,34 @@ def render_report(title, sections, kind):
     if kind == "pdf":
         from reportlab.lib.pagesizes import A4
         from reportlab.pdfgen.canvas import Canvas
-        pdf = Canvas(stream, pagesize=A4, pageCompression=1)
-        pdf.setTitle(title)
-        width, height = A4
-        y = height - 65
-        for role, value in blocks:
-            if role == "table":
-                value = "\n".join("   |   ".join("" if v is None else str(v) for v in row) for row in value)
-            font = "Helvetica-Bold" if role in ("title", "heading") else "Helvetica"
-            size = {"title": 21, "heading": 15}.get(role, 11)
-            for line in pdf_lines(value, font, size, width - 108):
-                if y < 58:
-                    if pdf.getPageNumber() >= 100:
-                        raise HTTPException(413, "PDF page limit exceeded")
-                    pdf.showPage()
-                    y = height - 65
-                pdf.setFillColorRGB(.07, .19, .29)
-                pdf.setFont(font, size)
-                pdf.drawString(54, y, line)
-                y -= size * 1.42
-            y -= 9
+        values = [
+            (role, "\n".join("   |   ".join("" if v is None else str(v) for v in row) for row in value)
+             if role == "table" else value)
+            for role, value in blocks
+        ]
+        try:
+            pdf = Canvas(stream, pagesize=A4, pageCompression=1)
+            pdf.setTitle(title)
+            width, height = A4
+            y = height - 65
+            for role, value in values:
+                font = "Helvetica-Bold" if role in ("title", "heading") else "Helvetica"
+                size = {"title": 21, "heading": 15}.get(role, 11)
+                for line in pdf_lines(value, font, size, width - 108):
+                    if y < 58:
+                        if pdf.getPageNumber() >= 100:
+                            raise HTTPException(413, "PDF page limit exceeded")
+                        pdf.showPage()
+                        y = height - 65
+                    pdf.setFillColorRGB(.07, .19, .29)
+                    pdf.setFont(font, size)
+                    pdf.drawString(54, y, line)
+                    y -= size * 1.42
+                y -= 9
+        except HTTPException as error:
+            if error.status_code != 422:
+                raise
+            return shaped_pdf(values)
         pdf.save()
         return bounded(stream)
     raise HTTPException(422, "Unsupported report format")
