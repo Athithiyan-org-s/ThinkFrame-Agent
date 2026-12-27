@@ -24,7 +24,7 @@ type Intake = {
     permission_review?: string[];
     original?: { id: string; overview: string };
     remaining?: { plan: string; digest: string; draft?: string; overview?: string; steps?: string[] };
-    activity?: { plan: string; summary: string; usage: string; timing: string; impact?: string[]; steps: string[]; events: string[] };
+    activity?: { plan: string; summary: string; usage: string; timing: string; impact?: string[]; performance?: string[]; steps: string[]; events: string[] };
     results?: { id: string; plan: string; title: string; status: string; answer: string; digest: string;
       version: number; publishable: boolean; receipt: string | null }[];
     capacity: string; summary: string; timeline?: string[]; receipt?: string; blocker?: string; steps: string[];
@@ -831,6 +831,10 @@ function ToolRunReview({ review, version, send, openDraft }: {
         <p>Plan <code>{review.activity.plan}</code></p>
         <p>{review.activity.timing}</p>
         <p>{review.activity.usage}</p>
+        {!!review.activity.performance?.length && <>
+          <h4>Time and agent usage</h4>
+          <ul>{review.activity.performance.map(line => <li key={line}>{line}</li>)}</ul>
+        </>}
         <ol>{review.activity.steps.map(step => <li key={step}>{step}</li>)}</ol>
         <h4>Queue history</h4>
         <ol>{review.activity.events.map((event, i) => <li key={i}>{event}</li>)}</ol>

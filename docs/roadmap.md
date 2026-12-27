@@ -44,6 +44,10 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Attempt timing.** The five objective
+review screens show recorded time per agent and the longest completed
+required path separately from elapsed time. See [evidence and limits](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--attempt-timing).
+
 **2026-12-27 · In Progress · Specialist scheduling.** Tasks that become
 ready while an independent sibling runs can now use a separate identity
 within the worker limit. Optional descendants no longer inflate required

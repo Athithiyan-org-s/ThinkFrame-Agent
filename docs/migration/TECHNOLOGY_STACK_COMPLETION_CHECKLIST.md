@@ -2302,3 +2302,24 @@ and duration rounding. An exhaustive local check compared identity counts
 to independent sets across 126,976 combinations of five-node ordered DAGs,
 nonempty specialist subsets and slot limits 1–4. Live worker capacity and
 end-to-end performance remain unverified.
+
+## PR #90 · Attempt timing
+
+2026-12-27 · In Progress · AAI-05, AAI-07–09 · S5-01, S5-02, S5-05, S7-01–04
+
+The assignment view should distinguish elapsed job time from summed step
+time. Core API uses the bound attempt and job finish timestamps when ordered.
+It computes a longest required path after every required step completes,
+counts shared prerequisites once and groups recorded usage by assigned
+agent. This measures neither speedup nor queue latency. No new telemetry
+or user inputs leave the scoped review. Next.js, Python web, Tauri, SwiftUI
+and Compose all accept older reviews without the new measurements.
+
+Local checks passed 1,359 Core API tests and 34 subtests with Chromium
+enabled and 10 warnings, 394 web tests, both TypeScript checks and six
+migration staging tests. The 16 hosted catalog tests remained skipped.
+Chromium rendered a completed recovery and incomplete original in both
+the narrow React panel and desktop controls using Core API output with
+simulated storage and transport. Each exercise made three objective reads
+and no writes. Tree-sitter parsed Swift, Kotlin and Rust. Native builds,
+device checks and live measurements remain open.

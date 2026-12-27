@@ -100,6 +100,10 @@ private fun ToolReviewControls(review: JSONObject?, version: Int, enabled: Boole
             Text("Plan " + activity.getString("plan"))
             Text(activity.getString("timing"))
             Text(activity.getString("usage"))
+            activity.optJSONArray("performance")?.takeIf { it.length() > 0 }?.let { lines ->
+                Text("Time and agent usage")
+                for (i in 0 until lines.length()) Text(lines.getString(i))
+            }
             val tasks = activity.getJSONArray("steps")
             for (i in 0 until tasks.length()) Text(tasks.getString(i))
             Text("Queue history")

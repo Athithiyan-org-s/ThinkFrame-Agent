@@ -2285,6 +2285,8 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                     content += '<h4>Dependency impact</h4>' + listing([e(line) for line in activity['impact']])
                 content += '<details><summary>Assignments and resource use</summary>'
                 content += '<p>Plan ' + e(activity['plan']) + '</p><p>' + e(activity['timing']) + '</p><p>' + e(activity['usage']) + '</p>'
+                if activity.get('performance'):
+                    content += '<h4>Time and agent usage</h4>' + listing([e(line) for line in activity['performance']])
                 content += listing([e(step) for step in activity['steps']]) + '<h4>Queue history</h4>'
                 content += listing([e(event) for event in activity['events']]) + '</details>'
             if review.get('original'):

@@ -323,6 +323,10 @@ function objectiveIntake(){
           text(log,"Plan "+activity.plan);
           text(log,activity.timing);
           text(log,activity.usage);
+          if(activity.performance?.length){
+            text(log,"Time and agent usage","h4");
+            for(const line of activity.performance)text(log,line);
+          }
           for(const step of activity.steps)text(log,step);
           text(log,"Queue history","h4");
           for(const event of activity.events)text(log,event);

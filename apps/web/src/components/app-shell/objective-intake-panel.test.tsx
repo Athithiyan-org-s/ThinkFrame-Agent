@@ -314,16 +314,23 @@ it('shows a linked recovery overview without publishing, requeuing or opening th
     .mockResolvedValueOnce(Response.json({ ...view, tool_review: {
       summary: 'Original run incomplete', capacity: 'Idle', owner: false, permissions: [], steps: [],
       activity: { summary: 'Attempt 1', plan: id, timing: 'Done', usage: 'Local', steps: [], events: [],
+        performance: ['Elapsed from assignment to job finish · 912 ms', 'agent_aabbccdd_0 · text_stats'],
         impact: ['revised failed. Required · line_diff.'] },
       remaining: { draft, overview: 'Net change · +1 word\nline_diff · recovery run' },
     } }));
-  vi.stubGlobal('fetch', fetcher);
+  vi.stubGlobal('fetch', (url: string, request: RequestInit) => url === '/api/ai/worker-availability'
+    ? Promise.resolve(Response.json({}, { status: 503 })) : fetcher(url, request));
   render(<ObjectiveIntakePanel workspace={workspace} />);
+  fireEvent.click(screen.getByText('Plan an objective'));
   change(screen.getByLabelText('Saved objective ID'), id);
   fireEvent.click(screen.getByText('Read objective and history'));
   fireEvent.click(await screen.findByText('Review inputs, permissions and run status'));
   const overview = await screen.findByRole('region', { name: 'Recovery overview', hidden: true });
   expect(screen.getByText('Dependency impact')).toBeInTheDocument();
+  fireEvent.click(screen.getByText('Assignments and resource use'));
+  expect(screen.getByText('Time and agent usage')).toBeVisible();
+  expect(screen.getByText('Elapsed from assignment to job finish · 912 ms')).toBeVisible();
+  expect(screen.getByText('agent_aabbccdd_0 · text_stats')).toBeVisible();
   const execution = screen.getByRole('region', { name: 'Current execution', hidden: true });
   expect(execution).toHaveTextContent('revised failed. Required · line_diff.');
   expect(execution.querySelector('details')).not.toHaveTextContent('revised failed');

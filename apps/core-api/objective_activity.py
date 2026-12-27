@@ -1,4 +1,5 @@
 """Redacted progress derived from scoped execution records."""
+from datetime import timedelta
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -54,6 +55,42 @@ def dependency_impact(steps: list[Step]) -> list[str]:
                 parts.append(label + " · " + ", ".join(names) + ".")
         messages.append(" ".join(parts))
     return messages
+
+
+def performance(steps: list[Step], started_at: AwareDatetime, finished_at: AwareDatetime | None) -> list[str]:
+    """Summarize a validated attempt without inferring overlap from summed durations."""
+    lines = []
+    if finished_at is not None and finished_at >= started_at:
+        elapsed = (finished_at - started_at) // timedelta(milliseconds=1)
+        lines.append(f"Elapsed from assignment to job finish · {elapsed} ms")
+
+    required = [step for step in steps if step.required]
+    if all(step.status == "completed" for step in required):
+        # Required work cannot depend on optional work. In a diamond only
+        # the longest incoming path contributes, including the shared root once.
+        paths = {}
+        for step in required:
+            if any(parent not in paths for parent in step.after):
+                raise ValueError("Invalid required dependency")
+            cost, chain = max((paths[p] for p in step.after), key=lambda pair: (pair[0], len(pair[1])), default=(0, []))
+            paths[step.id] = (cost + step.duration_ms, [*chain, step.id])
+        cost, chain = max(paths.values(), key=lambda pair: (pair[0], len(pair[1])))
+        lines.append(f"Longest required path by summed step time · {cost} ms · " + " → ".join(chain))
+
+    assignments = {}
+    for step in steps:
+        if step.agent:
+            assignments.setdefault(step.agent, []).append(step)
+    for agent, assigned in assignments.items():
+        outcomes = [step for step in assigned if step.status]
+        line = (f"{agent} · {assigned[0].tool} · {len(outcomes)} of {len(assigned)} outcomes recorded"
+                f" · {sum(s.status == 'completed' for s in outcomes)} completed")
+        if outcomes:
+            line += (f" · {sum(s.duration_ms for s in outcomes)} ms summed"
+                     f" · {sum(s.tokens for s in outcomes)} tokens"
+                     f" · {max(s.vram_mb for s in outcomes)} MiB peak reported step VRAM")
+        lines.append(line)
+    return lines
 
 
 class Transition(BaseModel, extra="forbid"):
@@ -151,5 +188,6 @@ class Activity(BaseModel, extra="forbid"):
                 f"finished {self.finished_at.isoformat()}" if self.finished_at else f"deadline {self.deadline.isoformat()}"),
             "steps": lines,
             "impact": dependency_impact(self.steps),
+            "performance": performance(self.steps, self.started_at, self.finished_at),
             "events": [f"{e.at.isoformat()} · attempt {e.attempt} · {e.state.replace('_', ' ')}" for e in self.events],
         }

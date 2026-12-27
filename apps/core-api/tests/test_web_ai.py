@@ -70,6 +70,7 @@ def web(monkeypatch):
             assert body['operation'] == 'review_tools' and body['version'] == 1
             review = dict(summary='Incomplete', capacity='Idle', steps=[], permissions=[], owner=False,
                           activity=dict(summary='Attempt 1', plan=RUN, timing='Done', usage='Local',
+                                        performance=['<b>agent</b> · 3 ms'],
                                         impact=['<b>revised</b> failed. Required · line_diff.'], steps=[], events=[]),
                           remaining=dict(draft=NEW_RUN, overview='Recovery run · <b>example</b>'))
             if state.get('permission_preview'):
@@ -362,6 +363,7 @@ def test_linked_recovery_overview_is_escaped_and_read_only(web):
     response = post(client, BASE + '/intelligence/objectives', op='review_tools', id=RUN, version='1')
     assert response.status_code == 200
     assert 'Recovery run · &lt;b&gt;example&lt;/b&gt;' in response.text and '<b>example</b>' not in response.text
+    assert 'Time and agent usage' in response.text and '&lt;b&gt;agent&lt;/b&gt; · 3 ms' in response.text
     assert 'Dependency impact' in response.text and '&lt;b&gt;revised&lt;/b&gt; failed.' in response.text
     assert '<b>revised</b>' not in response.text
     assert 'Open recovery draft' in response.text and NEW_RUN in response.text

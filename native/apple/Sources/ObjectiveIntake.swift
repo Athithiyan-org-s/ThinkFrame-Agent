@@ -229,7 +229,7 @@ private struct IntakeSnapshot: Decodable {
         struct Activity: Decodable {
             let plan, summary, usage, timing: String
             let steps, events: [String]
-            let impact: [String]?
+            let impact, performance: [String]?
         }
         struct Output: Decodable, Identifiable {
             let id, plan, title, status, answer, digest: String
@@ -312,6 +312,10 @@ private struct ToolReviewControls: View {
                         Text(verbatim: "Plan " + activity.plan)
                         Text(verbatim: activity.timing)
                         Text(verbatim: activity.usage)
+                        if let performance = activity.performance, !performance.isEmpty {
+                            Text("Time and agent usage").font(.headline)
+                            ForEach(performance, id: \.self) { Text(verbatim: $0) }
+                        }
                         ForEach(activity.steps, id: \.self) { Text(verbatim: $0) }
                         Text("Queue history").font(.headline)
                         ForEach(activity.events.indices, id: \.self) { Text(verbatim: activity.events[$0]) }

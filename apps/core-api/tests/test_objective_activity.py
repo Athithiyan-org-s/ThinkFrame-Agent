@@ -6,7 +6,7 @@ import pytest
 from objective_activity import Activity
 
 
-def describe(nodes):
+def attempt(nodes):
     plan, job = str(uuid4()), str(uuid4())
     operations, steps = [], []
     for key, parents, state, required in nodes:
@@ -21,6 +21,11 @@ def describe(nodes):
                         started_at="2026-12-26T12:00:00Z", deadline="2026-12-26T12:05:00Z",
                         finished_at=None, steps=steps, events=[])
     request = dict(job_id=job, objective_version=1, attempt=1, job_state="running")
+    return activity, request, operations
+
+
+def describe(nodes):
+    activity, request, operations = attempt(nodes)
     return activity.describe(request, 1, operations)["impact"]
 
 
@@ -52,3 +57,54 @@ def test_skip_is_not_reported_as_failed_or_dispatched():
 def test_impossible_dispatch_is_rejected_before_presenting_impact():
     with pytest.raises(ValueError, match="Unconfirmed dependency"):
         describe([("scan", [], "failed", True), ("output", ["scan"], "sent", True)])
+
+
+def test_elapsed_and_longest_required_path_are_distinct_from_agent_totals():
+    from datetime import timedelta
+    activity, request, operations = attempt([
+        ("start", [], "completed", True),
+        ("left", ["start"], "completed", True),
+        ("right", ["start"], "completed", True),
+        ("join", ["left", "right"], "completed", True),
+        ("also", ["join"], "completed", False),
+    ])
+    request.update(job_state="succeeded", execution_success=True)
+    activity.finished_at = activity.started_at + timedelta(microseconds=80_998)
+    for step, duration in zip(activity.steps, (3, 6, 8, 1, 40), strict=True):
+        step.duration_ms = duration
+        step.tokens = 2
+        step.vram_mb = 4
+    activity.steps[2].agent = activity.steps[0].agent[:-1] + "1"
+    report = activity.describe(request, 1, operations)
+    lines = report["performance"]
+    assert "58 ms summed step time" in report["usage"]
+    assert lines == [
+        "Elapsed from assignment to job finish · 80 ms",
+        "Longest required path by summed step time · 12 ms · start → right → join",
+        activity.steps[0].agent + " · text_stats · 4 of 4 outcomes recorded · 4 completed"
+        " · 50 ms summed · 8 tokens · 4 MiB peak reported step VRAM",
+        activity.steps[2].agent + " · text_stats · 1 of 1 outcomes recorded · 1 completed"
+        " · 8 ms summed · 2 tokens · 4 MiB peak reported step VRAM",
+    ]
+    assert "private input" not in str(report)
+
+
+@pytest.mark.parametrize("state", [None, "sent", "failed", "skipped"])
+def test_no_finished_path_or_invented_totals_when_required_work_is_incomplete(state):
+    activity, request, operations = attempt([("first", [], state, True)])
+    lines = activity.describe(request, 1, operations)["performance"]
+    assert len(lines) == 1 and "0 completed" in lines[0]
+    if state in {None, "sent"}:
+        assert "0 of 1 outcomes recorded" in lines[0] and "ms" not in lines[0]
+
+
+def test_zero_duration_path_reaches_join_and_negative_clock_span_is_omitted():
+    from datetime import timedelta
+    activity, request, operations = attempt([
+        ("first", [], "completed", True), ("second", ["first"], "completed", True),
+        ("extra", [], "skipped", False),
+    ])
+    activity.finished_at = activity.started_at - timedelta(seconds=1)
+    lines = activity.describe(request, 1, operations)["performance"]
+    assert lines[0] == "Longest required path by summed step time · 0 ms · first → second"
+    assert not any("Elapsed" in line for line in lines)
