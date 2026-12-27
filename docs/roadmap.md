@@ -1294,3 +1294,11 @@ All five clients retain review history and hide stale actions. Blocked
 plans remain available for rejection and eligible revisions. A single
 sandbox operation requires a five-minute window. The server rechecks
 the remaining time before showing or accepting an execution request.
+
+## 2026-12-27 · PR #90 · Retained sandbox results
+
+In Progress · AAI-01/04/06–09 · Phases 05, 08, 10, 11, 14–16 and 20.
+The saved objective shows verified output for a single Rust tool and line
+locations for comparisons. Reads reuse the workflow receipt. Missing
+or inconsistent output leaves the successful job status visible without
+dispatching again or exposing a different result.

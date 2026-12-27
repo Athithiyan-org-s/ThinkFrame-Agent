@@ -588,6 +588,12 @@ function objectiveIntake(){
     });
     if(result.execution)text(view,"Objective job "+result.execution.id+" · "+result.execution.state.replaceAll("_"," ")+
       (result.execution.cancellation_requested?" · cancellation requested":""));
+    if(result.execution?.state==="succeeded"){
+      if(result.sandbox_output){
+        text(view,"Sandbox result","h4");
+        text(view,result.sandbox_output,"pre");
+      }else if(result.sandbox_notice)text(view,result.sandbox_notice);
+    }
     if(result.execution?.graph_revision)text(view,"Graph revision "+result.execution.graph_revision+" · active jobs "+result.execution.graph_active+(result.execution.graph_open?" · open":" · closed"));
     for(const prior of result.intake_history??[])details(view,"Earlier revision "+prior.previous_version,prior.intake??{state:"unavailable"});
     let unsavedContract=()=>false;

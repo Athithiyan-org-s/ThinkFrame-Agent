@@ -2736,3 +2736,15 @@ review cases. A direct sandbox workflow rejected a late preview, and a
 separate run admitted one job after three concurrent confirmations.
 One Rust exchange produced a successful result. Replaying the request
 did not start another job. Mobile parsing passed, device acceptance remains open.
+
+2026-12-27 · In Progress · AAI-01/04/06–09 · S2-03, S5-01/02, S7-01–04, S8-06
+
+Core checks a successful workflow against caller, workspace, objective,
+deadline, single result node and original tool input. Five clients display
+the resulting text as data. Local PostgreSQL, PostgREST and the durable
+workflow worker executed text counts, SHA-256, JSON keys, line comparison
+and media metadata once each through the Rust handler on socket pairs.
+Repeated reads and confirmations did not execute again. Missing access,
+mismatched inputs, foreign jobs, malformed outputs and HTML-like keys
+were checked separately. Native devices and named-socket integration
+remain unverified.

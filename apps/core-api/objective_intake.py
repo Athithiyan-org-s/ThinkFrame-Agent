@@ -837,6 +837,47 @@ async def planning_command(upstream, headers, actor, body):
     return history
 
 
+async def attach_sandbox_output(view, upstream, headers, body, actor):
+    """Read a retained one-tool result under the current caller. Never run a tool."""
+    import json
+    from durable_worker import DurableJob
+    from tool_registry import enabled as tools_enabled, verify_tool_result
+    from workflow_runtime import enabled as workflows_enabled
+
+    execution = view.get("execution")
+    outputs = (view.get("intake") or {}).get("deliverables", [])
+    if (view.get("state") != "admitted" or not isinstance(execution, dict)
+            or execution.get("state") != "succeeded" or execution.get("id") != str(body.id)
+            or execution.get("cancellation_requested") is not False
+            or len(outputs) != 1 or (outputs[0].get("operation") or {}).get("action") != "tool"):
+        return
+    try:
+        operation = ToolOutput.model_validate(outputs[0]["operation"])
+        if not tools_enabled() or not workflows_enabled():
+            raise ValueError("Workflow reading disabled")
+        async with asyncio.timeout(3):
+            job = await rpc(upstream, headers, "read_tool_workflow", {
+                "p_workspace": str(body.workspace_id), "p_id": str(body.id),
+            }, DurableJob)
+        if ((job.workspace_id, job.actor_id, job.id, job.resource_id, job.kind, job.state) !=
+                (body.workspace_id, actor, body.id, body.id, "workflow_run", "succeeded")
+                or job.cancel_requested or job.error_code is not None
+                or job.deadline != datetime.fromisoformat(execution["deadline"])
+                or not job.result or set(job.result) != {"nodes"}):
+            raise ValueError("Workflow receipt changed")
+        nodes = job.result["nodes"]
+        if not isinstance(nodes, dict) or set(nodes) != {"result"}:
+            raise ValueError("Unexpected workflow output")
+        changes = verify_tool_result(operation.tool, nodes["result"], operation.input)
+        # Render untrusted keys as data. No tool arguments or other nodes.
+        output = {operation.tool: nodes["result"]}
+        if changes:
+            output["line_changes"] = changes
+        view["sandbox_output"] = json.dumps(output, indent=2, sort_keys=True, allow_nan=False)
+    except (HTTPException, TimeoutError, httpx.HTTPError, KeyError, TypeError, ValueError):
+        view["sandbox_notice"] = "The sandbox job succeeded, but its retained output could not be verified."
+
+
 async def attach_assessment(view, upstream, headers, body):
     contract = view.get("intake") or {}
     if contract.get("interpretation_only") and (view.get("execution") or {}).get("state") == "succeeded":
@@ -1207,6 +1248,7 @@ def project(row, *, actor, workspace, objective_id):
         str(actor), str(workspace), str(objective_id)
     ):
         raise HTTPException(502, "Objective response scope changed")
+    row = {k: v for k, v in row.items() if k not in ("sandbox_output", "sandbox_notice")}
     raw = row.get("intake")
     if raw is None:
         return row
@@ -1755,6 +1797,8 @@ def install_objective_intake(app, credentials, authenticated_user, client):
                             view["release_notes"] = await release_clarifications(upstream, headers, actor, body, view)
                     except (HTTPException, TimeoutError, httpx.HTTPError):
                         view["release_notice"] = "No current optional release review could be confirmed."
+                if body.operation == "read":
+                    await attach_sandbox_output(view, upstream, headers, body, actor)
                 await attach_assessment(view, upstream, headers, body)
                 if view.get("intake") and view["state"] in ("ready_for_planning", "clarification_required"):
                     await attach_reference_choices(view, upstream, headers, body, actor)

@@ -2483,6 +2483,11 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         if execution:
             content += '<p>Objective job ' + e(execution['id']) + ' · ' + e(execution['state'].replace('_', ' ')) + (
                 ' · cancellation requested' if execution.get('cancellation_requested') else '') + '</p>'
+        if execution.get('state') == 'succeeded':
+            if result.get('sandbox_output'):
+                content += '<h3>Sandbox result</h3><pre>' + e(result['sandbox_output']) + '</pre>'
+            elif result.get('sandbox_notice'):
+                content += '<p role="status">' + e(result['sandbox_notice']) + '</p>'
         if execution.get('graph_revision'):
             content += '<p>Graph revision ' + e(execution['graph_revision']) + ' · active jobs ' + e(execution['graph_active']) + (
                 ' · open' if execution['graph_open'] else ' · closed') + '</p>'

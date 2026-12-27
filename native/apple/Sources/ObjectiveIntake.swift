@@ -193,6 +193,7 @@ private struct IntakeSnapshot: Decodable {
     let routes: [ExecutionRoute]?
     let job: Job?
     let execution: Job?
+    let sandbox_output, sandbox_notice: String?
     struct Evaluation: Decodable, Identifiable {
         var id: UUID { proposal_id }
         let proposal_id: UUID
@@ -590,6 +591,14 @@ struct ObjectiveIntake: View {
                 if let job = view.execution {
                     Text("Objective job " + job.id.uuidString + " · " + label(job.state) +
                          (job.cancellation_requested == true ? " · cancellation requested" : "")).textSelection(.enabled)
+                }
+                if view.execution?.state == "succeeded" {
+                    if let output = view.sandbox_output {
+                        Text("Sandbox result").font(.headline)
+                        Text(verbatim: output).font(.body.monospaced()).textSelection(.enabled)
+                    } else if let message = view.sandbox_notice {
+                        Text(verbatim: message)
+                    }
                 }
                 if let graph = view.execution?.graph_revision {
                     Text("Graph revision " + String(graph) + " · active jobs " +

@@ -719,6 +719,13 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
             val execution = retained.optJSONObject("execution")
             if (execution != null) Text("Objective job " + execution.getString("id") + " · " + label(execution.getString("state")) +
                 if (execution.optBoolean("cancellation_requested")) " · cancellation requested" else "")
+            if (execution?.optString("state") == "succeeded") {
+                val output = retained.optString("sandbox_output")
+                if (output.isNotBlank()) {
+                    Text("Sandbox result")
+                    SelectionContainer { Text(output) }
+                } else if (retained.has("sandbox_notice")) Text(retained.getString("sandbox_notice"))
+            }
             if (execution?.has("graph_revision") == true)
                 Text("Graph revision " + execution.getInt("graph_revision") + " · active jobs " + execution.getInt("graph_active") +
                     if (execution.getBoolean("graph_open")) " · open" else " · closed")
