@@ -57,6 +57,7 @@ export async function POST(request: Request) {
       error,
     } = await client.auth.getUser();
     if (error || !user?.email_confirmed_at) return fail(401);
+    if (cmd.operation === 'restore_document' && cmd.actor_id !== user.id) return fail(403);
     if (cmd.operation === 'board' && !['list', 'read'].includes(cmd.action) &&
         request.headers.get('X-ThinkFrame-Actor') !== user.id) return fail(403);
     const {
@@ -170,6 +171,10 @@ export async function POST(request: Request) {
     const data = versions.parse(
       JSON.parse(await boundedText(response, 2 * 1024 * 1024)),
     );
+    if (cmd.operation === 'restore_document' && (data.length !== 1 || data[0].published ||
+        data[0].revision !== cmd.revision + 1 || data[0].restore)) return fail(502);
+    if (data.some(row => row.restore && (cmd.operation !== 'history' || row.kind !== 'artifact' ||
+        row.restore.revision <= row.revision || row.published))) return fail(502);
     if (
       data.some(
         (row) =>

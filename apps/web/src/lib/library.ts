@@ -35,7 +35,16 @@ const asset = {
   title: z.string().trim().min(1).max(100),
   content: contentSchema,
 };
+const restoreReview = z.object({
+  revision: z.number().int().min(2).max(99),
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
 export const libraryCommand = z.union([
+  restoreReview.extend({
+    operation: z.literal('restore_document'), kind: z.literal('artifact'),
+    workspace_id: uuid, actor_id: uuid, id: uuid, confirmed: z.literal(true),
+    source_revision: z.number().int().positive().max(98),
+  }).strict().refine(value => value.source_revision < value.revision),
   z
     .object({ ...scope, operation: z.enum(['browse', 'market']), offset })
     .strict(),
@@ -54,6 +63,7 @@ export const versions = z
         ...asset,
         actor_id: uuid,
         created_at: z.string(),
+        restore: restoreReview.optional(),
         published: z.boolean(),
       })
       .strict()

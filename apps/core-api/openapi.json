@@ -2834,6 +2834,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/ExportDocument"
+                  },
+                  {
+                    "$ref": "#/components/schemas/RestoreDocument"
                   }
                 ],
                 "title": "Body",
@@ -2852,7 +2855,8 @@
                     "withdraw": "#/components/schemas/Change",
                     "delete": "#/components/schemas/Change",
                     "save": "#/components/schemas/Save",
-                    "export_document": "#/components/schemas/ExportDocument"
+                    "export_document": "#/components/schemas/ExportDocument",
+                    "restore_document": "#/components/schemas/RestoreDocument"
                   }
                 }
               }
@@ -17532,6 +17536,92 @@
         ],
         "title": "ResourceTotal"
       },
+      "RestoreDocument": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "maximum": 99.0,
+            "minimum": 2.0,
+            "title": "Revision"
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Digest"
+          },
+          "workspace_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Workspace Id"
+          },
+          "actor_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Actor Id"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "operation": {
+            "type": "string",
+            "const": "restore_document",
+            "title": "Operation"
+          },
+          "kind": {
+            "type": "string",
+            "const": "artifact",
+            "title": "Kind"
+          },
+          "source_revision": {
+            "type": "integer",
+            "maximum": 98.0,
+            "minimum": 1.0,
+            "title": "Source Revision"
+          },
+          "confirmed": {
+            "type": "boolean",
+            "title": "Confirmed"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "digest",
+          "workspace_id",
+          "actor_id",
+          "id",
+          "operation",
+          "kind",
+          "source_revision",
+          "confirmed"
+        ],
+        "title": "RestoreDocument"
+      },
+      "RestoreReview": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "maximum": 99.0,
+            "minimum": 2.0,
+            "title": "Revision"
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Digest"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "digest"
+        ],
+        "title": "RestoreReview"
+      },
       "Restrict": {
         "properties": {
           "id": {
@@ -22357,6 +22447,16 @@
               }
             ],
             "title": "Content"
+          },
+          "restore": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RestoreReview"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "actor_id": {
             "type": "string",

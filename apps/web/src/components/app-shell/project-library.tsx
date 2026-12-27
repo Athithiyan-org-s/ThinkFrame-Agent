@@ -104,6 +104,18 @@ export default function ProjectLibrary({
         (cmd.operation === 'delete' && data.length !== 0) ||
         ((cmd.operation === 'publish' || cmd.operation === 'withdraw') && (data.length !== 1 || data[0].id !== cmd.id ||
           data[0].revision !== cmd.revision || data[0].published !== (cmd.operation === 'publish')))) throw Error();
+      if (cmd.operation === 'restore_document') {
+        const source = rows.find(row => row.id === cmd.id && row.revision === cmd.source_revision);
+        const saved = data[0];
+        if (data.length !== 1 || !source || saved.id !== source.id || saved.actor_id !== cmd.actor_id ||
+            saved.revision !== cmd.revision + 1 || saved.published || saved.project !== source.project ||
+            saved.title !== source.title || !('text' in saved.content) || !('text' in source.content) ||
+            saved.content.studio !== source.content.studio || saved.content.text !== source.content.text) throw Error();
+        if (base?.id === cmd.id) setBase(null);
+        setRows([]); setPage(null);
+        setMessage(`Restored v${source.revision} as v${saved.revision}. Your editor draft is unchanged.`);
+        return;
+      }
       if (
         cmd.operation === 'history' ||
         cmd.operation === 'browse' ||
@@ -279,6 +291,16 @@ export default function ProjectLibrary({
             >
               Export
             </a>
+            {page?.operation === 'history' && row.kind === 'artifact' && row.restore && (
+              <button type="button" onClick={() => {
+                const review = row.restore;
+                if (!review || !window.confirm(`Restore v${row.revision} after v${review.revision}? This saves the displayed project, title and content as a new private version. Your editor draft is unchanged.`)) return;
+                void request(() => ({
+                  workspace_id: workspaceId, actor_id: row.actor_id, kind: 'artifact', id: row.id,
+                  operation: 'restore_document', confirmed: true, source_revision: row.revision, ...review,
+                }));
+              }}>Restore v{row.revision} as v{row.restore.revision + 1}</button>
+            )}
             {page?.operation === 'browse' && row.kind === 'artifact' && (
               <fieldset disabled={busy || disabled}>
                 <legend>Download saved version {row.revision}</legend>

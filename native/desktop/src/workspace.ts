@@ -1890,6 +1890,46 @@ function render(){
       button(page,"Run adaptive local objective",async()=>runs([await call("local",{operation:"submit",
         id:uuid(),mode:"team",prompt:studio.value+" objective\n"+body.value})],"local"));
       const id=field("Existing asset ID (blank for new)"),rev=field("Current revision","0");
+      const currentDocument=(key:string)=>id.isConnected && id.value.trim().toLowerCase()===key &&
+        reviewedActor===actor && reviewedWorkspace===space.value && tab.value==="Studios";
+      async function history(key:string,start=0){
+        if(!key||!currentDocument(key))throw Error();
+        const rows=await call("library",{kind:"artifact",operation:"history",id:key,offset:start});
+        if(!currentDocument(key)||!Array.isArray(rows)||rows.length>30)throw Error();
+        output.replaceChildren();
+        if(!rows.length)text(output,"No retained versions on this page.");
+        for(const row of rows){
+          if(row.actor_id!==reviewedActor||row.workspace_id!==reviewedWorkspace||row.id!==key||
+             row.kind!=="artifact"||row.published!==false||!Number.isInteger(row.revision)||
+             typeof row.content?.text!=="string")throw Error();
+          const panel=card(row.project+" / "+row.title+" · v"+row.revision);
+          text(panel,row.content.studio);
+          text(panel,row.content.text,"pre");
+          const review=row.restore;
+          if(!review)continue;
+          if(!Number.isInteger(review.revision)||review.revision<=row.revision||review.revision>=100||
+              !/^[a-f0-9]{64}$/.test(review.digest))throw Error();
+          const label="Restore v"+row.revision+" as v"+(review.revision+1);
+          button(panel,label,async()=>{
+            if(!currentDocument(key)||!panel.isConnected)throw Error();
+            if(!window.confirm(label+"? This saves the displayed project, title and content as a new private version.")){
+              status.textContent="Restore cancelled.";return;
+            }
+            const result=await call("library",{operation:"restore_document",kind:"artifact",actor_id:reviewedActor,
+              id:key,revision:review.revision,digest:review.digest,source_revision:row.revision,confirmed:true});
+            const saved=result[0];
+            if(!currentDocument(key)||!Array.isArray(result)||result.length!==1||saved.workspace_id!==reviewedWorkspace||
+                saved.actor_id!==reviewedActor||saved.id!==key||saved.kind!=="artifact"||saved.published!==false||
+                saved.revision!==review.revision+1||saved.title!==row.title||saved.project!==row.project||
+                saved.content.studio!==row.content.studio||saved.content.text!==row.content.text)throw Error();
+            output.replaceChildren();
+            status.textContent="Restored as v"+saved.revision+". Your editor draft is unchanged.";
+          });
+        }
+        if(start)button(output,"Newer versions",()=>history(key,start-30));
+        if(rows.length===30)button(output,"Older versions",()=>history(key,start+30));
+      }
+      button(page,"Review artifact history by ID",()=>history(id.value.trim().toLowerCase()));
       for(const kind of ["artifact","agent","workflow"]){
         command("List "+kind+" versions","library",()=>({operation:"browse",kind}));
         command("Save "+kind+" version","library",()=>({operation:"save",kind,id:id.value||uuid(),

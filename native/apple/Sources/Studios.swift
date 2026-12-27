@@ -35,6 +35,9 @@ struct StudioReply: Decodable {
 }
 
 struct StudioAsset: Decodable {
+    struct RestoreReview: Decodable { let revision: Int; let digest: String }
+    let restore: RestoreReview?
+    let published: Bool
     struct Content:Decodable { let studio,text:String }
     let id,workspace_id,actor_id: UUID
     let title,project,kind:String
@@ -143,6 +146,7 @@ struct Studios: View {
     @State private var busy=false
     @State private var notice=""
     @State private var opening:StudioAsset?
+    @State private var restoring:StudioAsset?
     @State private var deliveryHost:String?
     @State private var deliveryActions:[String]=[]
     @State private var deliveryEffect=""
@@ -253,6 +257,9 @@ struct Studios: View {
                     DisclosureGroup("\(row.project) / \(row.title) · v\(row.revision)") {
                         Text(verbatim:row.content.text).textSelection(.enabled)
                         Button("Open in editor") { opening=row }
+                        if let review = row.restore, history == row.id, row.revision < review.revision, review.revision < 100 {
+                            Button("Restore v\(row.revision) as v\(review.revision + 1)") { restoring = row }
+                        }
                         Button("Version history") { Task { await library("history",row) } }
                     }.buttonStyle(.borderless)
                 }
@@ -260,6 +267,14 @@ struct Studios: View {
                 if versions.count==30 { Button("Next page") { page(30) } }
             }
         }.disabled(busy).navigationTitle("Studios")
+        .confirmationDialog("Save this earlier version as a new private revision?",
+                            isPresented: Binding(get: { restoring != nil }, set: { if !$0 { restoring = nil } }),
+                            titleVisibility: .visible, presenting: restoring) { row in
+            Button("Restore v\(row.revision)") { Task { await library("restore_document", row) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { row in
+            Text("Restore the project, title and content of \(row.title). Your editor draft is unchanged.")
+        }
         .alert("Replace the editor draft?",isPresented:Binding(get:{opening != nil},set:{if !$0 {opening=nil}}),presenting:opening){ row in
             Button("Open",role:.destructive) {
                 draft=row.content.text;project=row.project;title=row.title;origin=row
@@ -326,7 +341,16 @@ struct Studios: View {
             var fields:[String:Any]=["operation":action]
             let target=row?.id ?? (action=="history" ? history : nil)
             let id=target ?? UUID()
-            if action=="save" {
+            if action=="restore_document" {
+                guard let row, let review = row.restore, row.actor_id == actor, row.workspace_id == workspace,
+                      history == row.id, !row.published else { throw APIError.invalidResponse }
+                fields["id"]=id.uuidString.lowercased()
+                fields["actor_id"]=actor.uuidString.lowercased()
+                fields["revision"]=review.revision
+                fields["source_revision"]=row.revision
+                fields["digest"]=review.digest
+                fields["confirmed"]=true
+            } else if action=="save" {
                 fields["id"]=id.uuidString.lowercased()
                 fields["revision"]=row?.revision ?? 0
                 fields["project"]=project
@@ -342,7 +366,15 @@ struct Studios: View {
                 $0.workspace_id==workspace && $0.actor_id==actor && $0.kind=="artifact" &&
                 choices.contains($0.content.studio) && (action=="browse" || $0.id==id)
             }) else { throw APIError.invalidResponse }
-            if action=="save" {
+            if action=="restore_document" {
+                guard let row, let review = row.restore, rows.count == 1, let saved = rows.first,
+                      saved.revision == review.revision + 1, !saved.published, saved.title == row.title,
+                      saved.project == row.project, saved.content.studio == row.content.studio,
+                      saved.content.text == row.content.text else { throw APIError.invalidResponse }
+                if origin?.id == row.id { origin = nil }
+                versions=[];history=nil;offset=0
+                notice="Restored as v\(saved.revision). Your editor draft is unchanged."
+            } else if action=="save" {
                 guard rows.count==1,let saved=rows.first,saved.revision==(row?.revision ?? 0)+1,
                       saved.content.text==draft,saved.content.studio==studio else { throw APIError.invalidResponse }
                 origin=saved;versions=[];history=nil;offset=0;notice="Saved v\(saved.revision)"

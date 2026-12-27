@@ -100,6 +100,7 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
     var title by remember{mutableStateOf("")}
     var origin by remember{mutableStateOf<JSONObject?>(null)}
     var rows by remember{mutableStateOf(emptyList<JSONObject>())}
+    var restoring by remember(workspace){mutableStateOf<JSONObject?>(null)}
     var opening by remember{mutableStateOf<JSONObject?>(null)}
     var history by remember{mutableStateOf<String?>(null)}
     var offset by remember{mutableStateOf(0)}
@@ -112,7 +113,7 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
     var agentID by remember(workspace){mutableStateOf("answer")}
     var confirmDelivery by remember{mutableStateOf(false)}
     val valid=!busy&&project.isNotBlank()&&title.isNotBlank()&&draft.isNotBlank()&&draft.toByteArray().size<=12000
-    fun execute(action:String,source:String?=null,start:Int=0){
+    fun execute(action:String,source:String?=null,start:Int=0,prior:JSONObject?=null){
         if(busy)return
         busy=true;notice=""
         scope.launch{
@@ -124,7 +125,15 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
                     return@launch
                 }
                 val fields=JSONObject().put("operation",action)
-                if(action=="save"){
+                if(action=="restore_document"){
+                    val row=checkNotNull(prior)
+                    val review=row.getJSONObject("restore")
+                    require(row.getString("workspace_id")==workspace && row.getString("id")==history &&
+                        !row.getBoolean("published"))
+                    fields.put("id",row.getString("id")).put("actor_id",row.getString("actor_id"))
+                        .put("revision",review.getInt("revision")).put("source_revision",row.getInt("revision"))
+                        .put("digest",review.getString("digest")).put("confirmed",true)
+                }else if(action=="save"){
                     val revision=if(source==null)0 else checkNotNull(origin).getInt("revision")
                     fields.put("id",source?:UUID.randomUUID().toString()).put("revision",revision)
                         .put("project",project).put("title",title)
@@ -134,7 +143,17 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
                     if(action=="history")fields.put("id",checkNotNull(source))
                 }
                 val values=api.studioAssets(workspace,fields)
-                if(action=="save"){
+                if(action=="restore_document"){
+                    val row=checkNotNull(prior)
+                    val saved=values.single()
+                    val content=saved.getJSONObject("content")
+                    require(saved.getInt("revision")==fields.getInt("revision")+1 && !saved.getBoolean("published") &&
+                        listOf("id","actor_id","project","title").all { saved.getString(it)==row.getString(it) } &&
+                        listOf("studio","text").all { content.getString(it)==row.getJSONObject("content").getString(it) })
+                    if(origin?.getString("id")==history) origin=null
+                    rows=emptyList();offset=0;history=null
+                    notice="Restored as v"+saved.getInt("revision")+". Your editor draft is unchanged."
+                }else if(action=="save"){
                     val saved=values.single()
                     val content=saved.getJSONObject("content")
                     require(saved.getInt("revision")==fields.getInt("revision")+1 &&
@@ -152,6 +171,13 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
                 busy=false
             }
         }
+    }
+    restoring?.let { row ->
+        AlertDialog(onDismissRequest={restoring=null},title={Text("Save this earlier version as a new private revision?")},
+            text={Text("Restore the project, title and content of "+row.getString("title")+". Your editor draft is unchanged.")},
+            confirmButton={TextButton({restoring=null;execute("restore_document",prior=row)},enabled=!busy){
+                Text("Restore v"+row.getInt("revision"))
+            }},dismissButton={TextButton({restoring=null}){Text("Cancel")}})
     }
     opening?.let { row ->
         AlertDialog(onDismissRequest={opening=null},title={Text("Replace the editor draft?")},
@@ -325,6 +351,12 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
             Text(row.getString("project")+" / "+row.getString("title")+" · v"+row.getInt("revision"))
             SelectionContainer{Text(row.getJSONObject("content").getString("text"))}
             TextButton({opening=row},enabled=!busy){Text("Open in editor")}
+            row.optJSONObject("restore")?.let { review ->
+                if(history==row.getString("id") && review.getInt("revision") in (row.getInt("revision")+1)..99)
+                    TextButton({restoring=row},enabled=!busy){
+                        Text("Restore v"+row.getInt("revision")+" as v"+(review.getInt("revision")+1))
+                    }
+            }
             TextButton({execute("history",row.getString("id"))},enabled=!busy){Text("Version history")}
         }
         item{

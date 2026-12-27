@@ -1428,3 +1428,12 @@ now checks private Studio copies again. Exact matches show as saved,
 edits show a library notice and deletion permits a new confirmation.
 A failed lookup cannot confirm a save. Graph review keeps missing IDs
 visible even when the source list is collapsed.
+
+## 2026-12-28 · PR #90 · Restore earlier Studio documents
+
+In Progress · AAI-06, 08–09 · Phases 05, 12, 15, 20–21.
+Open version history to restore an earlier private artifact as a new
+revision. Review its project, title and content before confirming. The
+editor draft and earlier revisions stay intact. The action is unavailable
+for the current contents and at the 100-version limit. A changed or
+recreated document requires a fresh review. No sharing or delivery runs.

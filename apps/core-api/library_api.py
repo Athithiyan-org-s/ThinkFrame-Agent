@@ -95,7 +95,23 @@ class Save(Asset):
     operation: Literal["save"]
 
 
+class RestoreReview(Record):
+    revision: int = Field(strict=True, ge=2, le=99)
+    digest: str = Field(pattern="^[a-f0-9]{64}$")
+
+
+class RestoreDocument(RestoreReview):
+    workspace_id: UUID
+    actor_id: UUID
+    id: UUID
+    operation: Literal["restore_document"]
+    kind: Literal["artifact"]
+    source_revision: int = Field(strict=True, ge=1, le=98)
+    confirmed: bool = Field(strict=True)
+
+
 class Version(Asset):
+    restore: RestoreReview | None = None
     actor_id: UUID
     created_at: datetime
     published: bool
@@ -305,7 +321,7 @@ async def marketplace(upstream,headers,actor,body):
     return await page(body.change.model_dump(mode="json", exclude_none=True) if body.change else None)
 
 
-Command = Annotated[Marketplace | TemplateReviewCommand | GovernanceCommand | Delivery | Board | Page | History | Change | Save | ExportDocument, Field(discriminator="operation")]
+Command = Annotated[Marketplace | TemplateReviewCommand | GovernanceCommand | Delivery | Board | Page | History | Change | Save | ExportDocument | RestoreDocument, Field(discriminator="operation")]
 
 
 def exact_saved_version(body: Save, actor: UUID, rows: list[Version]) -> Version:
@@ -348,6 +364,35 @@ async def save_library_version(upstream, headers, actor, body: Save, *, recover_
     return [exact_saved_version(body, actor, [item for item in history if item.revision == body.revision + 1])]
 
 
+async def document_history(upstream, headers, actor, body: History | RestoreDocument):
+    """Only a reviewed private document can become a new revision. No client-supplied content."""
+    restore = isinstance(body, RestoreDocument)
+    if restore and (not body.confirmed or body.actor_id != actor or body.source_revision >= body.revision):
+        raise HTTPException(409, "Confirm the earlier version under the reviewing account")
+    rows = await rpc(upstream, headers, "document_history", {
+        "p_workspace": str(body.workspace_id), "p_id": str(body.id), "p_offset": 0 if restore else body.offset,
+        "p_restore": body.model_dump(mode="json", exclude={"operation", "kind", "id", "workspace_id"}) if restore else None,
+    }, list[Version])
+    if len(rows) > 30 or any(
+            row.workspace_id != body.workspace_id or row.actor_id != actor or row.kind != "artifact"
+            or row.id != body.id or row.published or row.revision < 1
+            or (row.restore and row.restore.revision <= row.revision) for row in rows):
+        raise HTTPException(502, "Invalid document history")
+    if not restore:
+        heads = {row.restore.revision for row in rows if row.restore}
+        if (any(a.revision != b.revision + 1 for a, b in zip(rows, rows[1:]))
+                or heads and heads != {rows[0].revision + body.offset}):
+            raise HTTPException(502, "Inconsistent document revisions")
+        return rows
+    if (len(rows) != 2 or rows[0].revision != body.source_revision or rows[1].restore
+            or rows[0].restore != RestoreReview(revision=body.revision, digest=body.digest)):
+        raise HTTPException(502, "Restored source could not be confirmed")
+    source = rows[0]
+    expected = Save(operation="save", kind="artifact", workspace_id=body.workspace_id, id=body.id,
+                    revision=body.revision, title=source.title, project=source.project, content=source.content)
+    return [exact_saved_version(expected, actor, rows[1:])]
+
+
 async def export_document(upstream, headers, actor, body: ExportDocument):
     """Read the current private version under the caller. Never publish or copy it into storage."""
     import base64
@@ -382,6 +427,8 @@ def install_library_routes(app, credentials, authenticated_user, client):
             async with asyncio.timeout(10), client(origin) as upstream:
                 actor = await authenticated_user(upstream, headers)
                 await authorize_workspace(upstream, headers, body.workspace_id, actor)
+                if isinstance(body, (History, RestoreDocument)) and body.kind == "artifact":
+                    return await document_history(upstream, headers, actor, body)
                 if isinstance(body, ExportDocument):
                     return await export_document(upstream, headers, actor, body)
                 if isinstance(body, Save):

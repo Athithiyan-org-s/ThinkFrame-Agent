@@ -2915,3 +2915,14 @@ conflicts, deletion, five Rust tools and both two-run recovery cases.
 Invalid and unavailable status responses did not acknowledge new copies.
 Core and web suites, TypeScript and desktop builds passed. Native mobile
 syntax checked. Hardware and device acceptance remains open.
+
+## 2026-12-28 · S2-03, S5-01/02, S7-01–04, S8-06 · Restore Studio revisions
+
+In Progress. Forward migration 20261216019800 binds review to the source
+and current private versions and uses the library lock for the append.
+Core, OpenAPI, Next.js, Python compatibility, Tauri, SwiftUI and Compose
+support review and explicit restoration. A local 100-version PostgREST
+exercise covered deep history, actor mismatch, changed and recreated
+documents, Unicode and six racing confirmations with one append. Core,
+web, focused browser-component and form checks, TypeScript and desktop
+builds passed. Mobile syntax checked. No hosted migration or device run.

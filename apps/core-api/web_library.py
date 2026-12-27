@@ -270,7 +270,18 @@ def install_library(app, *, invoke, access, ui, action, hidden, read_form, redir
             content += "<pre>"+e(asset["content"]["text"] if kind=="artifact" else encode(asset["content"]))+"</pre>"
             content += "<details><summary>"+("Edit" if view=="browse" else "Save a detached private copy")+"</summary>"
             content += editor(request,workspace,kind,item=asset,copy=view!="browse")+"</details>"
+            if view=="history" and kind=="artifact" and asset.get("restore"):
+                review = record(asset["restore"])
+                head = review.get("revision")
+                if (type(head) is not int or not asset["revision"] < head < 100
+                        or not re.fullmatch("[0-9a-f]{64}", str(review.get("digest")))):
+                    bad_core()
+                fields = (hidden("id",key)+hidden("revision",str(head))+hidden("digest",review["digest"])
+                          +hidden("source_revision",revision)+hidden("actor_id",str(session.user_id))
+                          +confirm("Keep all versions and restore the displayed project, title and text after v"+str(head)))
+                content += action(request,path+"/restore_document",fields,"Restore v"+revision+" as v"+str(head+1))
             if view!="browse":
+                content += "</article>"
                 continue
             content += link(query(path,view="history",item=key),"Show all versions")
             content += action(request,path+"/export",binding,"Download text" if kind=="artifact" else "Download JSON")
@@ -302,11 +313,22 @@ def install_library(app, *, invoke, access, ui, action, hidden, read_form, redir
     async def change(request:Request,workspace_id:UUID,kind:str,operation:str):
         session,row = await scope(request,workspace_id,kind)
         workspace = str(workspace_id)
-        choice(operation,("save","export","publish","withdraw","run","delete"))
+        choice(operation,("save","export","publish","withdraw","run","delete","restore_document"))
         values = await read_form(request,max_bytes=110000)
         identifier = uid(values.pop("id",None))
         revision = integer(values.pop("revision",""),0,100)
         target = {"id":identifier,"revision":revision}
+        if operation=="restore_document":
+            exact(values,"actor_id","digest","source_revision","confirm")
+            if (kind!="artifact" or values["actor_id"]!=str(session.user_id) or values["confirm"]!="yes"
+                    or not 2<=revision<100 or not re.fullmatch("[a-f0-9]{64}",values["digest"])):
+                invalid()
+            changed = await versions(session,workspace,kind,operation,**target,actor_id=str(session.user_id),
+                                     source_revision=integer(values["source_revision"],1,revision-1),
+                                     digest=values["digest"],confirmed=True)
+            if len(changed)!=1 or changed[0]["revision"]!=revision+1 or changed[0].get("published") is not False:
+                bad_core()
+            return redirect(query(root(workspace)+"/"+kind,view="history",item=identifier))
         if operation=="export" and kind=="artifact" and "format" in values:
             exact(values,"format")
             suffix = choice(values["format"],DOCUMENT_FORMATS)
