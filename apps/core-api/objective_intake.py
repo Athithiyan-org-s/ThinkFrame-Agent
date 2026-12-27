@@ -676,10 +676,19 @@ async def reviewed_compaction_edit(upstream, headers, actor, body, proposal, sta
     if view["state"] != "ready_for_planning" or view["version"] != body.version:
         raise ValueError("Intake changed")
     intake = Intake.model_validate(view["intake"])
+    group_texts = {}
     observed = await inspect_sources(upstream, headers, body.workspace_id, actor,
-                                     intake.sources, body.id, body.version)
+                                     intake.sources, body.id, body.version, group_texts=group_texts)
     observed = scoped_range_suggestions(observed, proposal["plan"].get("specialist_minimum_bytes"),
                                         proposal["plan"].get("specialist_overflow_positions"))
+    if "specialist_range_estimates" in proposal["plan"]:
+        from objective_range_budget import fit_group_ranges
+        plan = proposal["plan"]
+        observed, projected = fit_group_ranges(observed, group_texts, plan["route_graph"],
+                                                plan["specialist_minimum_bytes"],
+                                                plan.get("specialist_overflow_positions", {}))
+        if projected != proposal["plan"]["specialist_range_estimates"]:
+            raise ValueError("Range estimate changed")
     if (observed != proposal["plan"]["sources"] or any(
             item["state"] != "retained_exact_reference" for item in observed)):
         raise ValueError("Source measurements changed")
@@ -958,6 +967,15 @@ def review_notes(plan):
             and all(isinstance(k, str) and re.fullmatch(r"work_([1-9]|10|11)", k)
                     and type(n) is int and 0 < n < 65536 for k, n in sizes.items())):
         for target in sorted(assigned, key=lambda name: int(name[5:])):
+            estimates = plan.get("specialist_range_estimates", {})
+            if isinstance(estimates, dict) and target in estimates:
+                cost = estimates[target]
+                if cost is None:
+                    notes.append(f"{target} · No smaller prefix edit fits within 2000 bytes. "
+                                 "Reassign sources or revise the existing selections.")
+                elif type(cost) is int and 0 < cost <= 2000:
+                    notes.append(f"{target} · Estimated minimum after the proposed edit is {cost} of 2000 bytes. "
+                                 "Request a fresh plan to check the saved ranges.")
             if target in overflow:
                 positions = ", ".join(map(str, overflow[target]))
                 notes.append(f"{target} · sources {positions} exceed the evidence limit. "

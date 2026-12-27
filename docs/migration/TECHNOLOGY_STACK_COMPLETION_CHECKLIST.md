@@ -2715,3 +2715,13 @@ PostgREST rejected a different actor, a stale version and a missing later
 document. Three confirmations with the same request ID saved one revision,
 kept the second source intact and queued no jobs. The 379-migration replay
 passed six rollback groups. Hosted and device acceptance remain open.
+
+2026-12-27 · In Progress · AAI-02–06/08/09 · S2-03, S5-01/02, S7-01–04, S8-06
+
+Core projects the full cost of an assigned text revision in shared review
+notes. Its nested JSON estimates matched the next local PostgreSQL preview
+for escaped inputs, plain documents, a mixed memory group and a retained
+24-character excerpt. Two escaped references previously produced a
+2,621-byte revision. The new review predicted 1,755 bytes, and the saved
+revision measured 1,755 bytes. A separate 2,179-byte group retained one
+whole reference and fit at 1,759 bytes. No provider or device was used.

@@ -1278,3 +1278,11 @@ When text evidence exceeds the database envelope, the review lists
 affected source positions. The owner can approve a smaller selection
 without shortening other assignments. The reviewer must request a fresh
 plan before launch. [Database scope](DATABASE_MIGRATIONS.md#group-limit-review).
+
+## 2026-12-27 · PR #90 · Joint excerpt budgeting
+
+In Progress · AAI-02–06/08/09 · Phases 08, 10–14, 17 and 20.
+Review now estimates the size after a proposed edit, including range
+metadata and escaped text. It preserves existing selections and leaves
+whole references intact where smaller edits suffice. If no combination
+fits, the owner can revise the assignment instead.

@@ -383,7 +383,7 @@ def suggested_prefix(content: str, source_count: int):
     return {"start": 0, "end": low, "digest": sha256(content[:low].encode()).hexdigest()}
 
 
-async def inspect_sources(upstream, headers, workspace, actor, sources, root, version):
+async def inspect_sources(upstream, headers, workspace, actor, sources, root, version, *, group_texts=None):
     """Check an exact scoped reference without placing its contents in any plan."""
     from knowledge_lifecycle import exact_references
 
@@ -455,6 +455,8 @@ async def inspect_sources(upstream, headers, workspace, actor, sources, root, ve
         except (ValueError, KeyError, IndexError):
             status = "reference_changed"
         if content and status == "retained_exact_reference":
+            if group_texts is not None and source.assigned_to:
+                group_texts[source.digest] = content
             details["characters"] = len(content)
             details["encoded_bytes"] = len(canonical(content).encode())
             if source.excerpt:
@@ -1238,7 +1240,9 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
         blockers.append("required_work_depends_on_optional_output")
     if len(plan["requirements"]) > 12:
         blockers.append("deliverable_review_required")
-    source_observations = await inspect_sources(upstream, headers, workspace, actor, intake.sources, root, version)
+    group_texts = {}
+    source_observations = await inspect_sources(upstream, headers, workspace, actor, intake.sources, root, version,
+                                                group_texts=group_texts)
     from neural_media import SOURCES, SUBTITLES
     uploaded = [s for s in intake.sources if s.kind in UPLOAD_KINDS]
     requests = [row["operation"] for row in plan["requirements"]
@@ -1405,6 +1409,12 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
                 source_observations = scoped_range_suggestions(source_observations, sizes, overflow)
                 if overflow or any(size > 2000 for size in sizes.values()):
                     blockers.append("specialist_evidence_exceeds_route_limit")
+                    if all(row["kind"] in ("document", "memory") for row in source_observations):
+                        from objective_range_budget import fit_group_ranges
+                        source_observations, projected = fit_group_ranges(
+                            source_observations, group_texts, route_graph, sizes, overflow)
+                        if projected:
+                            plan["specialist_range_estimates"] = projected
         except HTTPException as error:
             # A bounded SQL envelope can reject the full payload before it
             # is returned. Never shorten on permission, conflict or IO errors.
@@ -1418,6 +1428,7 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
                     "limit_bytes": 2000,
                 }
             review_ranges = len(measured_prompt.encode()) > 2000
+    group_texts.clear()
     if len(measured_prompt.encode()) > 2000:
         blockers.append("context_payload_exceeds_route_limit")
 

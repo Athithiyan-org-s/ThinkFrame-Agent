@@ -202,6 +202,7 @@
 !objective_assessment.py
 !objective_intake.py
 !objective_planning.py
+!objective_range_budget.py
 !project_dependency_contracts.py
 !semantic_compute.py
 !semantic_process.py

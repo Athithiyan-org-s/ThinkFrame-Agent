@@ -1224,3 +1224,10 @@ If the database cannot form a complete text group, the review identifies
 the affected source positions without returning partial evidence. The
 other assignments keep their own size checks. A confirmed revision must
 be proposed again to obtain a new input digest.
+
+The review estimates nested JSON bytes for the whole assignment, ranks
+potential edits by their net savings and fits prefixes within a shared
+limit. It reserves space for 240 single-byte characters per dependency
+where possible. The saved estimate cannot authorize a route. The current
+source and proposed selection are recomputed at confirmation. Versions
+without estimates keep their original confirmation rules.
