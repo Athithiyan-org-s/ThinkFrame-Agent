@@ -2758,3 +2758,12 @@ with a synthetic graph and source fixture verified two retained parts and
 their manifests. Core and client checks covered altered history, stale
 revisions, failed reads and escaped rendering. Native device and model
 execution acceptance remains open.
+
+### 2026-12-27 · AAI-02/04/06–09 · S2-03, S5-01/02, S7-01–04, S8-06
+
+A separate authenticated read checks the accepted direct plan, current
+input authority and release digest before returning an answer to Core.
+PostgreSQL and PostgREST with synthetic jobs verified 918-character
+local results, partial output, expiry, owner and revision isolation,
+cancellation and withholding of unsettled hosted output. No inference
+provider was contacted. Hosted acceptance remains open.

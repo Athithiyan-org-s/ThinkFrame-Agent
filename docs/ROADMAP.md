@@ -1310,3 +1310,11 @@ All five clients show retained final answers and distinguish partial output,
 citation gaps and missing release records. Core checks each ordered part
 against the continuation input and verifies the final job and graph revision.
 Reading an answer does not authorize a successor or publish content.
+
+## 2026-12-27 · PR #90 · Direct objective answers
+
+In Progress · AAI-02/04/06–09 · Phases 05, 06, 08, 10, 12, 14–17 and 20.
+The five saved-objective views also show the full text of eligible direct
+model answers. The evidence excerpt limit stays in place. Missing releases
+leave the job status readable and never trigger another model request.
+See [database scope](DATABASE_MIGRATIONS.md#direct-objective-answers).

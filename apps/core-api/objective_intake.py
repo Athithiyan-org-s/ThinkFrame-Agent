@@ -837,6 +837,34 @@ async def planning_command(upstream, headers, actor, body):
     return history
 
 
+async def attach_direct_answer(view, upstream, headers, body, actor):
+    """Read a model answer through the existing scoped release policy, without retrying execution."""
+    execution = view["execution"]
+    intake = view.get("intake") or {}
+    outputs = intake.get("deliverables", [])
+    if (not execution.get("proposal_id") or not intake or intake.get("interpretation_only")
+            or (len(outputs) == 1 and (outputs[0].get("operation") or {}).get("action") == "tool")):
+        return
+    async with asyncio.timeout(3):
+        receipt = await rpc(upstream, headers, "objective_direct_result", {
+            "p_workspace": str(body.workspace_id), "p_id": str(body.id),
+            "p_version": view["version"], "p_proposal": execution["proposal_id"],
+        }, dict)
+    if (receipt.get("id") != str(body.id) or receipt.get("actor_id") != str(actor)
+            or receipt.get("workspace_id") != str(body.workspace_id)
+            or receipt.get("proposal_id") != execution["proposal_id"]
+            or type(receipt.get("version")) is not int or receipt["version"] != view["version"]
+            or receipt.get("kind") not in ("local_chat", "gemini_chat")
+            or not isinstance(receipt.get("text"), str) or not receipt["text"].strip()
+            or sha256(receipt["text"].encode()).hexdigest() != receipt["digest"]):
+        raise ValueError("Direct release changed")
+    reason = receipt.get("finish_reason")
+    view["synthesis_notice"] = {
+        "stop": "Released answer", "length": "Partial answer · Output limit reached",
+    }.get(reason, "Released answer · Completion status unavailable")
+    view["synthesis_output"] = receipt["text"]
+
+
 async def attach_synthesis(view, upstream, headers, body, actor):
     """Project only the caller's released answer, never the coordinator or specialist prompts."""
     from graph_routing import validate_snapshot
@@ -844,10 +872,13 @@ async def attach_synthesis(view, upstream, headers, body, actor):
     execution = view.get("execution")
     if (view.get("state") != "admitted" or not isinstance(execution, dict)
             or execution.get("id") != str(body.id) or execution.get("state") != "succeeded"
-            or execution.get("cancellation_requested") is not False
-            or type(execution.get("graph_revision")) is not int or execution.get("graph_active") != 0):
+            or execution.get("cancellation_requested") is not False):
         return
     try:
+        if "graph_revision" not in execution:
+            return await attach_direct_answer(view, upstream, headers, body, actor)
+        if type(execution["graph_revision"]) is not int or execution.get("graph_active") != 0:
+            return
         async with asyncio.timeout(3):
             report = await rpc(upstream, headers, "review_route_graph", {
                 "p_workspace": str(body.workspace_id), "p_root": str(body.id),

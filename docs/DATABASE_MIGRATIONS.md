@@ -403,3 +403,14 @@ with a size or an overflow flag. There is no input or digest in this
 response. Older readers reject it. Other failures propagate. The private
 admission resolver, grants, historical rows and public signature stay
 unchanged. No hosted migration has been applied.
+
+## Direct objective answers
+
+Stage `20261216019500_objective_direct_result.sql` after 19400. The
+authenticated `objective_direct_result` function reads an owner's retained
+answer for the accepted proposal and intake version. It excludes team
+graphs and interpretation, reuses the route release checks and verifies
+the full answer against the digest. Gemini uses its existing zero-cost
+receipt projection. The function stores no copy. Prior clients continue
+using the original objective RPC. Core can omit the additional read to
+roll back independently. No hosted migration was applied.
