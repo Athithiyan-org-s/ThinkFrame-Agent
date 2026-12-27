@@ -2545,3 +2545,15 @@ passed. Swift and Kotlin parsed. Six staging tests and five rollback
 groups passed through migration 18800 in disposable PostgreSQL 17.5.
 See [activation order](../DATABASE_MIGRATIONS.md#reviewed-tool-permissions).
 No hosted migration, device build or deployment.
+
+## PR #90 · Permission coverage across dependencies
+
+2026-12-27 · In Progress · S5-02, S5-05, S7-01–04 · AAI-02–03, AAI-06–09
+
+Show missing grants across joins and identify the earliest permission
+expiry or objective deadline. Exclude paths needing non-sandbox work.
+Reject queue or permission changes after a change to the reviewed
+intake, including ceilings or intent. Equivalent UTC offsets remain
+valid. All 31 admission tests passed using simulated caller storage.
+The five clients render the existing permission review list. No schema
+or deployment changes. Platform acceptance remains open.

@@ -254,7 +254,12 @@ def review_contract(actor, command, intake):
             "id": d.id, "required": d.required, "after": d.after,
             "operation": tool.model_dump() if eligible else None,
         })
-    payload = [str(command.workspace_id), str(actor), str(command.id), command.version, operations]
+    # Include the limits and intent the caller reviewed, even if a stale
+    # projection repeats a version. Equivalent offsets describe one deadline.
+    saved = intake.model_dump(mode="json")
+    if intake.deadline:
+        saved["deadline"] = intake.deadline.astimezone(timezone.utc).isoformat()
+    payload = [str(command.workspace_id), str(actor), str(command.id), command.version, operations, saved]
     return sha256(canonical(payload).encode()).hexdigest(), operations, names
 
 
@@ -451,6 +456,31 @@ def permission_options(steps, names, active, contract, owner):
     return options
 
 
+def permission_windows(steps, active, deadline):
+    """Group outputs by the first limit or missing grants on their entire path."""
+    needs = {}
+    groups = {}
+    for step in steps:
+        key, parents, operation = step["id"], step["after"], step["operation"]
+        # A grant cannot make a different execution path runnable.
+        if not operation or any(parent not in needs for parent in parents):
+            continue
+        tools = {operation["tool"]}.union(*(needs[parent] for parent in parents))
+        needs[key] = tools
+        missing = sorted(tools - active.keys())
+        if missing:
+            reason = "Missing permissions · " + ", ".join(missing)
+        else:
+            first = min(active[tool] for tool in tools)
+            if deadline and deadline <= first:
+                reason = "Objective deadline comes first" if deadline < first else "Deadline and permission expiry coincide"
+            else:
+                limiting = ", ".join(sorted(tool for tool in tools if active[tool] == first))
+                reason = f"First expiry · {limiting} at {first.isoformat()}"
+        groups.setdefault(reason, []).append(key)
+    return [", ".join(keys) + " · " + reason for reason, keys in groups.items()]
+
+
 def permission_review(steps, active, deadline):
     """Describe the saved DAG under current grants, without predicting worker capacity."""
     levels = permission_levels(steps, active)
@@ -482,6 +512,9 @@ def permission_review(steps, active, deadline):
         notes.append("First required permission expires at " + min(required_expiries).isoformat())
     if deadline:
         notes.append("Objective deadline · " + deadline.astimezone(timezone.utc).isoformat())
+    if any(step["after"] for step in steps):
+        notes.append("Permission limits including prerequisites")
+        notes.extend(permission_windows(steps, active, deadline))
     if any(not step["required"] for step in steps):
         notes.append("Optional steps may run if permission becomes available before planning.")
     notes.append("Workers recheck permissions and capacity before dispatch.")

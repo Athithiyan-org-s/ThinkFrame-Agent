@@ -227,3 +227,51 @@ def test_changed_permission_does_not_replay_or_overwrite(ledger, case):
     assert response.status_code == (403 if case == "owner" else 409), response.text
     assert calls.count(CHANGE) == int(case == "race")
     assert SUBMIT not in calls and "set_aai_sandbox_permission" not in calls
+
+
+def test_permissions_include_indirect_blockers_and_first_expiring_sibling(ledger):
+    api, snapshot, intake, calls, _ = ledger
+    snapshot["permissions"] = {}
+    steps = intake["deliverables"]
+    steps[2]["after"] = ["original"]
+    steps[3]["after"] = ["original", "revised"]
+    steps[4]["after"] = ["original_sha256", "revised_sha256"]
+    notes = review(api)["permission_review"]
+    assert "line_diff · Missing permissions · line_diff, sha256, text_stats" in notes
+    assert "original_sha256, revised_sha256 · Missing permissions · sha256, text_stats" in notes
+    snapshot["permissions"] = dict(text_stats=UNTIL, sha256=UNTIL, line_diff=LATER)
+    notes = review(api)["permission_review"]
+    assert ("original_sha256, revised_sha256, line_diff · First expiry · sha256, text_stats "
+            "at 2099-04-05T10:00:00+00:00") in notes
+    intake["deadline"] = UNTIL
+    assert any("line_diff · Deadline and permission expiry coincide" in n for n in review(api)["permission_review"])
+    intake["deadline"] = "2099-04-05T09:30:00Z"
+    assert any("line_diff · Objective deadline comes first" in n for n in review(api)["permission_review"])
+    assert CHANGE not in calls and SUBMIT not in calls
+
+
+def test_grants_cannot_fix_non_sandbox_ancestors(ledger):
+    api, _, intake, _, _ = ledger
+    del intake["deliverables"][2]["operation"]
+    notes = review(api)["permission_review"]
+    windows = notes[notes.index("Permission limits including prerequisites") + 1:]
+    assert "revised_sha256 · Missing permissions · sha256" in windows
+    assert "original_sha256" not in str(windows) and "line_diff" not in str(windows)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("deadline", LATER), ("ceilings", {"artifact_bytes": 65536}),
+    ("instructions", "Review the revised draft only."), ("privacy", "review_hosted"),
+])
+def test_changed_scope_invalidates_both_confirmations_even_with_same_version(ledger, field, value):
+    api, _, intake, calls, _ = ledger
+    intake["deadline"] = UNTIL
+    controls = review(api)
+    intake["deadline"] = "2099-04-05T15:30:00+05:30"
+    assert review(api)["digest"] == controls["digest"]
+    intake[field] = value
+    assert queue(api, controls["digest"]).status_code == 409
+    change = dict(REVIEW, operation="tool_permission", capability="sha256", enabled=True,
+                  confirmed=True, digest=permission(controls, "sha256")["digest"])
+    assert api.post(PATH, json=change).status_code == 409
+    assert CHANGE not in calls and SUBMIT not in calls

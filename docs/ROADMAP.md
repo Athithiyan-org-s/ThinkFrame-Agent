@@ -39,6 +39,13 @@ sources from the December 26 inventory and then applied graph receipts.
 All 371 history rows reconciled after reopening the database. Hosted
 acceptance and production rollout remain open.
 
+### Phases 10, 11, 13 and 20 · In Progress · 2026-12-27
+
+PR #90 shows the missing permissions or earliest permission expiry for
+each dependency chain in the five existing review views. Queue and
+permission confirmations now cover the full saved objective. Existing
+reviews need a refresh. Dispatch and grants remain separate decisions.
+
 ## MVP and final target
 
 Phases 01–10 establish the web and Python/Gemini core. Every named final-stack component is required in its assigned phase, not necessarily in the MVP. Preserve Phase 04/05 release gates and existing implementation evidence. Current source coverage and remaining work are recorded below.
