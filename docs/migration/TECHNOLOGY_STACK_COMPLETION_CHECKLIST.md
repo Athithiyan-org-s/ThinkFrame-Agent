@@ -2896,3 +2896,12 @@ actual retained release receipts. They covered earlier and later gaps,
 embedded and split IDs, both missing, and erased history. Local Core,
 web, TypeScript, desktop and mobile syntax checks passed. No hosted
 migration was applied. Device and live inference acceptance remain open.
+
+## 2026-12-28 · S2-03, S5-01/02, S7-01–04, S8-06 · Private reference copies
+
+In Progress. Core and all five clients distinguish plain and referenced
+Studio copies. A local PostgREST fixture with partial coverage yielded
+two private documents from eight concurrent confirmations. Both PDF
+exports, size limits, replay and edited document conflicts were checked.
+Core and web suites, TypeScript, desktop build and Windows cross-build
+passed. Swift and Kotlin syntax checked. Device validation remains open.

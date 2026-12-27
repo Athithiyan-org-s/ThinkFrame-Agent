@@ -216,8 +216,8 @@ private struct IntakeSnapshot: Decodable {
         let bytes: Int
         let saved: Bool
     }
-    let studio_copy: StudioCopy?
-    let studio_notice: String?
+    let studio_copy, reference_copy: StudioCopy?
+    let studio_notice, reference_copy_notice: String?
     struct Evaluation: Decodable, Identifiable {
         var id: UUID { proposal_id }
         let proposal_id: UUID
@@ -661,14 +661,16 @@ struct ObjectiveIntake: View {
                         Text(verbatim: message)
                     }
                     if let message = view.studio_notice { Text(verbatim: message) }
-                    if let copy = view.studio_copy {
+                    if let message = view.reference_copy_notice { Text(verbatim: message) }
+                    ForEach([view.studio_copy, view.reference_copy].compactMap { $0 }, id: \.id) { copy in
+                        let referenced = copy.id == view.reference_copy?.id
                         Text(verbatim: copy.title + " · " + String(copy.bytes) + " bytes")
                         if copy.saved {
                             Text("Saved privately in Studio under Objectives.")
                         } else {
                             Text("The private copy stays in Studio after this result expires.")
-                            Button("Save private copy to Studio") {
-                                send("save_answer", ["version": version, "digest": copy.digest,
+                            Button(referenced ? "Save private copy with source references" : "Save private copy to Studio") {
+                                send(referenced ? "save_referenced_answer" : "save_answer", ["version": version, "digest": copy.digest,
                                      "actor_id": view.actor_id.uuidString.lowercased(), "confirmed": true])
                             }.disabled(pending != nil)
                         }
@@ -1357,10 +1359,13 @@ struct ObjectiveIntake: View {
                     notice = ""
                     return
                 }
-                if operation == "save_answer" {
+                if operation == "save_answer" || operation == "save_referenced_answer" {
                     try Task.checkCancellation()
-                    guard generation == epoch, try await api.approvalIdentity() == actor else { return }
-                    guard let copy = result.studio_copy, copy.saved, copy.id == view?.studio_copy?.id,
+                    guard try await api.approvalIdentity() == actor, generation == epoch else { return }
+                    let referenced = operation == "save_referenced_answer"
+                    let reviewed = referenced ? view?.reference_copy : view?.studio_copy
+                    guard let copy = referenced ? result.reference_copy : result.studio_copy,
+                          copy.saved, copy.id == reviewed?.id,
                           copy.digest == values["digest"] as? String, result.version == values["version"] as? Int
                     else { throw APIError.invalidResponse }
                     view = result

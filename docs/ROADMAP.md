@@ -1410,3 +1410,12 @@ parts that received each registered source ID. A missing reference from
 an earlier part keeps the result partial. IDs may span parts. A match
 checks the identifier only and cannot establish support for a claim.
 No source text is fetched. Erased history gets no new reference list.
+
+## 2026-12-28 · PR #90 · Keep an answer with source references
+
+In Progress · AAI-04, 06–09 · Phases 05, 08, 10, 12–15 and 20.
+All five clients offer a separate private Studio document for a released
+answer with registered source IDs. The server rebuilds the answer, part
+references and missing-ID warning before accepting confirmation. The
+plain copy keeps its original identity and can be saved independently.
+No source excerpts or prompts are appended.

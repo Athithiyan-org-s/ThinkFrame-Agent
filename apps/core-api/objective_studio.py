@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from library_api import Artifact, Save, save_library_version
 
 
-def reviewed_copy(view):
+def reviewed_copy(view, *, references=False):
     """Build from server-projected output only. Bind the notice as part of the document."""
     execution = view.get("execution") or {}
     intake = view.get("intake")
@@ -26,7 +26,20 @@ def reviewed_copy(view):
     text = label + "\n\n" + (answer or tool)
     source = [execution.get("proposal_id"), execution.get("deadline"),
               execution.get("graph_revision"), execution.get("graph_digest")]
-    return _document(view, view, "objective-studio-v1", source, text)
+    plain = _document(view, view, "objective-studio-v1", source, text)
+    if not plain or not answer or not view.get("citation_review") or execution.get("graph_revision") is None:
+        return None if references else plain
+
+    # Keep the original identity and size limit for plain copies. Source
+    # IDs outlive the run only when the owner confirms the second offer.
+    combined = text + "\n\nSource references\n" + "\n".join(view["citation_review"])
+    target = {}
+    annotated = _document(view, target, "objective-references-v1", source, combined)
+    if annotated:
+        view["reference_copy"] = target["studio_copy"]
+    else:
+        view["reference_copy_notice"] = "A copy with source references exceeds the document limit."
+    return annotated if references else plain
 
 
 def _document(view, target, schema, source, text):
@@ -84,7 +97,7 @@ async def tool_copies(upstream, headers, actor, view, command, snapshot, results
 
 
 async def retain_copy(upstream, headers, actor, view, body, document):
-    offer = view.get("studio_copy")
+    offer = view.get("reference_copy" if body.operation == "save_referenced_answer" else "studio_copy")
     if (not document or not offer or not body.confirmed or body.actor_id != actor
             or body.version != view["version"] or body.digest != offer["digest"]):
         raise HTTPException(409, "Read and review the current released result before saving")

@@ -633,18 +633,23 @@ function objectiveIntake(){
         text(view,result.sandbox_output,"pre");
       }else if(result.sandbox_notice)text(view,result.sandbox_notice);
       if(result.studio_notice)text(view,result.studio_notice);
-      const copy=result.studio_copy;
-      if(copy){
+      if(result.reference_copy_notice)text(view,result.reference_copy_notice);
+      for(const [key,operation,label] of [
+        ["studio_copy","save_answer","Save private copy to Studio"],
+        ["reference_copy","save_referenced_answer","Save private copy with source references"]
+      ]){
+        const copy=result[key];
+        if(!copy)continue;
         text(view,copy.title+" · "+copy.bytes+" bytes");
         const controls=document.createElement("div");
         view.append(controls);
         text(controls,"The private copy stays in Studio after this result expires.");
-        button(controls,"Save private copy to Studio",async()=>{
+        button(controls,label,async()=>{
           if(!sameObjective())return;
-          const saved=await request("save_answer",{version:result.version,actor_id:owner,digest:copy.digest,confirmed:true},result.id);
+          const saved=await request(operation,{version:result.version,actor_id:owner,digest:copy.digest,confirmed:true},result.id);
           if(!sameObjective())return;
-          if(saved.version!==result.version||saved.studio_copy?.saved!==true||
-             saved.studio_copy.digest!==copy.digest||saved.studio_copy.id!==copy.id)throw Error();
+          if(saved.version!==result.version||saved[key]?.saved!==true||
+             saved[key].digest!==copy.digest||saved[key].id!==copy.id)throw Error();
           controls.setAttribute("role","status");
           controls.textContent="Saved privately in Studio under Objectives.";
         });

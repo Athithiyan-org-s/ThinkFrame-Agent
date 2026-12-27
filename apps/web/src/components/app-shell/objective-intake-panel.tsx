@@ -47,6 +47,8 @@ type Intake = {
   intake: { privacy?: string; continue_after_interpretation?: boolean; interpretation_only?: boolean; instructions: string; sources?: Source[]; missing_inputs: { id: string; question: string }[] } | null;
   answers: Record<string, string> | null;
   studio_copy?: { id: string; title: string; bytes: number; digest: string; saved: boolean };
+  reference_copy?: Intake['studio_copy'];
+  reference_copy_notice?: string;
   studio_notice?: string;
   synthesis_notice?: string;
   synthesis_output?: string;
@@ -198,9 +200,12 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
             saved?.length !== 1 || saved[0].id !== values.artifact_id ||
             saved[0].studio_copy.digest !== values.digest) throw Error();
       }
-      if (command === 'save_answer' && (value.actor_id !== values.actor_id || value.version !== values.version ||
-          value.studio_copy?.saved !== true || value.studio_copy.digest !== values.digest ||
-          value.studio_copy.id !== view?.studio_copy?.id)) throw Error();
+      if (command === 'save_answer' || command === 'save_referenced_answer') {
+        const key = command === 'save_answer' ? 'studio_copy' : 'reference_copy';
+        const receipt = value[key];
+        if (value.actor_id !== values.actor_id || value.version !== values.version ||
+            receipt?.saved !== true || receipt.digest !== values.digest || receipt.id !== view?.[key]?.id) throw Error();
+      }
       const launchOperation = ['launch_preview', 'launch'].includes(command);
       if (value.id !== target || value.workspace_id !== workspace || typeof value.execution_authorized !== 'boolean' ||
           (!launchOperation && value.execution_authorized) ||
@@ -505,15 +510,22 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
         ? <section><h4>Sandbox result</h4><pre>{open.sandbox_output}</pre></section>
         : open.sandbox_notice && <p role="status">{open.sandbox_notice}</p>)}
       {open.studio_notice && <p role="status">{open.studio_notice}</p>}
-      {open.studio_copy && open.actor_id && <section>
-        <p>{open.studio_copy.title} · {open.studio_copy.bytes} bytes</p>
-        {open.studio_copy.saved ? <p role="status">Saved privately in Studio under Objectives.</p> : <>
-          <p>The private copy stays in Studio after this result expires.</p>
-          <button type="button" disabled={busy} onClick={() => void send('save_answer', {
-            version: open.version, actor_id: open.actor_id, digest: open.studio_copy?.digest, confirmed: true,
-          }, open.id)}>Save private copy to Studio</button>
-        </>}
-      </section>}
+      {open.reference_copy_notice && <p>{open.reference_copy_notice}</p>}
+      {open.actor_id && (['studio_copy', 'reference_copy'] as const).map(key => {
+        const copy = open[key];
+        if (!copy) return null;
+        const referenced = key === 'reference_copy';
+        return <section key={copy.id}>
+          <p>{copy.title} · {copy.bytes} bytes</p>
+          {copy.saved ? <p role="status">Saved privately in Studio under Objectives.</p> : <>
+            <p>The private copy stays in Studio after this result expires.</p>
+            <button type="button" disabled={busy} onClick={() => void send(
+              referenced ? 'save_referenced_answer' : 'save_answer',
+              { version: open.version, actor_id: open.actor_id, digest: copy.digest, confirmed: true }, open.id
+            )}>{referenced ? 'Save private copy with source references' : 'Save private copy to Studio'}</button>
+          </>}
+        </section>;
+      })}
       {open.execution?.graph_revision && <p>Graph revision {open.execution.graph_revision} · {open.execution.graph_active} active jobs ·
         {open.execution.graph_open ? ' open for review' : ' closed'}</p>}
       {open.intake && <p>{open.intake.instructions}</p>}

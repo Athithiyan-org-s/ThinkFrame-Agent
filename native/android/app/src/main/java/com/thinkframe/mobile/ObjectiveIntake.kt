@@ -335,10 +335,11 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                     notice = ""
                     return@launch
                 }
-                if (operation == "save_answer") {
-                    val copy = result.getJSONObject("studio_copy")
+                if (operation == "save_answer" || operation == "save_referenced_answer") {
+                    val key = if (operation == "save_answer") "studio_copy" else "reference_copy"
+                    val copy = result.getJSONObject(key)
                     require(copy.get("saved") == true && copy.get("digest") == values.get("digest") &&
-                        copy.get("id") == intake?.optJSONObject("studio_copy")?.opt("id") &&
+                        copy.get("id") == intake?.optJSONObject(key)?.opt("id") &&
                         result.getInt("version") == values.getInt("version") && api.approvalIdentity() == actor)
                     currentCoroutineContext().ensureActive()
                     if (currentOwner !== owner) return@launch
@@ -793,16 +794,22 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                     SelectionContainer { Text(output) }
                 } else if (retained.has("sandbox_notice")) Text(retained.getString("sandbox_notice"))
                 if (retained.has("studio_notice")) Text(retained.getString("studio_notice"))
-                retained.optJSONObject("studio_copy")?.let { copy ->
+                if (retained.has("reference_copy_notice")) Text(retained.getString("reference_copy_notice"))
+                for (key in listOf("studio_copy", "reference_copy")) {
+                    val copy = retained.optJSONObject(key) ?: continue
+                    val referenced = key == "reference_copy"
                     Text(copy.getString("title") + " · " + copy.getInt("bytes") + " bytes")
                     if (copy.getBoolean("saved")) {
                         Text("Saved privately in Studio under Objectives.")
                     } else {
                         Text("The private copy stays in Studio after this result expires.")
                         Button({
-                            send("save_answer", JSONObject().put("version", version).put("actor_id", routeActor)
+                            send(if (referenced) "save_referenced_answer" else "save_answer",
+                                JSONObject().put("version", version).put("actor_id", routeActor)
                                 .put("digest", copy.getString("digest")).put("confirmed", true))
-                        }, enabled = !pending) { Text("Save private copy to Studio") }
+                        }, enabled = !pending) {
+                            Text(if (referenced) "Save private copy with source references" else "Save private copy to Studio")
+                        }
                     }
                 }
             }

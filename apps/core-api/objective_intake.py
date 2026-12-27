@@ -346,7 +346,7 @@ class Read(Command):
 
 
 class SaveAnswer(Command):
-    operation: Literal["save_answer"]
+    operation: Literal["save_answer", "save_referenced_answer"]
     version: StrictInt = Field(ge=1, le=16)
     actor_id: UUID
     digest: Digest
@@ -1345,7 +1345,8 @@ def project(row, *, actor, workspace, objective_id):
     ):
         raise HTTPException(502, "Objective response scope changed")
     row = {k: v for k, v in row.items() if k not in ("sandbox_output", "sandbox_notice", "synthesis_output", "synthesis_notice",
-                                                        "studio_copy", "studio_notice", "summary_revision", "citation_review")}
+                                                        "studio_copy", "studio_notice", "summary_revision", "citation_review",
+                                                        "reference_copy", "reference_copy_notice")}
     raw = row.get("intake")
     if raw is None:
         return row
@@ -1899,12 +1900,12 @@ def install_objective_intake(app, credentials, authenticated_user, client):
                             view["release_notes"] = await release_clarifications(upstream, headers, actor, body, view)
                     except (HTTPException, TimeoutError, httpx.HTTPError):
                         view["release_notice"] = "No current optional release review could be confirmed."
-                if body.operation in ("read", "save_answer"):
+                if body.operation == "read" or isinstance(body, SaveAnswer):
                     from objective_studio import reviewed_copy, retain_copy
 
                     await attach_sandbox_output(view, upstream, headers, body, actor)
                     await attach_synthesis(view, upstream, headers, body, actor)
-                    document = reviewed_copy(view)
+                    document = reviewed_copy(view, references=body.operation == "save_referenced_answer")
                     if isinstance(body, SaveAnswer):
                         await retain_copy(upstream, headers, actor, view, body, document)
                         return view
