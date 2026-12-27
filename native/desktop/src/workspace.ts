@@ -668,9 +668,9 @@ function objectiveIntake(){
       }
       const summary=result.summary_revision;
       if(summary){
-        text(view,"Reduce the input for this step","h4");
+        text(view,"Reduce oversized model inputs","h4");
         text(view,summary.description);
-        button(view,"Save summary step for review",async()=>{
+        button(view,"Save revised draft for review",async()=>{
           if(!sameObjective())return;
           if(unsavedContract()){status.textContent="Save or discard the edited objective first.";return;}
           await request("revise",{version:result.version,request_id:uuid(),intake:JSON.parse(summary.contract)});

@@ -542,12 +542,12 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
         })}
       </fieldset>}
       {open.summary_revision && <section>
-        <h4>Reduce the input for this step</h4>
+        <h4>Reduce oversized model inputs</h4>
         <p>{open.summary_revision.description}</p>
         <button type="button" disabled={busy || contract !== undefined || revisionText !== undefined ||
           !!source.id || Object.values(answers).some(Boolean)}
           onClick={() => void send('revise', { request_id: crypto.randomUUID(), version: open.version,
-            intake: JSON.parse(open.summary_revision!.contract) })}>Save summary step for review</button>
+            intake: JSON.parse(open.summary_revision!.contract) })}>Save revised draft for review</button>
       </section>}
       {open.shortlist_notice && <p role="status">{open.shortlist_notice}</p>}
       {!!open.shortlist_options?.length && <fieldset disabled={busy || contract !== undefined ||

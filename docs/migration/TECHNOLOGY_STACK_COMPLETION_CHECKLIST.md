@@ -2858,3 +2858,12 @@ of six results and rejected stale or unconfirmed copies. Browser checks
 covered conflict refresh and mismatched receipts. Core and web suites,
 TypeScript and desktop builds passed. Mobile syntax passed. Device
 acceptance and live platform verification remain open.
+
+## 2026-12-28 · S2-03, S5-01/02, S7-01–04 · Shared summaries
+
+Local PostgREST accepted 13 revisions with six to eight inputs and
+withheld two that exceeded the deliverable limit. Ordered dependency
+expansion, replay, stale writes and zero dispatch were checked. The
+existing seven single-step cases also passed. Core and web suites,
+desktop builds and mobile syntax checks passed. Projected sizes still
+require exact release checks and model and device acceptance.

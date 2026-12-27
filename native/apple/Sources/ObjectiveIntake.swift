@@ -686,9 +686,9 @@ struct ObjectiveIntake: View {
                             }.disabled(revisionText != retainedContract || answers.values.contains { !$0.isEmpty })
                         }
                         if let summary = view.summary_revision {
-                            Text("Reduce the input for this step").font(.headline)
+                            Text("Reduce oversized model inputs").font(.headline)
                             Text(verbatim: summary.description)
-                            Button("Save summary step for review") {
+                            Button("Save revised draft for review") {
                                 guard let draft = try? JSONSerialization.jsonObject(with: Data(summary.contract.utf8)) as? [String: Any]
                                 else { notice = "Reload this objective before revising."; return }
                                 send("revise", ["version": version, "intake": draft, "request_id": UUID().uuidString.lowercased()])

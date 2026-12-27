@@ -1376,3 +1376,11 @@ All five clients now offer a separate confirmed Studio save for eligible
 sandbox reports and individual results. Core reconstructs the document
 from the current linked run. A save neither publishes nor queues work.
 The private document persists beyond the source retention window.
+
+## 2026-12-28 · PR #90 · Reduce inputs for several local steps
+
+In Progress · AAI-02–05, 07–09 · Phases 05, 08, 10–14, 17 and 20.
+One reviewed draft can now reduce multiple oversized inputs. Steps
+can share a summary when their first dependencies match in order.
+Different inputs can receive independent summaries. All five clients
+show estimated sizes and the proposed changes before saving.

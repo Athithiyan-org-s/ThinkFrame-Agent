@@ -182,8 +182,28 @@ def reviewed_operations(plan, intake, maximum, knowledge_ready, tools_ready, fam
     return validate_plan({"version": 1, "tasks": nodes})
 
 
+def _summary_group(oversized, step):
+    """Share an ordered prefix across as many oversized consumers as possible, then minimize its length."""
+    from graph_routing import MODEL_INPUT_BYTES, projected_join_bytes
+
+    first = next(iter(oversized))
+    dependencies = oversized[first]["after"]
+    best = None
+    for count in range(2, min(8, len(dependencies)) + 1):
+        prefix = dependencies[:count]
+        summary = {"objective": step["outcome"] + "\n" + step["completion"], "after": prefix}
+        if projected_join_bytes(summary) > MODEL_INPUT_BYTES:
+            break
+        consumers = [index for index, node in oversized.items()
+                     if node["after"][:count] == prefix and projected_join_bytes(
+                         {**node, "after": [step["id"], *node["after"][count:]]}) <= MODEL_INPUT_BYTES]
+        if first in consumers and (not best or len(consumers) > len(best[1])):
+            best = prefix, consumers
+    return best
+
+
 def summary_revision(intake: "Intake", root: UUID):
-    """Offer one explicit local reduction only if both resulting joins fit the review scenario."""
+    """Offer a single draft revision only if every projected local input fits."""
     from graph_routing import MODEL_INPUT_BYTES, projected_join_bytes
     from objective_intake import Intake, stored_intake
 
@@ -208,53 +228,58 @@ def summary_revision(intake: "Intake", root: UUID):
         original = graph_for(intake)
         if not original:
             return None
-        # A single edit must resolve the whole projected overflow. Fixed-input
-        # tools and knowledge operations never serialize model join prompts.
-        oversized = [(i, node) for i, node in enumerate(original["tasks"], 1)
-                     if node["action"] == "local" and projected_join_bytes(node) > MODEL_INPUT_BYTES]
-        if len(oversized) != 1:
-            return None
-        # The first deliverable is the root, outside the numbered route tasks.
-        position, target = oversized[0]
-        final = position == len(items)
-        destination = "final synthesis" if final else items[position].id
-        before = projected_join_bytes(target)
         labels = {f"work_{i}": item.id for i, item in enumerate(items)}
-        name = "join_summary"
-        while name in labels.values():
-            name += "_"
-        # Replace the shortest ordered prefix that fits. The contract refers to
-        # deliverable IDs so renumbering work_N leaves other consumers intact.
-        for count in range(2, min(8, len(target["after"])) + 1):
-            parents = [labels[key] for key in target["after"][:count]]
-            step = {"id": name, "after": parents, "required": True,
-                    "outcome": "Summarize the released findings.",
-                    "completion": "Cite each source and flag gaps or conflicts."}
-            raw = intake.model_dump(mode="json")
-            if not final:
-                consumer = raw["deliverables"][position]
-                if consumer["after"][:count] != parents:
-                    return None
-                consumer["after"] = [name, *consumer["after"][count:]]
-            raw["deliverables"].insert(position, step)
-            revised = Intake.model_validate(raw)
-            graph = graph_for(revised)
-            if not graph or graph["tasks"][:position - 1] != original["tasks"][:position - 1]:
+        # The root deliverable is outside the numbered route tasks. Plan all
+        # insertions against original IDs so unaffected consumers stay intact.
+        oversized = {i: node for i, node in enumerate(original["tasks"], 1)
+                     if node["action"] == "local" and projected_join_bytes(node) > MODEL_INPUT_BYTES}
+        if not oversized:
+            return None
+        raw = intake.model_dump(mode="json")
+        rows = raw["deliverables"]
+        insertions = {}
+        changes = []
+        while oversized:
+            position = next(iter(oversized))
+            name = "join_summary"
+            while name in labels.values() or name in insertions:
+                name += "_"
+            step = {"id": name, "required": True, "outcome": "Summarize results.",
+                    "completion": "Cite each source. Flag gaps or conflicts."}
+            reduction = _summary_group(oversized, step)
+            if not reduction or len(items) + len(insertions) >= 12:
                 return None
-            summary, consumer = graph["tasks"][position - 1:position + 1]
-            if projected_join_bytes(summary) > MODEL_INPUT_BYTES:
-                return None
-            after = projected_join_bytes(consumer)
-            if after > MODEL_INPUT_BYTES:
-                continue
-            prompt = exact_direct_prompt(revised, {}, graph)
-            if len(prompt.encode()) > MODEL_INPUT_BYTES or stored_intake(revised)["missing_inputs"]:
-                return None
-            return {"contract": canonical(raw), "description": (
-                f"Add required local step {name} for {', '.join(parents)}. "
-                f"{step['outcome']} {step['completion']} "
-                f"Estimated input for {destination} falls from {before} to {after} bytes with 240 plain ASCII bytes per result. "
-                "Saving replaces the current draft and requires a new plan. No work starts.")}
+            prefix, consumers = reduction
+            parents = [labels[key] for key in prefix]
+            step["after"] = parents
+            insertions[name] = (position, step)
+            changes.append(f"Add required local step {name} for {', '.join(parents)}.")
+            for index in consumers:
+                target = oversized.pop(index)
+                destination = "final synthesis"
+                if index < len(items):
+                    consumer = rows[index]
+                    if consumer["after"][:len(prefix)] != parents:
+                        return None
+                    consumer["after"] = [name, *consumer["after"][len(prefix):]]
+                    destination = consumer["id"]
+                before = projected_join_bytes(target)
+                after = projected_join_bytes({**target, "after": [name, *target["after"][len(prefix):]]})
+                changes.append(f"Estimated input for {destination} falls from {before} to {after} bytes.")
+
+        for index, step in reversed(insertions.values()):
+            rows.insert(index, step)
+        revised = Intake.model_validate(raw)
+        graph = graph_for(revised)
+        if (not graph or any(node["action"] == "local" and projected_join_bytes(node) > MODEL_INPUT_BYTES
+                             for node in graph["tasks"])
+                or len(exact_direct_prompt(revised, {}, graph).encode()) > MODEL_INPUT_BYTES
+                or stored_intake(revised)["missing_inputs"]):
+            return None
+        changes.append("Each summary must cite every source and flag gaps or conflicts. "
+                       "Estimates assume 240 plain ASCII bytes per result. "
+                       "Saving replaces the current draft and requires a new plan. No work starts.")
+        return {"contract": canonical(raw), "description": " ".join(changes)}
     except (KeyError, ValueError, TypeError, HTTPException):
         return None
     return None

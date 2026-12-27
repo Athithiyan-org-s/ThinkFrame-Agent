@@ -868,13 +868,13 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                     }, enabled = !pending && answers.values.none { it.isNotEmpty() }) { Text(item.getString("label")) }
                 }
                 retained.optJSONObject("summary_revision")?.let { summary ->
-                    Text("Reduce the input for this step")
+                    Text("Reduce oversized model inputs")
                     Text(summary.getString("description"))
                     Button({
                         send("revise", JSONObject().put("version", version).put("request_id", UUID.randomUUID().toString())
                             .put("intake", JSONObject(summary.getString("contract"))))
                     }, enabled = !pending && revision == contract.toString(2) && answers.values.none { it.isNotEmpty() }) {
-                        Text("Save summary step for review")
+                        Text("Save revised draft for review")
                     }
                 }
                 if (retained.has("shortlist_revision")) {
