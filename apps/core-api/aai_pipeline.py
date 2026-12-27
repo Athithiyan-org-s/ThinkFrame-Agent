@@ -658,6 +658,41 @@ class PlanPersistence:
         return budget.budget_id
 
 
+def _chain_slots(keys: list[str], ancestors: dict[str, set[str]], width: int) -> dict[str, int]:
+    """Reuse an identity along a chain, folding excess chains into the slot limit."""
+    if width == 1:
+        return dict.fromkeys(keys, 0)
+
+    # Maximum matching on reachability gives a minimum chain cover. Paths
+    # may cross other specialists. Only endpoints in this scope share a slot.
+    successor = {}
+    # Prefer nearer ancestors, breaking ties in the original plan order.
+    candidates = sorted(keys, key=lambda k: -len(ancestors[k]))
+
+    def attach(child, visited):
+        for parent in candidates:
+            if parent not in ancestors[child] or parent in visited:
+                continue
+            visited.add(parent)
+            if parent not in successor or attach(successor[parent], visited):
+                successor[parent] = child
+                return True
+        return False
+
+    for key in keys:
+        attach(key, set())
+    predecessor = {child: parent for parent, child in successor.items()}
+    slots = {}
+    count = 0
+    for key in keys:
+        if key in predecessor:
+            slots[key] = slots[predecessor[key]]
+        else:
+            slots[key] = count % width
+            count += 1
+    return slots
+
+
 class AAIOrchestrator:
     """Orchestrates the AAI pipeline for objectives."""
 
@@ -914,24 +949,27 @@ class AAIOrchestrator:
             edges=[(dep, step_id) for step_id, deps in plan.dependencies.items() for dep in deps],
             topological_order=self._topological_sort(plan.dependencies),
         )
-        # Estimate per-capability width by graph depth. The ready scheduler
-        # serializes a reused identity even when different depths overlap.
-        # GPU steps already serialize on the shared device lock.
         slots = max(1, min(4, getattr(self._integrations, "parallel_limit", 1)))
-        depth = {}
-        demand = {}
+        ancestors = {}
+        scopes = {}
+        for key in dep_graph.topological_order:
+            parents = plan.dependencies[key]
+            ancestors[key] = set(parents).union(*(ancestors[parent] for parent in parents))
+            step = dep_graph.nodes[key]
+            if step.get("executable") is not False:
+                scope = (step.get("source"), step["capability"])
+                scopes.setdefault(scope, []).append(key)
+
+        assignments = {}
+        for scope, keys in scopes.items():
+            # The single device lock already serializes a GPU-only specialist.
+            width = 1 if all(dep_graph.nodes[k].get("estimated_vram_mb") for k in keys) else slots
+            for key, slot in _chain_slots(keys, ancestors, width).items():
+                assignments[key] = (scope, slot)
         groups = {}
         for key in dep_graph.topological_order:
-            step = dep_graph.nodes[key]
-            depth[key] = 1 + max((depth[parent] for parent in plan.dependencies[key]), default=0)
-            if step.get("executable") is False:
-                continue
-            scope = (step.get("source"), step["capability"])
-            wave = (scope, depth[key])
-            width = 1 if step.get("estimated_vram_mb", 0) else slots
-            slot = demand.get(wave, 0) % width
-            demand[wave] = demand.get(wave, 0) + 1
-            groups.setdefault((scope, slot), []).append(step)
+            if key in assignments:
+                groups.setdefault(assignments[key], []).append(dep_graph.nodes[key])
 
         agents = []
         for i, ((scope, _), steps) in enumerate(groups.items()):

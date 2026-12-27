@@ -44,6 +44,11 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Specialist scheduling.** Tasks that become
+ready while an independent sibling runs can now use a separate identity
+within the worker limit. Optional descendants no longer inflate required
+path priority. See [scheduling checks](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--specialist-scheduling).
+
 **2026-12-27 · In Progress · Tool review conflicts.** On a queue or
 permission conflict, all five clients request a fresh review of the same
 objective revision. No write is retried. See [checks and limitations](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--tool-review-conflicts).

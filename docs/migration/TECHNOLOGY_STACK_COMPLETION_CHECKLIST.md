@@ -2283,3 +2283,22 @@ and zero writes. Only a second confirmation queued work. Desktop UI checks
 used simulated IPC. Tree-sitter parsed the edited Rust, Swift and Kotlin
 sources. Native compilation and device verification remain open.
 No hosted services, deployments or database changes were required.
+
+## PR #90 · Specialist scheduling
+
+2026-12-27 · In Progress · AAI-03, AAI-05, AAI-07, AAI-09 · S5-01, S5-02, S5-05
+
+A ready successor must be able to overlap an unrelated sibling when
+capacity permits. Python now finds a minimum chain cover per source and
+capability, following dependencies through other specialists. Extra chains
+share slots over the worker limit. GPU-only assignments retain one identity
+per scope and all GPU work retains the shared device lock. The scheduler
+prioritizes required paths independently of optional tails. Elapsed step
+measurements use a monotonic clock.
+
+All 157 local AAI tests passed with 10 warnings. The receipt tests cover
+actual overlap with a simulated tool, indirect dependencies, tie ordering
+and duration rounding. An exhaustive local check compared identity counts
+to independent sets across 126,976 combinations of five-node ordered DAGs,
+nonempty specialist subsets and slot limits 1–4. Live worker capacity and
+end-to-end performance remain unverified.

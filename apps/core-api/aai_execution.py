@@ -12,6 +12,7 @@ import asyncio
 from graphlib import TopologicalSorter
 import json
 import re
+from time import monotonic_ns
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -231,14 +232,16 @@ class TeamAllocator:
         width = getattr(scope, "current_width", lambda: ceiling)
         steps = {step["id"]: step for step in plan.steps}
         order = {key: index for index, key in enumerate(steps)}
+        optional = {key for key, step in steps.items() if step.get("arguments", {}).get("required", True) is False}
         depth = dict.fromkeys(steps, 1)
         for child in reversed(list(TopologicalSorter(plan.dependencies).static_order())):
             for parent in plan.dependencies[child]:
-                depth[parent] = max(depth[parent], depth[child] + 1)
+                # Only required descendants can extend a required critical path.
+                if (child in optional) == (parent in optional):
+                    depth[parent] = max(depth[parent], depth[child] + 1)
 
         def priority(key):
-            optional = steps[key].get("arguments", {}).get("required", True) is False
-            return optional, -depth[key], order[key]
+            return key in optional, -depth[key], order[key]
 
         ready, running, completed = set(), {}, {}
 
@@ -303,13 +306,13 @@ class TeamAllocator:
         integrations: ExecutorIntegrations,
     ) -> ExecutionResult:
         """Only confirmed, within-budget outcomes can release descendants."""
-        start_time = datetime.now(timezone.utc)
+        start_time = monotonic_ns()
         step_id = step["id"]
 
         def outcome(success, **fields):
-            elapsed = datetime.now(timezone.utc) - start_time
+            elapsed = monotonic_ns() - start_time
             return ExecutionResult(step_id=step_id, success=success,
-                                   execution_time_ms=max(0, int(elapsed.total_seconds() * 1000)), **fields)
+                                   execution_time_ms=elapsed // 1_000_000, **fields)
 
         try:
             result = await _dispatch_step(integrations, step)
@@ -396,7 +399,7 @@ class SequentialExecutor:
         integrations: Optional[ExecutorIntegrations],
     ) -> ExecutionResult:
         """Execute a single step."""
-        start_time = datetime.now(timezone.utc)
+        start_time = monotonic_ns()
         step_id = step["id"]
         capability = step.get("capability", "")
         arguments = step.get("arguments", {})
@@ -407,7 +410,7 @@ class SequentialExecutor:
             scope = integrations or self._integrations
             result = await _dispatch_step(scope, step)
 
-            exec_time = int((datetime.now(timezone.utc) - start_time).total_seconds() * 1000)
+            exec_time = (monotonic_ns() - start_time) // 1_000_000
 
             if result.success:
                 return ExecutionResult(
@@ -559,7 +562,7 @@ class DelegationManager:
 
     async def _execute_child_step(self, agent: AgentIdentity, step: dict) -> ExecutionResult:
         """Execute a child step."""
-        start_time = datetime.now(timezone.utc)
+        start_time = monotonic_ns()
         step_id = step["id"]
         capability = step.get("capability", "")
         arguments = step.get("arguments", {})
@@ -567,7 +570,7 @@ class DelegationManager:
         try:
             result = await _dispatch_step(self._integrations, step)
 
-            exec_time = int((datetime.now(timezone.utc) - start_time).total_seconds() * 1000)
+            exec_time = (monotonic_ns() - start_time) // 1_000_000
 
             if result.success:
                 return ExecutionResult(

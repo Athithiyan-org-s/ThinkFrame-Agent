@@ -350,3 +350,59 @@ def test_required_work_is_not_silently_dropped():
     with pytest.raises(PlanReceiptError):
         build(ledger, [requested("a"), None])
     assert not ledger.events
+
+
+def test_independent_successor_can_run_before_slow_sibling_finishes():
+    class Overlap(PartialLedger):
+        async def run_sandbox(self, step):
+            if step["id"] == "slow":
+                await asyncio.wait_for(released.wait(), timeout=1)
+            if step["id"] == "child":
+                assert ("completed", "fast") in self.events
+                released.set()
+            return await super().run_sandbox(step)
+
+    released = asyncio.Event()
+    ledger = Overlap()
+    plan = replace(build(ledger, [requested("slow"), requested("fast"),
+                                  requested("child", after=["fast"])]), status=PlanStatus.validated)
+    graph, budget, agents = AAIOrchestrator(ledger)._build_execution_objects(plan)
+    assert [a.assigned_steps for a in agents] == [["slow"], ["fast", "child"]]
+    result = asyncio.run(AAIExecutionEngine(ledger).execute_plan(plan, agents, graph, budget))
+    assert result["success"] and released.is_set()
+    assert ledger.events.index(("run", "child")) < ledger.events.index(("completed", "slow"))
+
+
+def test_minimum_specialist_chains_include_indirect_dependencies():
+    ledger = Ledger()
+    ledger.parallel_limit = 4
+    deps = {"a": [], "b": [], "bridge": ["a"], "shared": ["a", "b"], "exclusive": ["bridge"]}
+    steps = [dict(id=k, depends_on=parents, source="rust", estimated_tokens=1,
+                  capability="sha256" if k == "bridge" else "text_stats") for k, parents in deps.items()]
+    plan = StructuredPlan(str(uuid4()), str(uuid4()), str(ledger.workspace), str(ledger.actor),
+                          steps, deps, 5, 0, status=PlanStatus.validated)
+    _, budget, agents = AAIOrchestrator(ledger)._build_execution_objects(plan)
+    assert [a.assigned_steps for a in agents] == [["a", "exclusive"], ["b", "shared"], ["bridge"]]
+    assert budget.allocated_tokens == 5
+
+
+def test_optional_tail_does_not_outrank_required_path():
+    ledger = PartialLedger()
+    ledger.parallel_limit = 1
+    plan = replace(build(ledger, [requested("short"), requested("start"),
+                                  requested("finish", after=["start"]),
+                                  requested("extra", after=["short"], required=False),
+                                  requested("tail", after=["extra"], required=False)]), status=PlanStatus.validated)
+    graph, budget, agents = AAIOrchestrator(ledger)._build_execution_objects(plan)
+    asyncio.run(AAIExecutionEngine(ledger).execute_plan(plan, agents, graph, budget))
+    assert [k for event, k in ledger.events if event == "run"] == ["start", "short", "finish", "extra", "tail"]
+
+
+def test_receipts_use_monotonic_integer_milliseconds(monkeypatch):
+    ledger = PartialLedger()
+    plan = replace(build(ledger, [requested("measure")]), status=PlanStatus.validated)
+    graph, budget, agents = AAIOrchestrator(ledger)._build_execution_objects(plan)
+    ticks = iter([10**18, 10**18 + 6_999_999])
+    monkeypatch.setattr("aai_execution.monotonic_ns", lambda: next(ticks))
+    asyncio.run(AAIExecutionEngine(ledger).execute_plan(plan, agents, graph, budget))
+    assert ledger.records[0]["execution_time_ms"] == 6
