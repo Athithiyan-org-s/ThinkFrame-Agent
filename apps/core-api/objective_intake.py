@@ -21,7 +21,7 @@ from objective_planning import (
     propose_intake, retained_compaction, summary_revision,
 )
 from objective_usage import attach_usage
-from objective_tools import PermitTool, PublishToolResult, QueueTools, ReviewTools, SaveRemaining, StopTools, tool_controls
+from objective_tools import PermitTool, PublishToolResult, QueueTools, ReviewTools, SaveRemaining, SaveToolResult, StopTools, tool_controls
 from offline_api import Bearer, rpc
 from text_evidence import REVISION_SEPARATOR
 
@@ -664,7 +664,7 @@ OBJECTIVE_COMMAND = TypeAdapter(Annotated[
     DiscoverCandidates | RankCandidates | RetrieveCandidates | CorrectCandidate |
     InvalidateCandidate | PreviewCandidate | CompareCandidates | DetectAmbiguity |
     GetClarificationHistory | ReplanCandidate | Propose | Review | Launch |
-    ReviewTools | QueueTools | SaveRemaining | StopTools | PermitTool | PublishToolResult | SourceOptions | PlanHistory | ApplyCompaction, Field(discriminator="operation"),
+    ReviewTools | QueueTools | SaveRemaining | SaveToolResult | StopTools | PermitTool | PublishToolResult | SourceOptions | PlanHistory | ApplyCompaction, Field(discriminator="operation"),
 ])
 
 

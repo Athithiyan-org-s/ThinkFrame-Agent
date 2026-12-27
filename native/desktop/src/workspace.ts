@@ -215,11 +215,16 @@ function objectiveIntake(){
       try{
         result=await call("objectives",{operation,id:target,...extra});
       }catch(error){
-        if(error!=="OBJECTIVE_REVIEW_CONFLICT"||!["queue_tools","tool_permission","stop_tools","save_remaining","publish_tool_result"].includes(operation)||
+        if(error!=="OBJECTIVE_REVIEW_CONFLICT"||!["queue_tools","tool_permission","stop_tools","save_remaining","publish_tool_result","save_tool_result"].includes(operation)||
            !current()||id.value.trim().toLowerCase()!==target)throw error;
         const refreshed=await request("review_tools",{version:extra.version},target);
         if(refreshed.version!==extra.version||!refreshed.tool_review)throw Error();
         return {...refreshed,reviewConflict:true};
+      }
+      if(operation==="save_tool_result"){
+        const saved=result.tool_review?.results?.filter((item:Row)=>item.studio_copy?.saved===true);
+        if(result.version!==extra.version||saved?.length!==1||saved[0].id!==extra.artifact_id||
+           saved[0].studio_copy.digest!==extra.digest)throw Error();
       }
       const launch=operation==="launch_preview"||operation==="launch";
       if(!current()||result.id!==target||result.workspace_id!==workspace||result.actor_id!==owner||
@@ -338,6 +343,16 @@ function objectiveIntake(){
           tools.append(article);
           text(article,item.title+" · "+item.status,"h4");
           text(article,item.answer,"pre");
+          if(item.studio_notice)text(article,item.studio_notice);
+          const copy=item.studio_copy;
+          if(copy){
+            text(article,copy.title+" · "+copy.bytes+" bytes");
+            if(copy.saved===true)text(article,"Saved privately in Studio under Objectives.");
+            else{
+              text(article,"A private copy stays in Studio after the result expires.");
+              change("Save private copy to Studio","save_tool_result",{artifact_id:item.id,digest:copy.digest},article);
+            }
+          }
           if(item.receipt)text(article,"Publication receipt "+item.receipt);
           else if(item.publishable===true)change("Publish this result in the workspace","publish_tool_result",
             {artifact_id:item.id,artifact_version:item.version,plan_id:item.plan,digest:item.digest},article);

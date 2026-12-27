@@ -24,22 +24,50 @@ def reviewed_copy(view):
     if not label:
         return None
     text = label + "\n\n" + (answer or tool)
+    source = [execution.get("proposal_id"), execution.get("deadline"),
+              execution.get("graph_revision"), execution.get("graph_digest")]
+    return _document(view, view, "objective-studio-v1", source, text)
+
+
+def _document(view, target, schema, source, text):
     size = len(text.encode())
-    ceiling = (intake.get("ceilings") or {}).get("artifact_bytes")
+    ceiling = (view["intake"].get("ceilings") or {}).get("artifact_bytes")
     if ("\x00" in text or size > min(ceiling or 12000, 12000)
             or len(json.dumps({"studio": "documents", "text": text}, ensure_ascii=False).encode()) > 32000):
-        view["studio_notice"] = "The full result exceeds the objective or Studio limits. No copy was made."
+        target["studio_notice"] = "The full result exceeds the objective or Studio limits. No copy was made."
         return None
 
-    identity = ["objective-studio-v1", view["workspace_id"], view["actor_id"], view["id"],
-                view["version"], execution.get("proposal_id"), execution.get("deadline"),
-                execution.get("graph_revision"), execution.get("graph_digest"), text]
+    identity = [schema, view["workspace_id"], view["actor_id"], view["id"], view["version"], *source, text]
     digest = sha256(json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
     key = UUID(hex=digest[:32], version=4)
     title = f"Objective {view['id'][:8]} · v{view['version']} · {digest[:8]}"
-    view["studio_copy"] = {"id": str(key), "title": title, "digest": digest, "bytes": size, "saved": False}
+    target["studio_copy"] = {"id": str(key), "title": title, "digest": digest, "bytes": size, "saved": False}
     return Save(operation="save", kind="artifact", workspace_id=view["workspace_id"], id=key, revision=0,
                 project="Objectives", title=title, content=Artifact(studio="documents", text=text))
+
+
+async def tool_copies(upstream, headers, actor, view, command, snapshot, results):
+    """Rebuild copy offers only for the current, fully linked attempt."""
+    requested = command.operation == "save_tool_result"
+    selected = None
+    request = snapshot.request or {}
+    if (results and results.linked and snapshot.activity and snapshot.activity.version == command.version
+            and request.get("objective_version") == command.version and request.get("cancel_requested") is False
+            and request.get("job_state") == "succeeded" and request.get("execution_status") == "executed"):
+        for item in results.outputs:
+            if item["plan"] != str(snapshot.activity.plan_id) or not (item["publishable"] or item["receipt"]):
+                continue
+            source = [request["id"], item["plan"], item["id"], item["version"], item["digest"]]
+            document = _document(view, item, "tool-studio-v1", source, item["title"] + "\n\n" + item["answer"])
+            if requested and document and item["id"] == str(command.artifact_id):
+                selected = document, item["studio_copy"]
+    if not requested:
+        return
+    if not selected or not command.confirmed or selected[1]["digest"] != command.digest:
+        raise HTTPException(409, "Review the current sandbox result before saving")
+    document, offer = selected
+    await save_library_version(upstream, headers, actor, document, recover_creation=True)
+    offer["saved"] = True
 
 
 async def retain_copy(upstream, headers, actor, view, body, document):

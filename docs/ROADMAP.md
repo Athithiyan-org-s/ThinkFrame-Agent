@@ -1368,3 +1368,11 @@ Plan review now flags oversized model inputs before the final step.
 For eligible local plans, the proposed revision adds a summary before
 the affected step. Other consumers retain their original dependencies.
 Each revised plan needs a new review before execution.
+
+## 2026-12-28 · PR #90 · Private copies from sandbox review
+
+In Progress · AAI-04, 06–09 · Phases 05, 08, 11, 13–15 and 20.
+All five clients now offer a separate confirmed Studio save for eligible
+sandbox reports and individual results. Core reconstructs the document
+from the current linked run. A save neither publishes nor queues work.
+The private document persists beyond the source retention window.

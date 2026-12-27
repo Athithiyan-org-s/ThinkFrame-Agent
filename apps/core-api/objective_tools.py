@@ -41,6 +41,13 @@ class SaveRemaining(ReviewTools):
     confirmed: StrictBool
 
 
+class SaveToolResult(ReviewTools):
+    operation: Literal["save_tool_result"]
+    artifact_id: UUID
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    confirmed: StrictBool
+
+
 class PublishToolResult(ReviewTools):
     operation: Literal["publish_tool_result"]
     plan_id: UUID
@@ -778,6 +785,12 @@ async def tool_controls(upstream, headers, actor, command):
                 controls["digest"] = permission_digest(contract, names, active)
         if cancellable:
             controls.update(request_id=snapshot.request["id"], request_version=snapshot.request["objective_version"])
+        if command.operation in ("review_tools", "save_tool_result"):
+            from objective_studio import tool_copies
+
+            # Keep copy errors outside the optional history read. Never
+            # acknowledge an unverified write as a successful refresh.
+            await tool_copies(upstream, headers, actor, view, command, snapshot, results)
         # This is a refreshed intake view. No graph grant is returned.
         return {**view, "tool_review": controls}
     except (KeyError, ValueError, TypeError, AttributeError):

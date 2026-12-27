@@ -2123,8 +2123,9 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 invalid()
             body.update(version=integer(values['version'], 1, 16), actor_id=str(session.user_id),
                         digest=values['digest'], confirmed=True)
-        elif operation in ('review_tools', 'queue_tools', 'stop_tools', 'tool_permission', 'publish_tool_result', 'save_remaining'):
+        elif operation in ('review_tools', 'queue_tools', 'stop_tools', 'tool_permission', 'publish_tool_result', 'save_remaining', 'save_tool_result'):
             fields = {'review_tools': (), 'queue_tools': ('digest', 'confirm'),
+                      'save_tool_result': ('artifact_id', 'digest', 'confirm'),
                       'save_remaining': ('plan_id', 'digest', 'confirm'),
                       'publish_tool_result': ('artifact_id', 'plan_id', 'artifact_version', 'digest', 'confirm'),
                       'stop_tools': ('request_id', 'request_version', 'confirm'),
@@ -2137,6 +2138,8 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 body['confirmed'] = True
             if operation == 'queue_tools':
                 body['digest'] = values['digest']
+            elif operation == 'save_tool_result':
+                body.update(artifact_id=uid(values['artifact_id']), digest=values['digest'])
             elif operation == 'save_remaining':
                 body.update(plan_id=uid(values['plan_id']), digest=values['digest'])
             elif operation == 'publish_tool_result':
@@ -2247,7 +2250,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         try:
             result = await call(body)
         except HTTPException as exc:
-            if exc.status_code != 409 or operation not in ('queue_tools', 'tool_permission', 'stop_tools', 'save_remaining', 'publish_tool_result'):
+            if exc.status_code != 409 or operation not in ('queue_tools', 'tool_permission', 'stop_tools', 'save_remaining', 'publish_tool_result', 'save_tool_result'):
                 raise
             review_conflict = True
             result = await call({'workspace_id': workspace, 'id': identity, 'operation': 'review_tools',
@@ -2259,6 +2262,13 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             receipt = record(result.get('studio_copy'))
             if (receipt.get('saved') is not True or receipt.get('digest') != body['digest']
                     or result.get('version') != body['version']):
+                bad_core()
+            plans = {}
+        elif operation == 'save_tool_result' and not review_conflict:
+            outputs = rows(record(result.get('tool_review')).get('results', []), 13)
+            saved = [item for item in outputs if record(item.get('studio_copy', {})).get('saved') is True]
+            if (len(saved) != 1 or saved[0]['id'] != body['artifact_id']
+                    or saved[0]['studio_copy']['digest'] != body['digest'] or result.get('version') != body['version']):
                 bad_core()
             plans = {}
         elif operation in ('launch_preview', 'launch'):
@@ -2329,6 +2339,18 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                     content += action(request, path, fields, 'Save recovery draft')
             for item in rows(review.get('results', []), 13):
                 content += '<article><h4>' + e(item['title']) + ' · ' + e(item['status']) + '</h4><pre>' + e(item['answer']) + '</pre>'
+                if item.get('studio_notice'):
+                    content += '<p>' + e(item['studio_notice']) + '</p>'
+                if item.get('studio_copy'):
+                    copy = record(item['studio_copy'])
+                    content += '<p>' + e(copy['title']) + ' · ' + e(str(copy['bytes'])) + ' bytes</p>'
+                    if copy.get('saved') is True:
+                        content += '<p role="status">Saved privately in Studio under Objectives.</p>'
+                    else:
+                        fields = (fields_for('save_tool_result') + with_version + hidden('artifact_id', item['id'])
+                                  + hidden('digest', copy['digest'])
+                                  + confirm('Keep this private copy in Studio after the result expires'))
+                        content += action(request, path, fields, 'Save private copy to Studio')
                 if item.get('receipt'):
                     content += '<p>Publication receipt <code>' + e(item['receipt']) + '</code></p>'
                 elif item.get('publishable') is True:

@@ -116,6 +116,18 @@ private fun ToolReviewControls(review: JSONObject?, version: Int, enabled: Boole
     for (item in review.optJSONArray("results").objects()) {
         Text(item.getString("title") + " · " + item.getString("status"))
         SelectionContainer { Text(item.getString("answer")) }
+        if (!item.isNull("studio_notice")) Text(item.getString("studio_notice"))
+        item.optJSONObject("studio_copy")?.let { copy ->
+            Text(copy.getString("title") + " · " + copy.getInt("bytes") + " bytes")
+            if (copy.getBoolean("saved")) {
+                Text("Saved privately in Studio under Objectives.")
+            } else {
+                Button({
+                    decision = ToolDecision("Keep this private copy in Studio after the result expires", "save_tool_result",
+                        JSONObject().put("artifact_id", item.getString("id")).put("digest", copy.getString("digest")))
+                }, enabled = enabled) { Text("Save private copy to Studio") }
+            }
+        }
         if (!item.isNull("receipt")) {
             SelectionContainer { Text("Publication receipt " + item.getString("receipt")) }
         } else if (item.getBoolean("publishable")) {
@@ -277,7 +289,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 val result = try {
                     request(operation, values)
                 } catch (conflict: APIConflictException) {
-                    if (operation !in setOf("queue_tools", "tool_permission", "stop_tools", "save_remaining", "publish_tool_result") || currentOwner !== owner) throw conflict
+                    if (operation !in setOf("queue_tools", "tool_permission", "stop_tools", "save_remaining", "publish_tool_result", "save_tool_result") || currentOwner !== owner) throw conflict
                     currentCoroutineContext().ensureActive()
                     val version = values.getInt("version")
                     val updated = request("review_tools", JSONObject().put("version", version))
@@ -285,6 +297,18 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                         !updated.has("proposals"))
                     reviewConflict = true
                     updated
+                }
+                if (operation == "save_tool_result" && !reviewConflict) {
+                    val saved = result.getJSONObject("tool_review").getJSONArray("results").objects()
+                        .single { it.optJSONObject("studio_copy")?.opt("saved") == true }
+                    require(saved.get("id") == values.get("artifact_id") &&
+                        saved.getJSONObject("studio_copy").get("digest") == values.get("digest") &&
+                        result.getInt("version") == values.getInt("version") && api.approvalIdentity() == actor)
+                    currentCoroutineContext().ensureActive()
+                    if (currentOwner !== owner) return@launch
+                    intake = result
+                    notice = ""
+                    return@launch
                 }
                 if (operation == "save_answer") {
                     val copy = result.getJSONObject("studio_copy")

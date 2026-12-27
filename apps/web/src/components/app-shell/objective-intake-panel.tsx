@@ -27,7 +27,8 @@ type Intake = {
     remaining?: { plan: string; digest: string; draft?: string; overview?: string; notice?: string; steps?: string[] };
     activity?: { plan: string; summary: string; usage: string; timing: string; impact?: string[]; performance?: string[]; steps: string[]; events: string[] };
     results?: { id: string; plan: string; title: string; status: string; answer: string; digest: string;
-      version: number; publishable: boolean; receipt: string | null }[];
+      version: number; publishable: boolean; receipt: string | null;
+      studio_copy?: Intake['studio_copy']; studio_notice?: string }[];
     capacity: string; summary: string; queue_notice?: string; dispatch_notice?: string; timeline?: string[]; receipt?: string; blocker?: string; steps: string[];
     owner: boolean; permissions: { name: string; active: boolean; label: string; impact?: string; digest?: string }[];
     digest?: string; request_id?: string; request_version?: number;
@@ -171,7 +172,7 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
       });
     const call = async (command: string, values: Record<string, unknown> = {}) => {
       let response = await post(command, values);
-      if (response.status === 409 && ['queue_tools', 'tool_permission', 'stop_tools', 'save_remaining', 'publish_tool_result'].includes(command)) {
+      if (response.status === 409 && ['queue_tools', 'tool_permission', 'stop_tools', 'save_remaining', 'publish_tool_result', 'save_tool_result'].includes(command)) {
         // A conflict can follow a write. Only reread this revision, with no consent or mutation fields.
         reviewConflict = true;
         response = await post('review_tools', { version: values.version });
@@ -180,6 +181,13 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
       const value = await response.json();
       if (reviewConflict && (value.version !== values.version || !value.tool_review ||
           typeof value.actor_id !== 'string' || value.actor_id !== view?.actor_id || Array.isArray(value.proposals))) throw Error();
+      if (command === 'save_tool_result' && !reviewConflict) {
+        const saved = value.tool_review?.results?.filter((item: { studio_copy?: Intake['studio_copy'] }) =>
+          item.studio_copy?.saved === true);
+        if (!view?.actor_id || value.actor_id !== view.actor_id || value.version !== values.version ||
+            saved?.length !== 1 || saved[0].id !== values.artifact_id ||
+            saved[0].studio_copy.digest !== values.digest) throw Error();
+      }
       if (command === 'save_answer' && (value.actor_id !== values.actor_id || value.version !== values.version ||
           value.studio_copy?.saved !== true || value.studio_copy.digest !== values.digest ||
           value.studio_copy.id !== view?.studio_copy?.id)) throw Error();
@@ -931,6 +939,15 @@ function ToolRunReview({ review, version, send, openDraft }: {
     {review.results?.map(item => <article key={item.id} style={{ overflowWrap: 'anywhere' }}>
       <h4>{item.title} · {item.status}</h4>
       <p style={{ whiteSpace: 'pre-wrap' }}>{item.answer}</p>
+      {item.studio_notice && <p>{item.studio_notice}</p>}
+      {item.studio_copy && <>
+        <p>{item.studio_copy.title} · {item.studio_copy.bytes} bytes</p>
+        {item.studio_copy.saved ? <p role="status">Saved privately in Studio under Objectives.</p> :
+          <button type="button" onClick={() => change('Keep this private copy in Studio after the result expires?',
+            'save_tool_result', { artifact_id: item.id, digest: item.studio_copy?.digest })}>
+            Save private copy to Studio
+          </button>}
+      </>}
       {item.receipt && <p>Publication receipt <code>{item.receipt}</code></p>}
       {item.publishable && <button type="button" onClick={() => change(
         'Publish this result in the workspace for revision ' + version + '?', 'publish_tool_result',

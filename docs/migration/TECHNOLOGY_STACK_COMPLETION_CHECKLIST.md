@@ -2850,3 +2850,11 @@ Local PostgREST tests exercised six, seven and eight inputs in reverse
 order, fresh proposals, idempotent revision replay and stale edit denial.
 There was no eligible local model for inference. Multiple oversized joins,
 native device acceptance and actual release sizes need separate review.
+
+## 2026-12-28 · S2-03, S5-01/02, S7-01–04, S8-06 · Private tool results
+
+Local PostgREST and Rust worker runs exercised concurrent private saves
+of six results and rejected stale or unconfirmed copies. Browser checks
+covered conflict refresh and mismatched receipts. Core and web suites,
+TypeScript and desktop builds passed. Mobile syntax passed. Device
+acceptance and live platform verification remain open.

@@ -249,6 +249,8 @@ private struct IntakeSnapshot: Decodable {
             let receipt: String?
             let version: Int
             let publishable: Bool
+            let studio_copy: StudioCopy?
+            let studio_notice: String?
         }
         let activity: Activity?
         let results: [Output]?
@@ -344,6 +346,18 @@ private struct ToolReviewControls: View {
                     VStack(alignment: .leading) {
                         Text(verbatim: item.title + " · " + item.status).font(.headline)
                         Text(verbatim: item.answer).textSelection(.enabled)
+                        if let message = item.studio_notice { Text(verbatim: message) }
+                        if let copy = item.studio_copy {
+                            Text(verbatim: copy.title + " · " + String(copy.bytes) + " bytes")
+                            if copy.saved {
+                                Text("Saved privately in Studio under Objectives.")
+                            } else {
+                                Button("Save private copy to Studio") {
+                                    decision = Decision(label: "Keep this private copy in Studio after the result expires",
+                                        operation: "save_tool_result", values: ["artifact_id": item.id, "digest": copy.digest])
+                                }
+                            }
+                        }
                         if let receipt = item.receipt {
                             Text(verbatim: "Publication receipt " + receipt).font(.footnote).textSelection(.enabled)
                         } else if item.publishable {
@@ -1289,7 +1303,7 @@ struct ObjectiveIntake: View {
                 do {
                     result = try await request(operation, values)
                 } catch let conflict as APIConflict {
-                    guard ["queue_tools", "tool_permission", "stop_tools", "save_remaining", "publish_tool_result"].contains(operation), generation == epoch,
+                    guard ["queue_tools", "tool_permission", "stop_tools", "save_remaining", "publish_tool_result", "save_tool_result"].contains(operation), generation == epoch,
                           let version = values["version"] as? Int else { throw conflict }
                     try Task.checkCancellation()
                     let updated = try await request("review_tools", ["version": version])
@@ -1297,6 +1311,17 @@ struct ObjectiveIntake: View {
                     else { throw APIError.invalidResponse }
                     result = updated
                     reviewConflict = true
+                }
+                if operation == "save_tool_result" && !reviewConflict {
+                    let saved = result.tool_review?.results?.filter { $0.studio_copy?.saved == true } ?? []
+                    guard saved.count == 1, saved[0].id == values["artifact_id"] as? String,
+                          saved[0].studio_copy?.digest == values["digest"] as? String,
+                          result.version == values["version"] as? Int else { throw APIError.invalidResponse }
+                    try Task.checkCancellation()
+                    guard try await api.approvalIdentity() == actor, generation == epoch else { return }
+                    view = result
+                    notice = ""
+                    return
                 }
                 if operation == "save_answer" {
                     try Task.checkCancellation()
