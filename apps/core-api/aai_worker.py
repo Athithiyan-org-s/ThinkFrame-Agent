@@ -29,7 +29,6 @@ migration is required to activate this path.
 """
 import asyncio
 import base64
-import json
 import os
 import re
 import signal
@@ -40,6 +39,7 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
+from execution_json import InvalidExecutionJSON, decode_execution_json
 from worker_secret import worker_secret
 from durable_worker import DurableJob, DurableWorker, JobFailure, WorkerRPC, WorkerStore
 from objective_intake import ObjectiveRecord
@@ -74,7 +74,7 @@ class AAIRPC(WorkerRPC):
         from durable_worker import WorkerUnavailable
         binding = WorkerStore.binding(job, self.worker_id)
         try:
-            row = json.loads(await self("manage_aai_capability_fence", {
+            row = decode_execution_json(await self("manage_aai_capability_fence", {
                 **binding, "p_plan": plan, "p_resource": resource,
                 "p_token": token, "p_acquire": acquire,
             }))
@@ -107,9 +107,11 @@ class AAIRPC(WorkerRPC):
                         "p_sample": sample, "p_claim": claim and eligible,
                     })
                     if claim:
+                        # WorkerStore validates the original JSON against the strict job schema.
+                        decode_execution_json(response)
                         self.parallel_limit = slots if eligible else 0
                         return response if eligible else b"null"
-                    value = json.loads(response)
+                    value = decode_execution_json(response)
                     ready = eligible and isinstance(value, dict) and value.get("ready") is True
                     self.parallel_limit = slots if ready else 0
                     return self.parallel_limit > 0
@@ -150,7 +152,7 @@ def connection() -> tuple[str, str]:
         if not 1 <= len(key) <= 8192 or not re.fullmatch(r"[A-Za-z0-9_.-]+", key):
             raise ValueError
         _, payload, _ = key.split(".")
-        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        claims = decode_execution_json(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
         if not isinstance(claims, dict) or claims.get("role") != "service_role":
             raise ValueError
     except Exception:
@@ -162,7 +164,7 @@ def connection() -> tuple[str, str]:
 async def read_worker_objective(rpc: AAIRPC, job: DurableJob) -> ObjectiveRecord | None:
     """Read only the revision attached to this active lease and request."""
     try:
-        row = json.loads(await rpc("read_claimed_aai_objective", WorkerStore.binding(job, rpc.worker_id)))
+        row = decode_execution_json(await rpc("read_claimed_aai_objective", WorkerStore.binding(job, rpc.worker_id)))
     except (ValueError, TypeError, RecursionError):
         raise JobFailure("AAI_OBJECTIVE_INVALID") from None
     if row is None:
@@ -311,7 +313,7 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                 raise PermissionError("AAI_UNKNOWN_BACKEND")
             try:
                 granted = capability_granted(await integrations.evaluate_capability_eligibility(capability))
-            except (PlanReceiptError, RecursionError):
+            except (PlanReceiptError, InvalidExecutionJSON, RecursionError):
                 raise PermissionError("AAI_TOOL_DENIED") from None
             if not granted:
                 raise PermissionError("AAI_TOOL_DENIED")
@@ -355,7 +357,7 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                                 "plan": bundle["plan"].plan_id, "step": step["id"],
                                 "invocation": str(invocation), "capability": operation.tool}
                     try:
-                        receipt = json.loads(await rpc("begin_aai_sandbox_dispatch", {
+                        receipt = decode_execution_json(await rpc("begin_aai_sandbox_dispatch", {
                             **WorkerStore.binding(job, worker_id), "p_plan": expected["plan"],
                             "p_step": step["id"], "p_invocation": str(invocation),
                             "p_capability": operation.tool, "p_input_digest": digest,
@@ -403,7 +405,7 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
             # database independently rules out any dispatch on any lease.
             await check_ownership()
             try:
-                answer = json.loads(await rpc("reserve_aai_preflight_retry", {
+                answer = decode_execution_json(await rpc("reserve_aai_preflight_retry", {
                     **WorkerStore.binding(job, worker_id), "p_plan": plan.plan_id, "p_step": step["id"],
                 }))
             except (WorkerUnavailable, TypeError, ValueError, RecursionError):
@@ -429,7 +431,7 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
             bundle = await orchestrator.prepare_execution(
                 objective, str(job.workspace_id), str(job.actor_id)
             )
-        except (PlanReceiptError, json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+        except (PlanReceiptError, InvalidExecutionJSON, RecursionError):
             raise JobFailure("AAI_PLAN_UNCONFIRMED") from None
         except httpx.HTTPStatusError as exc:
             code = exc.response.status_code
@@ -455,7 +457,7 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
         plan = bundle["plan"]
         await check_ownership()
         try:
-            bound = json.loads(await rpc("bind_aai_attempt", {
+            bound = decode_execution_json(await rpc("bind_aai_attempt", {
                 **WorkerStore.binding(job, worker_id), "p_plan": plan.plan_id,
                 "p_width": integrations.parallel_limit,
             }))
@@ -512,7 +514,7 @@ async def dispatch_loop(rpc, stop):
         try:
             if not await rpc.ready():
                 raise WorkerUnavailable("AAI_CAPACITY_UNAVAILABLE")
-            value = json.loads(await rpc("dispatch_aai_execution_requests", {"p_limit": 10}))
+            value = decode_execution_json(await rpc("dispatch_aai_execution_requests", {"p_limit": 10}))
             if (not isinstance(value, dict) or type(value.get("dispatched")) is not int
                     or not 0 <= value["dispatched"] <= 20
                     or type(value.get("failed")) is not int or not 0 <= value["failed"] <= 20):

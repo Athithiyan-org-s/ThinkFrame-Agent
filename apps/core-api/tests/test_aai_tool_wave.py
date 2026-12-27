@@ -17,6 +17,9 @@ from objective_intake import SaveToolDraft, stored_intake
 
 # Each malformed response must stop the worker at the offending call.
 INVALID_PLANNING = {
+    "duplicate_grant": ("evaluate_capability_eligibility", b'{"eligible":false,"eligible":true}'),
+    "duplicate_graph": ("validate_dependency_graph", b'{"valid":false,"valid":true}'),
+    "duplicate_runtime": ("check_runtime_compatibility", b'{"compatible":false,"compatible":true}'),
     "graph_conflict": ("validate_dependency_graph", {"valid": True, "errors": ["cycle"]}),
     "graph_shape": ("validate_dependency_graph", []),
     "runtime_conflict": ("check_runtime_compatibility", {"compatible": True, "reasons": ["offline"]}),
@@ -31,10 +34,10 @@ INVALID_PLANNING = {
 }
 
 
-@pytest.mark.parametrize("scenario", ["success", "before_write", "lost_reply", "duplicate_outcome", "wrong_error", "partial", "text", "interpret",
+@pytest.mark.parametrize("scenario", ["success", "before_write", "lost_reply", "duplicate_outcome", "wrong_error", "duplicate_result", "duplicate_marker", "partial", "text", "interpret",
                                       "report", "blocked", "missing_draft", "wrong_counts", "digests",
                                       "optional_denied", "revoked_before", "revoked_after",
-                                      "hashes_allowed", "hashes_denied", "intent_foreign", "intent_invalid",
+                                      "summary_allowed", "summary_denied", "hashes_allowed", "hashes_denied", "intent_foreign", "intent_invalid",
                                       "intent_missing", "intent_rejected", "intent_count",
                                       "invalid_before", "invalid_after", *INVALID_PLANNING])
 def test_tool_wave(monkeypatch, scenario):
@@ -43,7 +46,7 @@ def test_tool_wave(monkeypatch, scenario):
 
 @pytest.mark.skipif(os.environ.get("THINKFRAME_TEST_SANDBOX") != "true",
                     reason="requires a dedicated, running local Rust sandbox")
-@pytest.mark.parametrize("scenario", ["report", "digests", "hashes_denied", "revoked_after", "missing_draft"])
+@pytest.mark.parametrize("scenario", ["summary_allowed", "summary_denied", "report", "digests", "hashes_denied", "revoked_after", "missing_draft"])
 def test_live_rust_wave(monkeypatch, scenario):
     run_wave(monkeypatch, scenario, live=True)
 
@@ -62,6 +65,11 @@ def run_wave(monkeypatch, scenario, *, live):
     parents = ["original", "revised"]
     if scenario == "digests":
         parents.extend(["original_sha256", "revised_sha256"])
+    summary = scenario in ("summary_allowed", "summary_denied")
+    if summary:
+        draft = SaveToolDraft(workspace_id=job.workspace_id, id=job.resource_id, operation="save_tool_draft",
+                              task="summary_optional_sha256", original="a")
+        intake = stored_intake(draft.submission().intake)
     if report:
         task = "revision_report_sha256" if scenario == "digests" else "revision_report"
         draft = SaveToolDraft(workspace_id=job.workspace_id, id=job.resource_id, operation="save_tool_draft",
@@ -128,6 +136,8 @@ def run_wave(monkeypatch, scenario, *, live):
             elif scenario == "blocked" and request["input"] == "a":
                 data, error = None, "INVALID_INPUT"
             reply = json.dumps(dict(invocation_id=request["invocation_id"], error=error, data=data)).encode()
+            if scenario == "duplicate_result":
+                reply = reply.replace(b'"words": 1', b'"words": 9, "words": 1')
             if scenario == "duplicate_outcome":
                 reply = b'{"error":"INVALID_INPUT",' + reply[1:]
             if scenario == "wrong_error":
@@ -147,6 +157,8 @@ def run_wave(monkeypatch, scenario, *, live):
         calls.append(name)
         if scenario in INVALID_PLANNING and name == INVALID_PLANNING[scenario][0]:
             reply = INVALID_PLANNING[scenario][1]
+            if isinstance(reply, bytes):
+                return httpx.Response(200, content=reply)
             return httpx.Response(200, content=b"{") if reply is None else httpx.Response(200, json=reply)
         p = json.loads(request.content)
         plan = p.get("p_plan_id")
@@ -179,12 +191,14 @@ def run_wave(monkeypatch, scenario, *, live):
             if name == "begin_aai_sandbox_dispatch":
                 markers[p["p_step"]] = p["p_invocation"]
                 row.update(worker=str(worker), invocation=p["p_invocation"], capability=p["p_capability"])
+                if scenario == "duplicate_marker":
+                    return httpx.Response(200, content=b'{"fence":0,' + json.dumps(row).encode()[1:])
             else:
                 assert p["p_step"] not in retries
                 retries.append(p["p_step"])
                 row.update(allowed=True)
         elif name == "evaluate_capability_eligibility":
-            denied = ((scenario in ("optional_denied", "hashes_denied") and p["p_capability_name"] == "sha256")
+            denied = ((scenario in ("optional_denied", "hashes_denied", "summary_denied") and p["p_capability_name"] == "sha256")
                       or (scenario == "revoked_before" and "bind_aai_attempt" in calls)
                       or (scenario == "revoked_after" and writes))
             if ((scenario == "invalid_before" and "bind_aai_attempt" in calls)
@@ -204,6 +218,9 @@ def run_wave(monkeypatch, scenario, *, live):
                 assert p["p_context"]["actions"] == {"b": "permission"}
                 assert p["p_context"]["blocked"] == {"tail": ["b"]}
                 assert p["p_context"]["retained"] == ["a"]
+            if scenario == "summary_denied":
+                assert p["p_context"]["actions"] == {"sha256": "permission"}
+                assert p["p_context"]["retained"] == ["text_stats"]
             if scenario == "hashes_denied":
                 assert p["p_context"]["actions"] == {"original_sha256": "permission", "revised_sha256": "permission"}
                 assert p["p_context"]["blocked"] == {}
@@ -265,7 +282,12 @@ def run_wave(monkeypatch, scenario, *, live):
         assert not caught.value.retryable and calls[-1] == "record_intent_assessment"
         assert not markers and not writes and not receipts and not artifacts
         return
-    if scenario in ("lost_reply", "duplicate_outcome", "wrong_error", "missing_draft", "wrong_counts", "revoked_after", "invalid_after"):
+    if scenario == "duplicate_marker":
+        with pytest.raises(JobFailure, match="AAI_DISPATCH_UNCONFIRMED") as caught:
+            asyncio.run(run())
+        assert not caught.value.retryable and markers and not writes and not retries and not artifacts
+        return
+    if scenario in ("lost_reply", "duplicate_outcome", "wrong_error", "duplicate_result", "missing_draft", "wrong_counts", "revoked_after", "invalid_after"):
         code = "AAI_DISPATCH_UNCONFIRMED" if scenario != "missing_draft" else "AAI_STEP_UNCONFIRMED"
         with pytest.raises(JobFailure, match=code) as caught:
             asyncio.run(run())
@@ -280,11 +302,11 @@ def run_wave(monkeypatch, scenario, *, live):
     if scenario in ("text", "interpret"):
         assert result["status"] == "limited" and calls == ["read_claimed_aai_objective"]
         return
-    success = scenario in ("success", "report", "digests", "hashes_allowed")
+    success = scenario in ("success", "report", "digests", "hashes_allowed", "summary_allowed")
     assert result["status"] == "executed" and result["execution"]["success"] is success
     assert len(writes) == len(markers) == {
         "hashes_allowed": 5, "hashes_denied": 3,
-        "before_write": 0, "partial": 1, "report": 3, "digests": 5, "revoked_before": 0, "invalid_before": 0, "optional_denied": 1,
+        "summary_denied": 1, "before_write": 0, "partial": 1, "report": 3, "digests": 5, "revoked_before": 0, "invalid_before": 0, "optional_denied": 1,
     }.get(scenario, 2)
     assert len(retries) == {"before_write": 2, "partial": 1}.get(scenario, 0)
     assert len(artifacts) == 1 and artifacts[0]["p_provenance"]["claim"] == binding
@@ -293,13 +315,17 @@ def run_wave(monkeypatch, scenario, *, live):
     assert {item["deliverable_id"]: item["artifact_id"] for item in final["deliverable_outcomes"]} == drafts
     assert final["steps_succeeded"] == {
         "hashes_allowed": 5, "hashes_denied": 3,
-        "partial": 1, "success": 2, "report": 3, "digests": 5, "blocked": 1, "optional_denied": 1,
+        "summary_denied": 1, "summary_allowed": 2, "partial": 1, "success": 2, "report": 3, "digests": 5, "blocked": 1, "optional_denied": 1,
     }.get(scenario, 0)
+    if summary:
+        assert result["execution"]["evaluation"]["required_complete"]
+        assert set(markers) == ({"text_stats", "sha256"} if success else {"text_stats"})
+        assert [s["required"] for s in final["deliverable_outcomes"]] == [True, False]
     if flexible:
         assert result["execution"]["evaluation"]["required_complete"]
         assert set(parents + ["line_diff"]) <= markers.keys()
         assert [s["required"] for s in final["deliverable_outcomes"]] == [True, True, False, False, True]
-    fences = 6 if scenario in ("digests", "hashes_allowed") else 4 if report else 2
+    fences = 6 if scenario in ("digests", "hashes_allowed") else 4 if report or scenario == "summary_allowed" else 2
     assert calls.count("manage_aai_capability_fence") == fences
     if not success:
         assert result["execution"]["evaluation"]["recovery"]["state"] == "review"

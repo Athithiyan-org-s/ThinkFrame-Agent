@@ -11,6 +11,7 @@ import httpx
 from fastapi import HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, model_serializer, model_validator
 
+from execution_json import decode_execution_json
 from knowledge_context import authorize_workspace
 from local_run_contracts import local_database
 from objective_assessment import EXTRACTION_KINDS, extraction_domains, followup_reference, interpretation_constraint, validate_interpretation, assess_objective, explicit_requirement_conflict, missing_objective_details
@@ -46,21 +47,7 @@ class ToolOutput(Strict):
         if self.tool == "line_diff" and self.input.replace("\r\n", "\n").count(REVISION_SEPARATOR) != 1:
             raise ValueError("Provide exactly two versions with a revised separator")
         if self.tool == "json_keys":
-            import json
-            def reject_constant(value):
-                raise ValueError("Non-finite JSON number")
-            def unique_fields(pairs):
-                if len(dict(pairs)) != len(pairs):
-                    raise ValueError("Duplicate JSON field")
-                return dict(pairs)
-            import math
-            def finite_number(token):
-                number = float(token)
-                if not math.isfinite(number):
-                    raise ValueError("Number exceeds the supported range")
-                return number
-            if not isinstance(json.loads(self.input, parse_constant=reject_constant,
-                                         object_pairs_hook=unique_fields, parse_float=finite_number), dict):
+            if not isinstance(decode_execution_json(self.input), dict):
                 raise ValueError("Provide a JSON object")
         if self.tool == "media_info" and not re.fullmatch(r"(?:[a-f0-9]{2}){8,256}", self.input):
             raise ValueError("Expected an exact bounded hexadecimal sample")
@@ -273,14 +260,14 @@ class Submit(Command):
 class SaveToolDraft(Command):
     """Expand text-only shortcuts into the same saved contract as advanced intake."""
     operation: Literal["save_tool_draft"]
-    task: Literal["summary", "sha256", "text_stats", "line_diff", "revision_report",
+    task: Literal["summary", "summary_optional_sha256", "sha256", "text_stats", "line_diff", "revision_report",
                   "revision_report_sha256", "revision_report_optional_sha256"]
     original: str = Field(min_length=1, max_length=512, repr=False)
     revised: str | None = Field(default=None, min_length=1, max_length=512, repr=False)
 
     def submission(self) -> Submit:
         report = self.task in ("revision_report", "revision_report_sha256", "revision_report_optional_sha256")
-        optional_digests = self.task == "revision_report_optional_sha256"
+        optional_digests = self.task in ("summary_optional_sha256", "revision_report_optional_sha256")
         if (self.task == "line_diff" or report) != (self.revised is not None):
             raise ValueError("Only a comparison takes revised text")
         original = self.original.replace("\r\n", "\n")
@@ -315,13 +302,14 @@ class SaveToolDraft(Command):
                         operation=ToolOutput(action="tool", tool="sha256", input=value),
                     ))
             tasks = ("line_diff",)
-        elif self.task == "summary":
+        elif self.task in ("summary", "summary_optional_sha256"):
             tasks = ("text_stats", "sha256")
         else:
             tasks = (self.task,)
         prerequisites = [item.id for item in outputs if item.required]
         outputs.extend(RequestedDeliverable(
             id=name, outcome=labels[name][0], completion=labels[name][1], after=prerequisites,
+            required=not (name == "sha256" and optional_digests),
             operation=ToolOutput(action="tool", tool=name, input=source),
         ) for name in tasks)
         instructions = " ".join(("" if item.required else "Optional · ") + item.completion for item in outputs)

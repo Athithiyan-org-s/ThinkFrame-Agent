@@ -206,7 +206,8 @@ private fun LocalTextDraft(enabled: Boolean, save: (JSONObject) -> Unit) {
     val separator = "\n--- revised ---\n"
     val ambiguous = diff && (original + separator + revised).split(separator) != listOf(original, revised)
     val remaining = (if (diff) 495 - units(revised) else 512) - units(original)
-    for ((key, label) in listOf("summary" to "Counts and SHA-256", "text_stats" to "Counts",
+    for ((key, label) in listOf("summary" to "Counts and SHA-256",
+        "summary_optional_sha256" to "Counts with optional SHA-256", "text_stats" to "Counts",
         "sha256" to "SHA-256", "line_diff" to "Compare lines",
         "revision_report" to "Revision report (counts and line changes)",
         "revision_report_sha256" to "Revision report with SHA-256 for both versions",

@@ -85,7 +85,9 @@ function LocalTextDraft({ save, busy }: { save: (fields: Record<string, string>)
     <fieldset disabled={busy}>
       <legend>Save inputs for review</legend>
       <label>Task<select value={task} onChange={event => setTask(event.target.value)}>
-        <option value="summary">Counts and SHA-256</option><option value="text_stats">Counts</option>
+        <option value="summary">Counts and SHA-256</option>
+        <option value="summary_optional_sha256">Counts with optional SHA-256</option>
+        <option value="text_stats">Counts</option>
         <option value="sha256">SHA-256</option><option value="line_diff">Compare lines</option>
         <option value="revision_report">Revision report (counts and line changes)</option>
         <option value="revision_report_sha256">Revision report with SHA-256 for both versions</option>

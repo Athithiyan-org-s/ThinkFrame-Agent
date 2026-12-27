@@ -343,6 +343,19 @@ def test_durable_stream_reauth_and_reconnect(web, monkeypatch):
     assert client.get(route + '/events').status_code == 404
 
 
+def test_optional_summary_only_saves_normalized_input(web):
+    client, calls, _ = web
+    login(client)
+    response = post(client, BASE + '/intelligence/objectives', op='save_tool_draft', id=RUN,
+                    task='summary_optional_sha256', original='a\r\nb', revised='')
+    assert response.status_code == 200
+    assert 'value="summary_optional_sha256"' in response.text
+    requests = [body for method, _, _, body in calls if method == 'POST']
+    assert [body['operation'] for body in requests] == ['save_tool_draft', 'plans']
+    assert requests[0]['task'] == 'summary_optional_sha256'
+    assert requests[0]['original'] == 'a\nb' and 'revised' not in requests[0]
+
+
 def test_worker_status_does_not_submit_an_objective(web):
     client, calls, state = web
     login(client)

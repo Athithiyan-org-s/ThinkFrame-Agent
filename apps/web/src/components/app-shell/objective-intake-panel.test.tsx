@@ -277,6 +277,23 @@ it.each(['accepted', 'superseded', 'stale'])('scopes local settlement summaries 
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
 
+it('drops revised text when switching to optional single-text hashing', async () => {
+  const fetcher = vi.fn().mockResolvedValue(new Response(null, { status: 409 }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<ObjectiveIntakePanel workspace={workspace} />);
+  change(screen.getByLabelText('Task'), 'revision_report');
+  change(screen.getByLabelText('Revised text'), 'Excluded');
+  change(screen.getByLabelText('Task'), 'summary_optional_sha256');
+  expect(screen.queryByLabelText('Revised text')).toBeNull();
+  change(screen.getByLabelText('Original text'), 'Before');
+  fireEvent.click(screen.getByText('Save local text task'));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+  expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({
+    id: expect.any(String), workspace_id: workspace, operation: 'save_tool_draft',
+    task: 'summary_optional_sha256', original: 'Before',
+  });
+});
+
 it.each(['revision_report', 'revision_report_sha256', 'revision_report_optional_sha256'])('saves %s inputs without dispatching a tool', async task => {
   const fetcher = vi.fn().mockResolvedValue(new Response(null, { status: 409 }));
   vi.stubGlobal('fetch', fetcher);

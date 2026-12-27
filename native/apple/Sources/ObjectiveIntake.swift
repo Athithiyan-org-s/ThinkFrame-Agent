@@ -425,6 +425,7 @@ private struct LocalTextDraft: View {
         DisclosureGroup("Local text tools") {
             Picker("Task", selection: $task) {
                 Text("Counts and SHA-256").tag("summary")
+                Text("Counts with optional SHA-256").tag("summary_optional_sha256")
                 Text("Counts").tag("text_stats")
                 Text("SHA-256").tag("sha256")
                 Text("Compare lines").tag("line_diff")

@@ -11,6 +11,7 @@ from fastapi.security import APIKeyHeader
 from fastapi.responses import StreamingResponse
 from pydantic import TypeAdapter, ValidationError
 
+from execution_json import decode_execution_json
 from offline_contracts import (
     CancelRequest, CancelResult, CancelRunCommand, CreateThreadCommand,
     ListRunsCommand, ListThreadsCommand, OfflineCommand, ReadRunCommand,
@@ -40,6 +41,16 @@ RPC_NAMES = {"objective_evidence_usage", "objective_retained_usage", "objective_
              "read_neural_operation_capabilities","read_neural_video_progress","neural_execution_statuses","graph_neural_replacement_statuses","submit_neural_replacement","neural_erased_execution_history","upsert_autonomous_execution","record_autonomous_execution_step","submit_reviewed_aai_execution","read_aai_execution_request","cancel_aai_execution_request","dispatch_aai_execution_requests","record_deliverable_artifact","publish_deliverable_artifact","read_deliverable_artifacts","set_aai_sandbox_permission","aai_worker_availability","read_residency_history","read_local_release_receipts","dispatch_objective_model","direct_tool_consent"}
 
 
+# Review, authorization and publication must see the same unambiguous
+# decisions as the worker, including nested step and artifact records.
+_EXECUTION_RESPONSES = frozenset({
+    "objective_intake", "objective_tool_review", "read_aai_execution_request",
+    "submit_reviewed_aai_execution", "set_aai_sandbox_permission", "save_remaining_tool_work",
+    "cancel_objective_tool_run", "read_deliverable_artifacts", "publish_deliverable_artifact",
+    "publish_reviewed_tool_result",
+})
+
+
 async def rpc(upstream,headers,name,params,shape):
     if name not in RPC_NAMES:
         raise HTTPException(500,"Unavailable")
@@ -60,7 +71,11 @@ async def rpc(upstream,headers,name,params,shape):
                 if len(body)+len(chunk)>2*1024*1024:
                     raise HTTPException(502,"Offline response too large")
                 body.extend(chunk)
-        value = TypeAdapter(shape).validate_json(bytes(body))
+        adapter = TypeAdapter(shape)
+        if name in _EXECUTION_RESPONSES:
+            value = adapter.validate_python(decode_execution_json(body))
+        else:
+            value = adapter.validate_json(bytes(body))
         if (name == "gemini_turn" and params.get("p_action") != "thread") or name in {"dispatch_objective_model", "submit_reviewed_turn","submit_retained_local_recovery","submit_mixed_objective","submit_authorized_gemini","submit_authorized_gemini_turn","hybrid_root","submit_agent_objective","submit_granted_objective","submit_offline_run", "submit_offline_agent_run", "queue_knowledge_ingest", "queue_knowledge_reindex", "submit_tool_workflow", "submit_local_ai_run","submit_local_with_context","submit_confirmed_gemini_child","submit_confirmed_gemini_siblings", "trigger_workflow_schedule"}:
             from redis_coordination import signal_job
             await signal_job()

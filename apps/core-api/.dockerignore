@@ -76,6 +76,7 @@
 !requirements-redis.txt
 !redis_coordination.py
 !tool_registry.py
+!execution_json.py
 !text_evidence.py
 !tool_api.py
 

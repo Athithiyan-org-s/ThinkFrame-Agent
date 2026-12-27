@@ -45,6 +45,11 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · AAI-02–09.** All five clients can save
+a single text for required counts and an optional SHA-256 digest.
+Planning, dispatch and artifact review reject ambiguous execution
+replies. No rollout gate changed.
+
 **2026-12-27 · In Progress · Workflow results.** The worker rejects
 ambiguous tool replies and checks JSON fields and media details against
 the input on restoration. See [verification limits](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--workflow-results).

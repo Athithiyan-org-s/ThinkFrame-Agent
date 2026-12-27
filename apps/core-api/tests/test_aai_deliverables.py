@@ -57,6 +57,8 @@ def service(monkeypatch):
                                   config={"output": "private"}))
         if path == "read_deliverable_artifacts":
             assert command["p_objective_id"] == OBJECTIVE and command["p_limit"] == 50
+            if rows and isinstance(rows[0], bytes):
+                return httpx.Response(200, content=rows[0])
             return httpx.Response(200, json=rows)
         assert path == "publish_deliverable_artifact" and command["p_artifact_id"] == STEP
         return httpx.Response(200, json=receipt)
@@ -246,3 +248,13 @@ def test_required_steps_satisfied_with_optional_failure(service):
     page["items"][0].update(required_total=2, required_succeeded=0)
     with pytest.raises(HTTPException):
         deliverable_review(page, WORKSPACE, OWNER, OBJECTIVE, 3)
+
+
+@pytest.mark.parametrize("prefix", [b'"success":true,', b'"usage":NaN,', b'"usage":1e400,'])
+def test_ambiguous_artifacts_cannot_authorize_publication(service, prefix):
+    api, rows, _, _, calls = service
+    body = json.dumps(rows).encode().replace(b'"success": false', prefix + b'"success": false')
+    rows[:] = [body]
+    response = api.post(ARTIFACTS, json=PUBLISH)
+    assert response.status_code == 503 and "private" not in response.text
+    assert "publish_deliverable_artifact" not in calls

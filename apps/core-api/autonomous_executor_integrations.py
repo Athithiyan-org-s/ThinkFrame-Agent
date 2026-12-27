@@ -6,11 +6,12 @@ These functions use the Supabase client to call RPCs and FastAPI routes.
 """
 import asyncio
 from hashlib import sha256
-import json
 from typing import Any, Optional
 from uuid import UUID, uuid4
 
 import httpx
+
+from execution_json import decode_execution_json
 
 
 # ============================================================================
@@ -40,7 +41,7 @@ async def rpc_inspect_sources(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def rpc_knowledge_prompt(
@@ -66,7 +67,7 @@ async def rpc_knowledge_prompt(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def rpc_specialist_capacity(
@@ -86,7 +87,7 @@ async def rpc_specialist_capacity(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def rpc_require_hosted_assignments(
@@ -108,7 +109,7 @@ async def rpc_require_hosted_assignments(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def rpc_supporting_capabilities(
@@ -136,7 +137,7 @@ async def rpc_supporting_capabilities(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def rpc_record_plan_feasibility(
@@ -168,7 +169,7 @@ async def rpc_record_plan_feasibility(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def rpc_record_specialist_isolation(
@@ -198,7 +199,7 @@ async def rpc_record_specialist_isolation(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def rpc_replan_on_validation_failure(
@@ -222,7 +223,7 @@ async def rpc_replan_on_validation_failure(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def rpc_handle_dependency_cancellation(
@@ -250,7 +251,7 @@ async def rpc_handle_dependency_cancellation(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def rpc_handle_dependency_recovery(
@@ -278,7 +279,7 @@ async def rpc_handle_dependency_recovery(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def rpc_validate_dependency_graph(
@@ -306,7 +307,7 @@ async def rpc_validate_dependency_graph(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def rpc_evaluate_capability_eligibility(
@@ -333,7 +334,7 @@ async def rpc_evaluate_capability_eligibility(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def rpc_check_runtime_compatibility(
@@ -360,7 +361,7 @@ async def rpc_check_runtime_compatibility(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def rpc_check_resource_aware_discovery(
@@ -387,7 +388,7 @@ async def rpc_check_resource_aware_discovery(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def rpc_check_permission_aware_discovery(
@@ -414,7 +415,7 @@ async def rpc_check_permission_aware_discovery(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 # ============================================================================
@@ -454,7 +455,7 @@ async def rpc_record_replan_trigger(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def rpc_record_plan_revision(
@@ -492,14 +493,14 @@ async def rpc_record_plan_revision(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def _post_rpc(client: httpx.AsyncClient, headers: dict, name: str, payload: dict) -> dict:
     """POST an RPC payload and return the decoded JSON response."""
     response = await client.post("/rest/v1/rpc/" + name, headers=headers, json=payload)
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def rpc_record_intent_assessment(
@@ -894,7 +895,7 @@ async def http_request_tool_approval(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def http_change_tool_approval(
@@ -919,7 +920,7 @@ async def http_change_tool_approval(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def http_list_approvals(
@@ -934,7 +935,7 @@ async def http_list_approvals(
         json={"operation": "list_tools", "workspace_id": str(workspace)},
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 # ============================================================================
@@ -958,7 +959,7 @@ async def rpc_discover_connector_capabilities(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def rpc_discover_provider_capabilities(
@@ -978,7 +979,7 @@ async def rpc_discover_provider_capabilities(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def rpc_discover_local_model_capabilities(
@@ -998,7 +999,7 @@ async def rpc_discover_local_model_capabilities(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def rpc_discover_mcp_capabilities(
@@ -1018,7 +1019,7 @@ async def rpc_discover_mcp_capabilities(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def rpc_discover_tool_capabilities(
@@ -1038,7 +1039,7 @@ async def rpc_discover_tool_capabilities(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def rpc_discover_worker_capabilities(
@@ -1058,7 +1059,7 @@ async def rpc_discover_worker_capabilities(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 # ============================================================================
@@ -1086,7 +1087,7 @@ async def http_execute_tool(
         json=payload,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 async def http_list_tool_capabilities(
@@ -1101,7 +1102,7 @@ async def http_list_tool_capabilities(
         headers=headers,
     )
     response.raise_for_status()
-    return response.json()
+    return decode_execution_json(response.content)
 
 
 # ============================================================================

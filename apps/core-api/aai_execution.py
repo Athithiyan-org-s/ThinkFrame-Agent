@@ -20,6 +20,7 @@ from typing import Any, Literal, Optional
 from uuid import UUID, uuid4
 
 import httpx
+from execution_json import decode_execution_json
 from fastapi import HTTPException, Response
 from aai_deliverables import DeliverableQuery, dashboard_run, project, publish, read_artifacts, run_summary
 from local_run_contracts import local_database
@@ -1206,7 +1207,7 @@ async def get_aai_execution_engine(
 async def _aai_rpc_json(response: httpx.Response):
     """Map an AAI RPC HTTP response to a JSON body or a scoped HTTPException."""
     if response.status_code == 200:
-        return response.json()
+        return decode_execution_json(response.content)
     if response.status_code == 401:
         raise HTTPException(401, "Unauthorized")
     if response.status_code == 403:
@@ -1218,7 +1219,7 @@ async def _aai_rpc_json(response: httpx.Response):
     if response.status_code == 400:
         detail = "Invalid request"
         try:
-            body = response.json()
+            body = decode_execution_json(response.content)
             if isinstance(body, dict) and isinstance(body.get("message"), str):
                 detail = body["message"][:200]
         except Exception:
@@ -1289,7 +1290,7 @@ def install_aai_execution_routes(
                     raise HTTPException(reply.status_code, "Worker availability denied")
                 if reply.status_code != 200 or len(reply.content) > 2048:
                     raise ValueError
-                snapshot = reply.json()
+                snapshot = decode_execution_json(reply.content)
                 ready, busy = snapshot["ready_workers"], snapshot["busy_workers"]
                 if any(type(n) is not int or not 0 <= n <= 2147483647 for n in (ready, busy)):
                     raise ValueError

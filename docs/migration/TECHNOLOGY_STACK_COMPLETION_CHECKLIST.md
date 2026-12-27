@@ -2474,3 +2474,24 @@ expanded evidence file then passed 14 cases. Five worker scenarios passed
 against the compiled Rust exchange over paired sockets with simulated SQL
 and capacity. Additional direct exchanges covered JSON, MP4, PNG, PCM WAV
 and a rendered graphic. Named listener and hosted acceptance remain open.
+
+## PR #90 · Single-text summary and execution receipts
+
+2026-12-27 · In Progress · AAI-02–09 · S5-01, S5-02, S5-05, S7-01–04
+
+Next.js, Python compatibility, Tauri, SwiftUI and Compose offer counts
+with optional SHA-256. Saving creates a local-only draft. The worker
+retained counts and requested permission review when hashing was denied.
+With both grants it recorded both results. The original summary still
+requires both. Planning, dispatch and review reject duplicate JSON fields
+and non-finite numbers. Three ambiguous artifact responses stopped before
+publication. An uncertain dispatch did not trigger a replay.
+
+Rechecked against 391110e1. Core API passed 1,445 tests with eight
+skipped and 34 subtests passed. Web passed 395 tests with 16 skipped.
+Web and desktop TypeScript checks passed. Swift and Kotlin parsed.
+Three locked Rust tests passed. A temporary harness ran all seven worker
+scenarios through 42 compiled Rust exchanges over paired Unix sockets,
+including probes, with simulated SQL and capacity. The environment
+denied named listener binding. Native builds, listener restart and hosted
+acceptance remain open. No migration or rollout.
