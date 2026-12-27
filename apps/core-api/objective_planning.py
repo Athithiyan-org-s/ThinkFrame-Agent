@@ -367,6 +367,22 @@ async def measure_uploads(upstream, headers, workspace, actor, sources):
     return facts
 
 
+def suggested_prefix(content: str, source_count: int):
+    """Budget the serialized text, including escapes, without splitting a code point."""
+    limit = max(64, 1050 // source_count)
+    if len(canonical(content).encode()) - 2 <= limit:
+        return None
+    # JSON string payload size grows strictly with every added character.
+    low, high = 0, min(limit, len(content))
+    while low < high:
+        mid = (low + high + 1) // 2
+        if len(canonical(content[:mid]).encode()) - 2 <= limit:
+            low = mid
+        else:
+            high = mid - 1
+    return {"start": 0, "end": low, "digest": sha256(content[:low].encode()).hexdigest()}
+
+
 async def inspect_sources(upstream, headers, workspace, actor, sources, root, version):
     """Check an exact scoped reference without placing its contents in any plan."""
     from knowledge_lifecycle import exact_references
@@ -452,11 +468,8 @@ async def inspect_sources(upstream, headers, workspace, actor, sources, root, ve
                     details["encoded_bytes"] = len(canonical({
                         "range": source.excerpt.model_dump(), "partial": True, "content": part,
                     }).encode())
-            else:
-                limit = max(64, 1050 // len(sources))
-                part = content.encode()[:limit].decode("utf-8", errors="ignore")
-                if part and len(part) < len(content):
-                    details["suggestion"] = {"start": 0, "end": len(part), "digest": sha256(part.encode()).hexdigest()}
+            elif suggestion := suggested_prefix(content, len(sources)):
+                details["suggestion"] = suggestion
         return {**source.model_dump(mode="json"), **details, "state": status}
 
     return await asyncio.gather(*(inspect(source) for source in sources))

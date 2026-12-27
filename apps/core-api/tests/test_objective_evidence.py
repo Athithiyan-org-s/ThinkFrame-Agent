@@ -675,3 +675,24 @@ def test_split_search_respects_memory_caps_even_when_bytes_fit():
     result = complete_evidence_groups(sources, ["work_1", "work_3"])
     assert [g["positions"] for g in result] == [[1, 3], [2, 4]]
     assert not complete_evidence_groups(sources + sources[:1], ["work_1", "work_3"])
+
+
+@pytest.mark.parametrize("text,count", [
+    ("🌏" * 990, 1), ("தமிழ்" * 180, 2), ("\n" * 900, 1), ('"' * 900, 1),
+    ("abc\\\t🌏é" * 125, 12), ("x" * 87, 12), ("é" * 262, 2), ("é" * 263, 2),
+])
+def test_suggested_prefix_fits_escaped_json_without_cutting_unicode(text, count):
+    from objective_planning import suggested_prefix
+    limit = 1050 // count
+    suggestion = suggested_prefix(text, count)
+
+    def size(value):
+        return len(json.dumps(value, ensure_ascii=False).encode()) - 2
+
+    if size(text) <= limit:
+        assert suggestion is None
+    else:
+        end = suggestion["end"]
+        assert 0 < end < len(text)
+        assert size(text[:end]) <= limit < size(text[:end + 1])
+        assert suggestion == dict(start=0, end=end, digest=sha256(text[:end].encode()).hexdigest())

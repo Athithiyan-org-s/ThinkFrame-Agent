@@ -1239,3 +1239,10 @@ In Progress · AAI-04/05/07–09 · Phases 13, 14, 19 and 20. Run review
 shows peak reservations and the range of observed slot limits. No
 measurement is inferred from elapsed time or planned concurrency.
 [Database scope](DATABASE_MIGRATIONS.md#dispatch-slot-measurements).
+
+## 2026-12-27 · PR #90 · Verified knowledge excerpts
+
+In Progress · AAI-02/03/06/08/09 · Phases 08, 10–12, 14 and 20. Local
+evidence review can use a small range from a multibyte chunk whose
+full text exceeds the context budget. All five clients use the same
+proposal and confirmation path. [Scope](DATABASE_MIGRATIONS.md#verified-knowledge-excerpts).

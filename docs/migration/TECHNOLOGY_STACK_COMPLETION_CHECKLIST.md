@@ -2644,3 +2644,18 @@ Assignment-to-finish samples in milliseconds were 541, 372, 650 at
 width one and 404, 374, 473 at width two. Reservation overlap does
 not establish simultaneous CPU work or a general speed improvement.
 Physical hardware, listener and operational acceptance remain open.
+
+## PR #90 · Verified knowledge excerpts
+
+2026-12-27 · In Progress · AAI-02/03/06/08/09 · S2-03, S5-01/02, S7-01–04, S8-06
+
+Migration 19200 preserves full-reference caps and the 2,000-byte assembled
+prompt limit. Only a validated excerpt enters the reviewed context. The
+Core planner counts escaped JSON bytes and retains Unicode boundaries.
+The 377-migration rehearsal passed six rollback groups. PostgreSQL rejected
+a changed source digest, altered span, private read by another member,
+expired memory and oversized prompt. Three isolated FastAPI and PostgREST
+cases with Tamil, emoji and quotation marks each returned version two from
+three concurrent saves of the same revision. Each next proposal confirmed
+the retained reference. No job started. Model availability and physical
+device acceptance remain open.

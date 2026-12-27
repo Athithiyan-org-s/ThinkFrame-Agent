@@ -373,3 +373,12 @@ admission trigger stores the live slot limit and reservation count on
 each new dispatch. Null pairs preserve older markers. Only complete
 measurements for the reviewed attempt appear in the owner response.
 Rolling back the reader leaves the capacity guard in place.
+
+## Verified knowledge excerpts
+
+Stage `20261216019200_reviewed_source_ranges.sql` after 19100. Existing
+private document and memory readers verify the complete source and
+the chosen range under shared locks. Compaction saves now recheck
+prefixes individually and complete assignments by group. The migration
+adds no RPC, grant or data backfill. Older proposals with escape-heavy
+text may need a new review because Core now budgets JSON escapes.

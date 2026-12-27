@@ -1194,3 +1194,12 @@ work. The receipt binds the artifact ID, content digest and artifact version.
 Publication changes the workspace ledger only.
 
 [Worker contracts and migration order](TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--reviewed-tool-execution-and-recovery-drafts)
+
+### 2026-12-27 · Retained text range budgets
+
+A prefix suggestion counts quotes, backslashes and other escaped characters
+in the serialized text budget. Review the retained and omitted character
+counts before saving. A document or memory can be larger than the complete
+reference envelope when only the selected excerpt enters the prompt.
+The full revision, original digest and excerpt digest must still match.
+Saving a revision does not authorize inference.
