@@ -37,6 +37,7 @@ services:
     mem_limit: 64m
     pids_limit: 64
   tool-sandbox:
+    restart: "on-failure:3"
     profiles: ["tools"]
     build:
       context: ./services/tool-sandbox

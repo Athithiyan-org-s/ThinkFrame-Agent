@@ -2,6 +2,7 @@
 import asyncio
 from hashlib import sha256
 import json
+import os
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -37,6 +38,17 @@ INVALID_PLANNING = {
                                       "intent_missing", "intent_rejected", "intent_count",
                                       "invalid_before", "invalid_after", *INVALID_PLANNING])
 def test_tool_wave(monkeypatch, scenario):
+    run_wave(monkeypatch, scenario, live=False)
+
+
+@pytest.mark.skipif(os.environ.get("THINKFRAME_TEST_SANDBOX") != "true",
+                    reason="requires a dedicated, running local Rust sandbox")
+@pytest.mark.parametrize("scenario", ["report", "digests", "hashes_denied", "revoked_after", "missing_draft"])
+def test_live_rust_wave(monkeypatch, scenario):
+    run_wave(monkeypatch, scenario, live=True)
+
+
+def run_wave(monkeypatch, scenario, *, live):
     worker = uuid4()
     job = SimpleNamespace(id=uuid4(), workspace_id=uuid4(), actor_id=uuid4(), resource_id=uuid4(), fence=2)
     binding = WorkerStore.binding(job, worker)
@@ -68,12 +80,31 @@ def test_tool_wave(monkeypatch, scenario):
     receipts, markers, retries, drafts = {}, {}, [], {}
 
     async def sample():
-        return dict(cpu_count=2, ram_free_mb=512, sandbox_ready=True)
+        from aai_capacity import _sandbox_ready
+        return dict(cpu_count=2, ram_free_mb=512, sandbox_ready=await _sandbox_ready() if live else True)
 
     async def discover(self):
         return [{"name": name, "source": "rust"} for name in ("text_stats", "line_diff", "sha256")]
 
-    async def connect(_):
+    original_connect = asyncio.open_unix_connection
+
+    async def connect(path):
+        if live:
+            reader, writer = await original_connect(path)
+            send = writer.write
+
+            def observe(frame):
+                request = json.loads(frame[4:])
+                if request["input"] != "ready":
+                    assert request["invocation_id"] in markers.values()
+                    if request["name"] == "line_diff":
+                        assert set(parents) <= receipts.keys() and "record_fan_in_result" in calls
+                    writes.append(request["input"])
+                send(frame)
+
+            return reader, SimpleNamespace(write=observe, drain=writer.drain, close=writer.close,
+                                           wait_closed=writer.wait_closed)
+
         if scenario == "before_write" or (scenario == "partial" and writes):
             raise OSError("offline")
         reader = asyncio.StreamReader()

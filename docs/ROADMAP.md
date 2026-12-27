@@ -45,6 +45,11 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Rust sandbox recovery.** Local tool
+containers can restart after a crash. The listener checks ownership,
+exclusivity and the previous socket before rebinding. See [worker
+exchanges and limits](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--rust-sandbox-recovery).
+
 **2026-12-27 · In Progress · Planning decisions.** Workers reject a
 positive validation with reported problems, malformed eligibility and
 truncated planning receipts before binding an attempt. See [worker

@@ -1,5 +1,5 @@
 //! Pure, allowlisted tools over a bounded Unix-socket protocol.
-//! No filesystem operations, child processes, dynamic code, networking or credentials.
+//! Only startup manages the private socket. Tools have no filesystem or network access.
 #![forbid(unsafe_code)]
 
 mod media;
@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::fs::{self, File};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -75,10 +76,10 @@ fn execute(req: &Request) -> Result<Value, &'static str> {
         req.input.len() > MAX_INPUT {
         return Err("INVALID_INPUT");
     }
-    if let Some(digest) = &req.input_digest {
-        if digest != &format!("{:x}", Sha256::digest(req.input.as_bytes())) {
-            return Err("INVALID_INPUT");
-        }
+    if let Some(digest) = &req.input_digest
+        && digest != &format!("{:x}", Sha256::digest(req.input.as_bytes()))
+    {
+        return Err("INVALID_INPUT");
     }
     match req.name.as_str() {
         "text_stats" => Ok(json!({
@@ -171,18 +172,51 @@ fn exchange(mut socket: UnixStream) -> io::Result<()> {
     Ok(())
 }
 
-fn main() -> io::Result<()> {
-    // Never advertise a socket if isolation setup failed.
-    set_resource_limits()?;
+// The directory is a dedicated bind mount, writable only by the sandbox.
+// Lock its inode for the whole listener lifetime, including crash recovery.
+fn bind_private(path: &Path) -> io::Result<(File, UnixListener)> {
+    let dir = File::options().read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let owner = nix::unistd::geteuid().as_raw();
+    let meta = dir.metadata()?;
+    if meta.uid() != owner || meta.mode() & 0o7777 != 0o700 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    dir.try_lock()?;
+    match fs::symlink_metadata(path) {
+        Ok(entry) => {
+            // Never replace a live listener, a symlink, or an unrelated file.
+            if !entry.file_type().is_socket() || entry.uid() != owner
+                || entry.mode() & 0o7777 != 0o600 || entry.nlink() != 1
+                || !matches!(UnixStream::connect(path), Err(e) if e.kind() == io::ErrorKind::ConnectionRefused)
+            {
+                return Err(io::ErrorKind::AddrInUse.into());
+            }
+            fs::remove_file(path)?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let listener = UnixListener::bind(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok((dir, listener))
+}
 
-    // Never unlink a pre-existing file or bind a caller-supplied path.
-    let listener = UnixListener::bind(Path::new(SOCKET))?;
-    std::fs::set_permissions(SOCKET, std::fs::Permissions::from_mode(0o600))?;
-    // Serial bounded execution: no untrusted task can spawn additional work.
+fn main() -> io::Result<()> {
+    set_resource_limits()?;
+    // Process-wide, once at startup. No permissive window while binding.
+    nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o177));
+    let (_lock, listener) = bind_private(Path::new(SOCKET))?;
     for connection in listener.incoming() {
-        if let Ok(socket) = connection {
-            let _ = exchange(socket);
+        match connection {
+            Ok(socket) => { let _ = exchange(socket); }
+            Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted) => continue,
+            Err(e) => return Err(e),
         }
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

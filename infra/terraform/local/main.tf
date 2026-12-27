@@ -347,7 +347,8 @@ resource "docker_container" "service" {
   entrypoint    = each.key == "speech-recognizer" ? ["python", "/app/speech.py"] : each.key == "training-supervisor" ? ["python", "/app/training_server.py"] : null
   tmpfs         = (contains(["core", "neural-worker"], each.key) && var.neural != null) ? { "/tmp" = "rw,noexec,nosuid,nodev,size=64m" } : each.key == "embeddings" ? { "/tmp" = "rw,noexec,nosuid,nodev,size=128m" } : each.key == "training-supervisor" ? { "/tmp" = "rw,noexec,nosuid,nodev,size=256m" } : each.key == "neural-generator" ? { "/tmp" = "rw,noexec,nosuid,nodev,size=64m" } : each.key == "browser" ? { "/tmp" = "rw,noexec,nosuid,size=16m", "/app/apps/web/.next/cache" = "rw,nosuid,nodev,uid=65532,gid=65532,mode=0700,size=128m" } : each.key == "redis" ? { "/tmp" = "rw,noexec,nosuid,size=16m", "/data" = "rw,noexec,nosuid,size=16m" } : { "/tmp" = "rw,noexec,nosuid,size=16m" }
   stop_timeout  = each.key == "local-model" && var.residency != null ? 110 : null
-  restart       = "no"
+  restart       = each.key == "tools" ? "on-failure" : "no"
+  max_retry_count = each.key == "tools" ? 3 : 0
   start         = var.start_services
   must_run      = var.start_services
   remove_volumes = false

@@ -96,7 +96,7 @@ fn wav(bytes: &[u8]) -> Result<Value, &'static str> {
 fn mp4(bytes: &[u8]) -> Result<Value, &'static str> {
     let size = u32::from_be_bytes(number(bytes, 0)?) as usize;
     let brand = number::<4>(bytes, 8)?;
-    if size < 16 || size > bytes.len() || size % 4 != 0
+    if size < 16 || size > bytes.len() || !size.is_multiple_of(4)
         || !matches!(&brand, b"isom" | b"iso2" | b"mp41" | b"mp42" | b"avc1" | b"M4V ") {
         return Err(INVALID);
     }
@@ -104,7 +104,7 @@ fn mp4(bytes: &[u8]) -> Result<Value, &'static str> {
 }
 
 pub fn inspect(input: &str) -> Result<Value, &'static str> {
-    if !(16..=8192).contains(&input.len()) || input.len() % 2 != 0 || !input.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !(16..=8192).contains(&input.len()) || !input.len().is_multiple_of(2) || !input.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(INVALID);
     }
     let bytes: Vec<u8> = (0..input.len()).step_by(2)

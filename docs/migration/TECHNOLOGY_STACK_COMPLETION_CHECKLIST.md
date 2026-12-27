@@ -2434,3 +2434,25 @@ identical receipts. A complete report finished 5/5 required steps. Denied
 optional hashes left 3/3 required steps complete. Two failed prerequisites
 blocked the comparison with 2/5 required steps complete. Live sandbox
 and hosted acceptance remain open.
+
+## PR #90 · Rust sandbox recovery
+
+2026-12-27 · In Progress · S4-01–03, S4-06–07, S5-02, S8-01 · AAI-06–09
+
+The sandbox locks its dedicated directory while serving. Provision the
+local bind mount with mode 0700 and owner UID 65532. Give clients read-only
+mounts. Only a single-link, same-owner 0600 socket at the fixed address
+that refuses a connection is eligible for removal. Other files, symlinks,
+active listeners and lock conflicts stop startup. No request selects a
+path. Compose and local Terraform allow three failure restarts. The
+five-second CPU limit still covers the process lifetime. A restart neither
+authorizes nor resubmits a job. Keep unresolved dispatches under review.
+
+The locked Rust 1.92 release build and Clippy passed. Three Rust tests
+passed, including framed exchanges and file preservation. The named
+listener restart test stopped at socket creation with EPERM in this
+environment. Five Python worker cases completed 34 exchanges with compiled
+Rust over connected Unix socket pairs, including probes. SQL and capacity
+were simulated. To repeat against a dedicated named sandbox, run
+`THINKFRAME_TEST_SANDBOX=true python -m pytest -q tests/test_aai_tool_wave.py -k live_rust`
+in apps/core-api. Container restart and hosted acceptance remain open.
