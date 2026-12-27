@@ -344,3 +344,15 @@ unavailable prerequisite IDs visible; authorized repair must be explicit.
 The forward migration depends on existing board and artifact-proposal contracts;
 it is prepared only. No migration was applied or replayed. All prior identities,
 including both66000 originals and reserved15000100 staging, remain unchanged.
+
+## Queued sandbox permissions
+
+On PR #90, stage `20261216018900_aai_queued_grants.sql` after 18800.
+Drain pending and active team runs before upgrading. Existing requests have
+no recorded grant set and cannot issue further sandbox calls. Keep their
+outcomes for review. Apply SQL before the worker and Core API, and reload
+the PostgREST schema cache. The reviewed RPC overloads compare all relevant
+expiry instants, including optional grants. Legacy submissions also record
+the set present at admission. A grant issued or renewed later cannot expand
+that request. Reverting clients leaves the database dispatch guard intact.
+Pause dispatch if rolling back the worker. No hosted changes were made.

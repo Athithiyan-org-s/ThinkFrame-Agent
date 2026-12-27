@@ -71,6 +71,33 @@ begin
     if exists(select from private.aai_execution_requests where workspace_id=workspace) then
         raise exception 'Changing a permission submitted work';
     end if;
+    -- An independent permission can change the reviewed dependency set.
+    update private.objective_intakes set intake=jsonb_set(intake,'{deliverables}',
+      (intake->'deliverables')||'[{"id":"hash","required":false,"operation":{"action":"tool","tool":"sha256","input":"hello"}}]')
+      where id=target;
+    receipt:=public.objective_tool_review(workspace,target,2)->'permissions';
+    perform public.set_aai_sandbox_permission(workspace,'sha256',true);
+    begin
+        perform public.change_reviewed_aai_permission(workspace,target,2,'text_stats',false,
+          (receipt->>'text_stats')::timestamptz,receipt);
+        raise exception 'Accepted stale dependency preview';
+    exception when unique_violation then null; end;
+    begin
+        perform public.submit_reviewed_aai_execution(target,workspace,target,2,'{}',receipt);
+        raise exception 'Accepted stale queue scope';
+    exception when unique_violation then null; end;
+    if exists(select from private.aai_execution_requests where workspace_id=workspace)
+      then raise exception 'Conflict consumed request'; end if;
+    perform public.set_aai_sandbox_permission(workspace,'sha256',false);
+    if public.submit_reviewed_aai_execution(target,workspace,target,2,'{}',receipt)->'queued_grants'
+      is distinct from receipt then raise exception 'Lost permission snapshot'; end if;
+    perform public.set_aai_sandbox_permission(workspace,'sha256',true);
+    if public.objective_tool_review(workspace,target,2)#>'{request,queued_grants}' is distinct from receipt
+      then raise exception 'Late grant changed the review'; end if;
+    begin
+        update private.aai_execution_requests set queued_grants='{}' where id=target;
+        raise exception 'Mutable permission snapshot';
+    exception when unique_violation then null; end;
 end $permissions$;
 
 select pass('Only a current scoped owner review may change the expected grant');

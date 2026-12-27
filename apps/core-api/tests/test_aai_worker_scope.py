@@ -26,7 +26,7 @@ def read(changes):
             return httpx.Response(200, content=b"null")
         row = dict(workspace_id=str(workspace), actor_id=str(actor), id=str(objective),
                    job_id=str(job.id), worker_id=str(worker), fence=job.fence, objective_version=3,
-                   version=3, intake={"instructions": "Count these words"}, cancelled_at=None)
+                   version=3, admitted_tools=["text_stats"], intake={"instructions": "Count these words"}, cancelled_at=None)
         row.update(changes)
         return httpx.Response(200, json=row)
 
@@ -46,6 +46,8 @@ def test_scoped_retained_objective():
     {"objective_version": 1}, {"objective_version": None}, {"objective_version": 3.0},
     {"actor_id": None}, {"workspace_id": str(uuid4())}, {"id": str(uuid4())},
     {"version": True}, {"version": None}, {"cancelled_at": "2026-12-21T00:00:00Z"},
+    {"admitted_tools": None}, {"admitted_tools": ["text_stats", "text_stats"]},
+    {"admitted_tools": ["render_media"]}, {"admitted_tools": [True]}, {"admitted_tools": "sha256"},
     {"intake": None}, {"intake": {"instructions": "    "}},
 ])
 def test_invalid_scope_or_cancelled_objective_cannot_be_planned(changed):

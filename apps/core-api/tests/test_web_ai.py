@@ -72,6 +72,7 @@ def web(monkeypatch):
                           activity=dict(summary='Attempt 1', plan=RUN, timing='Done', usage='Local',
                                         performance=['<b>agent</b> · 3 ms'],
                                         impact=['<b>revised</b> failed. Required · line_diff.'], steps=[], events=[]),
+                          queue_notice='Outside this run when queued · <b>sha256</b>.',
                           dispatch_notice='Unconfirmed tool outcomes · <b>step</b>.',
                           remaining=dict(draft=NEW_RUN, overview='Recovery run · <b>example</b>'))
             if state.get('permission_preview'):
@@ -381,6 +382,7 @@ def test_linked_recovery_overview_is_escaped_and_read_only(web):
     assert response.status_code == 200
     assert 'Recovery run · &lt;b&gt;example&lt;/b&gt;' in response.text and '<b>example</b>' not in response.text
     assert 'Time and agent usage' in response.text and '&lt;b&gt;agent&lt;/b&gt; · 3 ms' in response.text
+    assert 'Outside this run when queued · &lt;b&gt;sha256&lt;/b&gt;.' in response.text
     assert 'Unconfirmed tool outcomes · &lt;b&gt;step&lt;/b&gt;.' in response.text and '<b>step</b>' not in response.text
     assert 'Dependency impact' in response.text and '&lt;b&gt;revised&lt;/b&gt; failed.' in response.text
     assert '<b>revised</b>' not in response.text

@@ -162,6 +162,41 @@ class Remaining(BaseModel, extra="forbid"):
         return {**scope, "steps": [canonical(d.model_dump(mode="json")) for d in proposed.deliverables]}
 
 
+def queue_grants(request):
+    """Read the admission snapshot without treating it as current authority."""
+    raw = request.get("queued_grants")
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict) or raw.keys() - {"text_stats", "sha256", "line_diff"}:
+        raise ValueError("Invalid queued permissions")
+    grants = {}
+    for name, value in raw.items():
+        if not isinstance(value, str):
+            raise ValueError("Invalid queued expiry")
+        expiry = datetime.fromisoformat(value)
+        if expiry.tzinfo is None:
+            raise ValueError("Missing queued expiry offset")
+        grants[name] = expiry.astimezone(timezone.utc)
+    return grants
+
+
+def queue_scope(request, names, active):
+    if "queued_grants" not in request:
+        return active, None
+    queued = queue_grants(request)
+    if queued.keys() - names:
+        raise ValueError("Unexpected queued permissions")
+    effective = {key: value for key, value in queued.items() if active.get(key) == value}
+    notes = []
+    if missing := sorted(names - queued.keys()):
+        notes.append("Outside this run when queued · " + ", ".join(missing) + ".")
+    if lost := sorted(queued.keys() - effective.keys()):
+        notes.append("Original permission expired, revoked or replaced · " + ", ".join(lost) + ".")
+    if notes:
+        notes.append("New grants apply only to separately reviewed work.")
+    return effective, " ".join(notes) or None
+
+
 class Snapshot(BaseModel, extra="forbid"):
     remaining: Remaining | None = None
     activity: Activity | None = None
@@ -315,10 +350,14 @@ def recovery_progress(snapshot, results, child, expected, pending, current):
     notes = ["Recovery status · " + summary, counts]
     if notice := current.dispatch_notice():
         notes.append(notice)
+    names = {s["operation"]["tool"] for s in pending if s["operation"]}
+    effective, notice = queue_scope(request, names, current.active_permissions())
+    if notice and (request["status"] == "pending" or request.get("job_state") in ("queued", "running")) and not request.get("cancel_requested"):
+        notes.append(notice)
     if current.activity:
         if current.activity.plan_id == snapshot.activity.plan_id:
             raise ValueError("Repeated recovery plan")
-        report = current.activity.describe(request, child.version, pending, active=current.active_permissions())
+        report = current.activity.describe(request, child.version, pending, active=effective)
         notes.extend([report["summary"], *report["steps"], *report["impact"], report["usage"]])
     if current.recovery:
         current.recovery.describe(request, child.version, expected)
@@ -411,9 +450,13 @@ def combined_outcomes(steps, pending, snapshot, results, current, recovered):
     return "\n".join(lines)
 
 
+def reviewed_grants(names, active):
+    return {name: active[name].isoformat() for name in names if name in active}
+
+
 def permission_digest(contract, names, active):
     """Bind the confirmation to relevant grants, including optional capability changes."""
-    grants = {name: active[name].isoformat() for name in names if name in active}
+    grants = reviewed_grants(names, active)
     return sha256(canonical([contract, grants]).encode()).hexdigest()
 
 
@@ -518,7 +561,7 @@ def permission_review(steps, active, deadline):
         notes.append("Permission limits including prerequisites")
         notes.extend(permission_windows(steps, active, deadline))
     if any(not step["required"] for step in steps):
-        notes.append("Optional steps may run if permission becomes available before planning.")
+        notes.append("Optional steps without permission at queue time stay out of this run.")
     notes.append("Workers recheck permissions and capacity before dispatch.")
     return notes
 
@@ -561,7 +604,10 @@ async def tool_controls(upstream, headers, actor, command):
             cancellable = bool(revision and (request["status"] == "pending" or
                                request.get("job_state") in ("running", "queued")
                                and request.get("cancel_requested") is False))
-        activity = (snapshot.activity.describe(request, command.version, steps, active=snapshot.active_permissions())
+        effective = snapshot.active_permissions()
+        if request and request.get("objective_version") == command.version:
+            effective, _ = queue_scope(request, names, effective)
+        activity = (snapshot.activity.describe(request, command.version, steps, active=effective)
                     if snapshot.activity else None)
         recovery = snapshot.recovery.describe(request, command.version, intake) if snapshot.recovery else None
         remaining = snapshot.remaining.review(command, snapshot, intake) if snapshot.remaining else None
@@ -582,9 +628,12 @@ async def tool_controls(upstream, headers, actor, command):
                 raise HTTPException(409, "Review the saved operations again")
             submitted = await rpc(upstream, headers, "submit_reviewed_aai_execution", {
                 **scope, "p_objective_id": str(command.id), "p_config": {},
+                "p_expected_grants": reviewed_grants(names, active),
             }, dict)
             run_summary(submitted, command.workspace_id, actor, command.id, command.id)
-            if submitted.get("objective_version") != command.version:
+            pinned = queue_grants(submitted)
+            if (submitted.get("objective_version") != command.version
+                    or pinned != {name: active[name] for name in names if name in active}):
                 raise HTTPException(502, "Unconfirmed run revision")
             receipt = "Run request recorded. Check the current worker outcome below."
         elif isinstance(command, SaveRemaining):
@@ -622,6 +671,7 @@ async def tool_controls(upstream, headers, actor, command):
             permission = await rpc(upstream, headers, "change_reviewed_aai_permission", {
                 **scope, "p_capability": command.capability, "p_enabled": command.enabled,
                 "p_expected_expiry": prior.isoformat() if prior else None,
+                "p_expected_grants": reviewed_grants(names, active),
             }, Permission)
             if (permission.capability, permission.enabled) != (command.capability, command.enabled):
                 raise HTTPException(502, "Permission change unconfirmed")
@@ -630,7 +680,8 @@ async def tool_controls(upstream, headers, actor, command):
         if receipt:
             snapshot, summary, cancellable, activity, recovery, remaining = await observe()
             if isinstance(command, QueueTools) and (not snapshot.request or snapshot.request["id"] != str(command.id)
-                                                    or snapshot.request.get("objective_version") != command.version):
+                                                    or snapshot.request.get("objective_version") != command.version
+                                                    or queue_grants(snapshot.request) != pinned):
                 raise HTTPException(409, "Refresh the saved run")
         if isinstance(command, PublishToolResult) and (not activity or activity["plan"] != str(command.plan_id)):
             raise HTTPException(409, "Read the original plan to recover the publication receipt")
@@ -656,6 +707,10 @@ async def tool_controls(upstream, headers, actor, command):
             controls["run_id"] = snapshot.request["id"]
             controls["live"] = (snapshot.request["status"] == "pending" or
                                 snapshot.request.get("job_state") in ("queued", "running"))
+            if controls["live"] and not snapshot.request.get("cancel_requested"):
+                _, notice = queue_scope(snapshot.request, names, active)
+                if notice:
+                    controls["queue_notice"] = notice
         if remaining:
             controls["remaining"] = remaining
         if snapshot.timeline:

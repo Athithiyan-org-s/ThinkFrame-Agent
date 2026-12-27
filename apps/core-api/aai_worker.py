@@ -161,7 +161,11 @@ def connection() -> tuple[str, str]:
     return origin, key
 
 
-async def read_worker_objective(rpc: AAIRPC, job: DurableJob) -> ObjectiveRecord | None:
+class ClaimedObjective(ObjectiveRecord):
+    admitted_tools: frozenset[str]
+
+
+async def read_worker_objective(rpc: AAIRPC, job: DurableJob) -> ClaimedObjective | None:
     """Read only the revision attached to this active lease and request."""
     try:
         row = decode_execution_json(await rpc("read_claimed_aai_objective", WorkerStore.binding(job, rpc.worker_id)))
@@ -187,7 +191,13 @@ async def read_worker_objective(rpc: AAIRPC, job: DurableJob) -> ObjectiveRecord
             or not isinstance(intake.get("instructions"), str)
             or not intake["instructions"].strip()):
         raise JobFailure("AAI_OBJECTIVE_INVALID")
-    return ObjectiveRecord(
+    from tool_registry import CAPABILITIES
+    tools = row.get("admitted_tools")
+    if (not isinstance(tools, list) or any(not isinstance(tool, str) or tool not in CAPABILITIES
+            or not CAPABILITIES[tool].agent_grant for tool in tools) or len(set(tools)) != len(tools)):
+        raise JobFailure("AAI_OBJECTIVE_INVALID")
+    return ClaimedObjective(
+        admitted_tools=frozenset(tools),
         id=row["id"], workspace_id=row["workspace_id"], actor_id=row["actor_id"],
         version=version, objective_text=intake["instructions"], intake=intake,
     )
@@ -243,6 +253,14 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
         class OwnedIntegrations(ExecutorIntegrations):
             atomic_artifacts = True
 
+            async def evaluate_capability_eligibility(self, capability_name):
+                # Planning can omit optional work, but can never pick up
+                # permissions first issued after acceptance of this run.
+                if capability_name not in objective.admitted_tools:
+                    return {"eligible": False, "reason": "Outside queued permissions"}
+                return await super().evaluate_capability_eligibility(capability_name)
+
+
             async def capability_fence(self, plan, resource, token, acquire):
                 if acquire:
                     await check_ownership()
@@ -294,6 +312,8 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                     or current.id != objective.id or current.intake != objective.intake):
                 raise PermissionError("AAI_OBJECTIVE_CHANGED")
             capability = step["capability"]
+            if capability not in current.admitted_tools:
+                raise PermissionError("AAI_TOOL_DENIED")
             if step["source"] == "rust":
                 if not any(
                     isinstance(item, dict) and str(item.get("id")) == step["id"]

@@ -2595,3 +2595,20 @@ passed 33 tests and strict TypeScript checking. Desktop TypeScript and
 Vite built. Swift, Kotlin and the Rust bridge parsed with tree-sitter.
 Native builds, device acceptance and hosted verification remain open.
 No migration or deployment.
+
+## PR #90 · Queued sandbox permissions
+
+2026-12-27 · In Progress · S2-03, S4-03, S5-01/02/05, S7-01–04, S8-06 · AAI-03–09
+
+Migration 18900 records the permission set with the existing durable
+request. Core compares the reviewed set on submission and permission
+changes. The worker intersects that set with live permissions before
+planning and authorization. The SQL marker checks the original expiry
+and issuing membership under lock. All clients display scope changes.
+
+Isolated PostgreSQL 17.12 and PostgREST 13.0.7 ran all eight shortcuts
+with five concurrent queue submissions and four publication requests
+per objective. Each produced one job and one publication receipt identity.
+A grant added after queueing no longer dispatched the optional hash.
+The harness used synthetic identities, fixed CPU/RAM evidence and Rust
+socket pairs. A named listener, hosted services and devices remain pending.

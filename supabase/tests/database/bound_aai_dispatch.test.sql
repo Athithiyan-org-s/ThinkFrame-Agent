@@ -60,6 +60,16 @@ begin
     exception when unique_violation then
         if sqlerrm <> 'No current dispatch slot' then raise; end if;
     end;
+    begin
+        update private.aai_sandbox_permissions set expires_at=expires_at+interval '1 minute'
+          where workspace_id=workspace and capability='text_stats';
+        if public.read_claimed_aai_objective(job_key,worker,1)->'admitted_tools' is distinct from '[]'::jsonb
+        then raise exception 'Renewed permission entered an existing run'; end if;
+        perform public.begin_aai_sandbox_dispatch(job_key,worker,1,plan_key,'count',invocation,'text_stats',input_hash);
+        raise exception 'Dispatch accepted a different permission';
+    exception when insufficient_privilege then
+        if sqlerrm <> 'Queue permission changed' then raise; end if;
+    end;
     if exists(select from private.durable_jobs where id=job_key and effect_started_at is not null)
        or exists(select from private.aai_sandbox_dispatches where job_id=job_key)
     then raise exception 'Rejected attempt consumed dispatch'; end if;

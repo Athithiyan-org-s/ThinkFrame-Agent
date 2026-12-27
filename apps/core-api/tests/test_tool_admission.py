@@ -52,6 +52,7 @@ def ledger(monkeypatch):
             assert params["p_version"] == 1 and params["p_id"] == ROOT
             value = snapshot
         elif name == CHANGE:
+            assert params["p_expected_grants"].keys() == snapshot["permissions"].keys()
             assert params["p_capability"] == "sha256" and params["p_version"] == 1 and params["p_id"] == ROOT
             assert params["p_expected_expiry"] == (None if params["p_enabled"] else UNTIL.replace("Z", "+00:00"))
             snapshot["permissions"].pop("sha256", None)
@@ -63,7 +64,9 @@ def ledger(monkeypatch):
         else:
             assert name == SUBMIT and params["p_config"] == {}
             assert params["p_version"] == 1 and params["p_id"] == params["p_objective_id"] == ROOT
+            assert params["p_expected_grants"].keys() == snapshot["permissions"].keys()
             snapshot["request"] = value = dict(SCOPE, actor_id=ACTOR, objective_id=ROOT,
+                                               queued_grants=params["p_expected_grants"],
                                                objective_version=1, status="pending")
         return httpx.Response(200, json=value)
 
@@ -275,3 +278,25 @@ def test_changed_scope_invalidates_both_confirmations_even_with_same_version(led
                   confirmed=True, digest=permission(controls, "sha256")["digest"])
     assert api.post(PATH, json=change).status_code == 409
     assert CHANGE not in calls and SUBMIT not in calls
+
+def test_new_and_replaced_grants_do_not_expand_a_pending_run(ledger):
+    api, snapshot, _, calls, _ = ledger
+    result = queue(api, review(api)["digest"])
+    assert result.status_code == 200
+    snapshot["permissions"].update(sha256=LATER, text_stats=LATER)
+    controls = review(api)
+    assert "Outside this run when queued · sha256" in controls["queue_notice"]
+    assert "replaced · text_stats" in controls["queue_notice"]
+    assert permission(controls, "sha256")["active"]
+    assert calls.count(SUBMIT) == 1 and CHANGE not in calls
+    snapshot["request"].update(status="cancelled")
+    assert "queue_notice" not in review(api)
+
+
+@pytest.mark.parametrize("grants", [True, {"text_stats": 0}, {"other": UNTIL}, {"text_stats": "2026-01-01"}])
+def test_invalid_admission_evidence_prevents_changes(ledger, grants):
+    api, snapshot, _, calls, _ = ledger
+    snapshot["request"] = dict(SCOPE, actor_id=ACTOR, objective_id=ROOT, objective_version=1,
+                               status="pending", queued_grants=grants)
+    assert api.post(PATH, json=REVIEW).status_code == 502
+    assert SUBMIT not in calls and CHANGE not in calls

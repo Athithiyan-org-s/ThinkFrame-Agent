@@ -37,7 +37,7 @@ INVALID_PLANNING = {
 @pytest.mark.parametrize("scenario", ["success", "before_write", "lost_reply", "duplicate_outcome", "wrong_error", "duplicate_result", "duplicate_marker", "partial", "text", "interpret",
                                       "report", "blocked", "missing_draft", "wrong_counts", "digests",
                                       "optional_denied", "revoked_before", "revoked_after",
-                                      "summary_allowed", "summary_denied", "hashes_allowed", "hashes_denied", "intent_foreign", "intent_invalid",
+                                      "summary_allowed", "summary_denied", "late_grant", "hashes_allowed", "hashes_denied", "intent_foreign", "intent_invalid",
                                       "intent_missing", "intent_rejected", "intent_count",
                                       "invalid_before", "invalid_after", *INVALID_PLANNING])
 def test_tool_wave(monkeypatch, scenario):
@@ -46,7 +46,7 @@ def test_tool_wave(monkeypatch, scenario):
 
 @pytest.mark.skipif(os.environ.get("THINKFRAME_TEST_SANDBOX") != "true",
                     reason="requires a dedicated, running local Rust sandbox")
-@pytest.mark.parametrize("scenario", ["summary_allowed", "summary_denied", "report", "digests", "hashes_denied", "revoked_after", "missing_draft"])
+@pytest.mark.parametrize("scenario", ["summary_allowed", "summary_denied", "late_grant", "report", "digests", "hashes_denied", "revoked_after", "missing_draft"])
 def test_live_rust_wave(monkeypatch, scenario):
     run_wave(monkeypatch, scenario, live=True)
 
@@ -65,7 +65,7 @@ def run_wave(monkeypatch, scenario, *, live):
     parents = ["original", "revised"]
     if scenario == "digests":
         parents.extend(["original_sha256", "revised_sha256"])
-    summary = scenario in ("summary_allowed", "summary_denied")
+    summary = scenario in ("summary_allowed", "summary_denied", "late_grant")
     if summary:
         draft = SaveToolDraft(workspace_id=job.workspace_id, id=job.resource_id, operation="save_tool_draft",
                               task="summary_optional_sha256", original="a")
@@ -166,7 +166,8 @@ def run_wave(monkeypatch, scenario, *, live):
         if name == "read_claimed_aai_objective":
             assert p == binding
             row = dict(**ids, id=ids["objective_id"], job_id=str(job.id), worker_id=str(worker),
-                       fence=2, objective_version=3, version=3, intake=intake, cancelled_at=None)
+                       fence=2, objective_version=3, version=3, intake=intake, cancelled_at=None,
+                       admitted_tools=["text_stats"] if scenario == "late_grant" else ["text_stats","sha256","line_diff"])
         elif name == "record_intent_assessment":
             if scenario == "intent_rejected":
                 return httpx.Response(403)
@@ -218,7 +219,7 @@ def run_wave(monkeypatch, scenario, *, live):
                 assert p["p_context"]["actions"] == {"b": "permission"}
                 assert p["p_context"]["blocked"] == {"tail": ["b"]}
                 assert p["p_context"]["retained"] == ["a"]
-            if scenario == "summary_denied":
+            if scenario in ("summary_denied", "late_grant"):
                 assert p["p_context"]["actions"] == {"sha256": "permission"}
                 assert p["p_context"]["retained"] == ["text_stats"]
             if scenario == "hashes_denied":
@@ -306,7 +307,7 @@ def run_wave(monkeypatch, scenario, *, live):
     assert result["status"] == "executed" and result["execution"]["success"] is success
     assert len(writes) == len(markers) == {
         "hashes_allowed": 5, "hashes_denied": 3,
-        "summary_denied": 1, "before_write": 0, "partial": 1, "report": 3, "digests": 5, "revoked_before": 0, "invalid_before": 0, "optional_denied": 1,
+        "summary_denied": 1, "late_grant": 1, "before_write": 0, "partial": 1, "report": 3, "digests": 5, "revoked_before": 0, "invalid_before": 0, "optional_denied": 1,
     }.get(scenario, 2)
     assert len(retries) == {"before_write": 2, "partial": 1}.get(scenario, 0)
     assert len(artifacts) == 1 and artifacts[0]["p_provenance"]["claim"] == binding
@@ -315,7 +316,7 @@ def run_wave(monkeypatch, scenario, *, live):
     assert {item["deliverable_id"]: item["artifact_id"] for item in final["deliverable_outcomes"]} == drafts
     assert final["steps_succeeded"] == {
         "hashes_allowed": 5, "hashes_denied": 3,
-        "summary_denied": 1, "summary_allowed": 2, "partial": 1, "success": 2, "report": 3, "digests": 5, "blocked": 1, "optional_denied": 1,
+        "summary_denied": 1, "late_grant": 1, "summary_allowed": 2, "partial": 1, "success": 2, "report": 3, "digests": 5, "blocked": 1, "optional_denied": 1,
     }.get(scenario, 0)
     if summary:
         assert result["execution"]["evaluation"]["required_complete"]
