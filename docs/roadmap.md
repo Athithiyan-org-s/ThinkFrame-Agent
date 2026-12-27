@@ -45,6 +45,11 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Windows desktop.** The Tauri launcher
+now builds for Windows x64 with locked dependencies and the shared
+ThinkFrame icon. [Build evidence](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--windows-desktop)
+covers the development executable and remaining device checks.
+
 **2026-12-27 · In Progress · AAI-02–09.** All five clients can save
 a single text for required counts and an optional SHA-256 digest.
 Planning, dispatch and artifact review reject ambiguous execution

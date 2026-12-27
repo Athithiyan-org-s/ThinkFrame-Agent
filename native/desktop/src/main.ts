@@ -7,7 +7,7 @@ const open = document.querySelector<HTMLButtonElement>("#open")!;
 async function start() {
   try {
     const origin = await invoke<string>("workspace_origin");
-    status.textContent = "Connected workspace: " + origin;
+    status.textContent = "Workspace address · " + origin;
     open.disabled = false;
   } catch {
     status.textContent = "Configure an approved ThinkFrame web origin before opening the workspace.";

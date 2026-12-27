@@ -2495,3 +2495,22 @@ scenarios through 42 compiled Rust exchanges over paired Unix sockets,
 including probes, with simulated SQL and capacity. The environment
 denied named listener binding. Native builds, listener restart and hosted
 acceptance remain open. No migration or rollout.
+
+## PR #90 · Windows desktop
+
+2026-12-27 · In Progress · S7-01, S7-04
+
+The previous tauri-build 2.5.3 conflicted with Tauri 2.13.0. The new
+2.8.1 pin and Cargo lock resolve the Windows dependency graph, including
+cargo-platform 0.3.3 for compatibility with the build toolchain. npm ci
+and the TypeScript/Vite build passed. Tauri CLI converted the existing
+brand SVG to ICO and PNG. The launcher reports the configured workspace
+address without implying connectivity.
+
+Rust 1.92 on Linux produced a Windows x64 GNU development executable
+with embedded assets and WebView2Loader.dll. The optional signed-updates
+feature passed cargo check without a signing key or release operation.
+Chromium with simulated native commands exercised all 24 destinations,
+appearance loading, disabled update and clear controls and local draft
+handling. Windows execution, real secure storage, signing, installer,
+other platforms and device acceptance remain open.
