@@ -382,16 +382,42 @@ def tool_results(rows, activity, version, *, releasable=False, operations=()):
     return ReviewedResults(outputs, parts if finals else {})
 
 
+def publication_blocker(snapshot):
+    """An executed request can have readable history without authority to publish."""
+    request = snapshot.request or {}
+    if request.get("job_state") != "succeeded" or request.get("execution_status") != "executed":
+        return None
+    if request.get("cancel_requested") is not False:
+        return "Publication unavailable because cancellation was requested."
+    if snapshot.activity:
+        steps = snapshot.activity.steps
+        if (any(step.status is None for step in steps)
+                or request.get("execution_success") is not all(step.status == "completed" for step in steps)):
+            return "Publication unavailable because the execution outcome and step records could not be reconciled."
+    return None
+
+
 async def reviewed_results(upstream, headers, actor, command, snapshot, operations):
     if not snapshot.activity or not snapshot.request or not any(s.status for s in snapshot.activity.steps):
         return ReviewedResults([], {})
     releasable = (snapshot.request.get("job_state") == "succeeded"
                   and snapshot.request.get("execution_status") == "executed")
     rows = await read_artifacts(upstream, headers, actor, command.workspace_id, command.id, command.version)
-    return tool_results(rows, snapshot.activity, command.version, releasable=releasable, operations=operations)
+    results = tool_results(rows, snapshot.activity, command.version, releasable=releasable, operations=operations)
+    if publication_blocker(snapshot):
+        for item in results.outputs:
+            item["publishable"] = False
+        # Keep independent read-only history but never combine disputed runs.
+        return ReviewedResults(results.outputs, {})
+    return results
 
 
 async def publish_reviewed_result(upstream, headers, actor, command, snapshot, operations):
+    request = snapshot.request or {}
+    if request.get("job_state") != "succeeded" or request.get("execution_status") != "executed":
+        raise HTTPException(409, "Review the completed execution before publishing")
+    if reason := publication_blocker(snapshot):
+        raise HTTPException(409, reason)
     items = (await reviewed_results(upstream, headers, actor, command, snapshot, operations)).outputs
     item = next((entry for entry in items if entry["id"] == str(command.artifact_id)), None)
     if (not item or not command.confirmed or not snapshot.activity or snapshot.activity.version != command.version

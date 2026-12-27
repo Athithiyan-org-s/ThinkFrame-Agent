@@ -10,7 +10,9 @@ import httpx
 from fastapi import HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
-from aai_deliverables import counted_unit, publish_reviewed_result, result_text, reviewed_results, revision_delta, run_summary
+from aai_deliverables import (
+    counted_unit, publication_blocker, publish_reviewed_result, result_text, reviewed_results, revision_delta, run_summary,
+)
 from graph_routing import canonical
 from offline_api import rpc
 
@@ -667,6 +669,8 @@ async def tool_controls(upstream, headers, actor, command):
         results = None
         if snapshot.activity:
             controls["activity"] = activity
+            if reason := publication_blocker(snapshot):
+                controls["summary"] += " · " + reason
             try:
                 results = await reviewed_results(upstream, headers, actor, command, snapshot, steps)
                 controls["results"] = results.outputs

@@ -121,6 +121,23 @@ def test_review_revision_and_refuse_disputed_publish(monkeypatch, task):
         assert final["publishable"] and "Net change · +1 word · +2 characters · -1 line · +2 bytes" in final["answer"]
         assert "b c d" not in final["answer"]
         assert "Original lines 1–2 → revised line 1" in final["answer"]
+        publish = dict(read, operation="publish_tool_result", plan_id=PLAN, artifact_id=final["id"],
+                       artifact_version=1, digest=final["digest"], confirmed=True)
+        for field, changed in (("cancel_requested", True), ("execution_success", False),
+                               ("execution_success", None), ("execution_success", 1)):
+            original = request[field]
+            request[field] = changed
+            disputed = api.post(PATH, json=read).json()["tool_review"]
+            assert "Publication unavailable" in disputed["summary"]
+            assert len(disputed["results"]) == size + 1
+            assert not any(item["publishable"] for item in disputed["results"])
+            assert api.post(PATH, json=publish).status_code == 409
+            assert calls[-1] == "objective_tool_review" and "publish_reviewed_tool_result" not in calls
+            request[field] = original
+        request.update(job_state="running", execution_status=None, execution_success=None)
+        assert api.post(PATH, json=publish).status_code == 409
+        assert calls[-1] == "objective_tool_review"
+        request.update(job_state="succeeded", execution_status="executed", execution_success=True)
         if expanded:
             assert "LF-normalized UTF-8 text differs." in final["answer"]
             assert all(r["sha256"] in final["answer"] for r in results[2:4])

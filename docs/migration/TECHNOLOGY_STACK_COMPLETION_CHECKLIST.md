@@ -2557,3 +2557,13 @@ intake, including ceilings or intent. Equivalent UTC offsets remain
 valid. All 31 admission tests passed using simulated caller storage.
 The five clients render the existing permission review list. No schema
 or deployment changes. Platform acceptance remains open.
+
+## PR #90 · Publication after cancellation
+
+2026-12-27 · In Progress · S5-01, S5-02, S5-05 · AAI-06–09
+
+Require a completed execution with no cancellation and a boolean outcome
+matching all step receipts. Preserve read-only results, block disputed
+recovery joins and retain support for confirmed optional omissions.
+Admission, revision, recovery and deliverable tests passed 123 cases
+using simulated storage. The SQL release check remains authoritative.
