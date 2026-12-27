@@ -2122,7 +2122,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                       'save_remaining': ('plan_id', 'digest', 'confirm'),
                       'publish_tool_result': ('artifact_id', 'plan_id', 'artifact_version', 'digest', 'confirm'),
                       'stop_tools': ('request_id', 'request_version', 'confirm'),
-                      'tool_permission': ('capability', 'enabled', 'confirm')}
+                      'tool_permission': ('capability', 'enabled', 'digest', 'confirm')}
             exact(values, 'op', 'id', 'version', *fields[operation])
             body['version'] = integer(values['version'], 1, 16)
             if operation != 'review_tools':
@@ -2141,7 +2141,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             elif operation == 'tool_permission':
                 if values['enabled'] not in ('yes', 'no'):
                     invalid()
-                body.update(capability=values['capability'], enabled=values['enabled'] == 'yes')
+                body.update(capability=values['capability'], enabled=values['enabled'] == 'yes', digest=values['digest'])
         elif operation == 'choose_release_note':
             exact(values, 'op', 'id', 'request_id', 'version', 'anchor', 'digest', 'replay_id', 'revision', 'choice')
             if values['choice'] not in ('attach', 'remove'):
@@ -2336,11 +2336,13 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 content += '<pre>' + e(step) + '</pre>'
             for permission in rows(review['permissions'], 3):
                 content += '<p>' + e(permission['label']) + '</p>'
-                if review['owner']:
+                if permission.get('impact'):
+                    content += '<p>' + e(permission['impact']) + '</p>'
+                if review['owner'] and permission.get('digest'):
                     label = 'Revoke for future workspace runs' if permission['active'] else 'Allow for one hour across this workspace'
                     content += action(request, path, fields_for('tool_permission') + with_version
                                       + hidden('enabled', 'no' if permission['active'] else 'yes')
-                                      + hidden('capability', permission['name']) + confirm(label), 'Change permission')
+                                      + hidden('digest', permission['digest']) + hidden('capability', permission['name']) + confirm(label), 'Change permission')
             if review.get('digest'):
                 content += action(request, path, fields_for('queue_tools') + with_version + hidden('digest', review['digest'])
                                   + confirm('Authorize these saved operations once on revision ' + str(version)), 'Queue tool run')

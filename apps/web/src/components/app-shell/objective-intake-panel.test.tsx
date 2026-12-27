@@ -470,3 +470,37 @@ it.each(['refreshed', 'other revision', 'other actor', 'second conflict', 'netwo
       [{ operation: 'review_tools', workspace_id: workspace, id, version: 2 }]);
   },
 );
+
+it.each([true, false])('confirms only the reviewed permission change and refreshes a conflict (active %s)', async active => {
+  const id = '22222222-2222-4222-8222-222222222222';
+  const actor_id = '33333333-3333-4333-8333-333333333333';
+  const scope = { workspace_id: workspace, id, actor_id, execution_authorized: false };
+  const view = { ...scope, state: 'ready_for_planning', version: 2, answers: {},
+    intake: { instructions: 'Compare', missing_inputs: [] } };
+  const digest = 'e'.repeat(64);
+  const permission = { name: 'sha256', active, label: 'Hash', impact: 'Optional · original_sha256, line_diff', digest };
+  const review = { summary: 'Review', capacity: 'Idle', owner: true, permissions: [permission], steps: [] };
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json(view))
+    .mockResolvedValueOnce(Response.json({ ...scope, proposals: [] }))
+    .mockResolvedValueOnce(Response.json({ ...view, tool_review: { ...review, digest: 'd'.repeat(64) } }))
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ ...view, tool_review: { ...review, permissions: [], summary: 'Updated review' } }));
+  vi.stubGlobal('fetch', fetcher);
+  vi.stubGlobal('confirm', vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true));
+  render(<ObjectiveIntakePanel workspace={workspace} />);
+  change(screen.getByLabelText('Saved objective ID'), id);
+  fireEvent.click(screen.getByText('Read objective and history'));
+  fireEvent.click(await screen.findByText('Review inputs, permissions and run status'));
+  expect(await screen.findByText(permission.impact)).toBeInTheDocument();
+  const button = screen.getByText(active ? 'Revoke workspace permission' : 'Allow across workspace for one hour');
+  fireEvent.click(button);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  fireEvent.click(button);
+  expect(await screen.findByText('Updated review')).toBeInTheDocument();
+  expect(fetcher.mock.calls.slice(3).map(([, request]) => JSON.parse(request.body))).toEqual([
+    { operation: 'tool_permission', workspace_id: workspace, id, version: 2,
+      capability: 'sha256', enabled: !active, confirmed: true, digest },
+    { operation: 'review_tools', workspace_id: workspace, id, version: 2 },
+  ]);
+});

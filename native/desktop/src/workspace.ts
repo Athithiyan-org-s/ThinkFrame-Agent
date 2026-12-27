@@ -359,8 +359,9 @@ function objectiveIntake(){
         }
         for(const permission of review.permissions){
           text(tools,permission.label);
-          if(review.owner)change((permission.active?"Revoke ":"Allow for one hour · ")+permission.name+
-            " across this workspace","tool_permission",{capability:permission.name,enabled:!permission.active});
+          if(permission.impact)text(tools,permission.impact);
+          if(review.owner&&permission.digest)change((permission.active?"Revoke ":"Allow for one hour · ")+permission.name+
+            " across this workspace","tool_permission",{capability:permission.name,enabled:!permission.active,digest:permission.digest});
         }
         if(review.original){
           const original=review.original;

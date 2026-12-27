@@ -57,6 +57,7 @@ class StopTools(ReviewTools):
 
 class PermitTool(ReviewTools):
     operation: Literal["tool_permission"]
+    digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     capability: Capability
     enabled: StrictBool
     confirmed: StrictBool
@@ -409,9 +410,50 @@ def permission_digest(contract, names, active):
     return sha256(canonical([contract, grants]).encode()).hexdigest()
 
 
+def change_digest(contract, names, active, capability, enabled):
+    # Separate from queue confirmation and bind both the action and the
+    # other grants that determine the dependency preview.
+    return sha256(canonical(["tool_permission", permission_digest(contract, names, active),
+                             capability, enabled]).encode()).hexdigest()
+
+
+def permission_levels(steps, grants):
+    levels = {}
+    for step in steps:
+        operation = step["operation"]
+        if (operation and operation["tool"] in grants
+                and all(parent in levels for parent in step["after"])):
+            levels[step["id"]] = 1 + max((levels[p] for p in step["after"]), default=0)
+    return levels
+
+
+def permission_options(steps, names, active, contract, owner):
+    before = permission_levels(steps, active)
+    options = []
+    for name in sorted(names):
+        enabled = name not in active
+        label = name + (" · permission required" if enabled else " · allowed until " + active[name].isoformat())
+        option = {"name": name, "active": not enabled, "label": label}
+        if owner:
+            after = permission_levels(steps, active.keys() ^ {name})
+            changed = before.keys() ^ after.keys()
+            lines = []
+            for required, group in ((True, "Required"), (False, "Optional")):
+                affected = [s["id"] for s in steps if s["required"] is required and s["id"] in changed]
+                if affected:
+                    lines.append(group + " · " + ", ".join(affected))
+            effect = ("Granting access would clear permission checks for these steps."
+                      if enabled else "Revoking access would block these steps on future runs.")
+            option["impact"] = (effect + " " + ". ".join(lines) + "." if lines
+                                else "Other prerequisites already block these steps.")
+            option["digest"] = change_digest(contract, names, active, name, enabled)
+        options.append(option)
+    return options
+
+
 def permission_review(steps, active, deadline):
     """Describe the saved DAG under current grants, without predicting worker capacity."""
-    levels = {}
+    levels = permission_levels(steps, active)
     groups = {}
     blocked = []
     required_expiries = []
@@ -426,10 +468,7 @@ def permission_review(steps, active, deadline):
         elif operation["tool"] not in active:
             reason = operation["tool"] + " permission missing"
         else:
-            # Intake validates topological order and required-only ancestors.
-            level = 1 + max((levels[parent] for parent in parents), default=0)
-            levels[key] = level
-            groups.setdefault(level, []).append(label)
+            groups.setdefault(levels[key], []).append(label)
             if step["required"]:
                 required_expiries.append(active[operation["tool"]])
             continue
@@ -539,9 +578,14 @@ async def tool_controls(upstream, headers, actor, command):
         elif isinstance(command, PermitTool):
             if not snapshot.owner or command.capability not in names:
                 raise HTTPException(403, "Workspace owner and saved capability required")
-            permission = await rpc(upstream, headers, "set_aai_sandbox_permission", {
-                "p_workspace": str(command.workspace_id), "p_capability": command.capability,
-                "p_enabled": command.enabled,
+            active = snapshot.active_permissions()
+            prior = active.get(command.capability)
+            if (command.enabled != (prior is None)
+                    or command.digest != change_digest(contract, names, active, command.capability, command.enabled)):
+                raise HTTPException(409, "Review current workspace permissions before changing them")
+            permission = await rpc(upstream, headers, "change_reviewed_aai_permission", {
+                **scope, "p_capability": command.capability, "p_enabled": command.enabled,
+                "p_expected_expiry": prior.isoformat() if prior else None,
             }, Permission)
             if (permission.capability, permission.enabled) != (command.capability, command.enabled):
                 raise HTTPException(502, "Permission change unconfirmed")
@@ -569,10 +613,7 @@ async def tool_controls(upstream, headers, actor, command):
             "capacity": (f"Worker hosts at {pool.observed_at.isoformat(timespec='seconds')} · "
                          f"{pool.ready_workers} ready · {pool.busy_workers} busy. No capacity reserved."),
             "steps": [canonical(step) for step in steps],
-            "permissions": [{"name": name, "active": name in active,
-                             "label": name + (" · allowed until " + active[name].isoformat()
-                                               if name in active else " · permission required")}
-                            for name in sorted(names)],
+            "permissions": permission_options(steps, names, active, contract, snapshot.owner),
             "owner": snapshot.owner, "receipt": receipt, "blocker": admission_blocker,
         }
         if snapshot.request and snapshot.request.get("objective_version") == command.version:

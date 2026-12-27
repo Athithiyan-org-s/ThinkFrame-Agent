@@ -38,14 +38,14 @@ RPC_NAMES = {"objective_evidence_usage", "objective_retained_usage", "objective_
              "workspace_entitlements","check_workspace_execution_entitlement","read_neural_longform_progress",
              "read_streaming_pcm_sources","read_neural_streaming_progress",
              "review_template_installation","template_governance","read_connector_registry","training_jobs","knowledge_lifecycle","read_knowledge_references",
-             "read_neural_operation_capabilities","read_neural_video_progress","neural_execution_statuses","graph_neural_replacement_statuses","submit_neural_replacement","neural_erased_execution_history","upsert_autonomous_execution","record_autonomous_execution_step","submit_reviewed_aai_execution","read_aai_execution_request","cancel_aai_execution_request","dispatch_aai_execution_requests","record_deliverable_artifact","publish_deliverable_artifact","read_deliverable_artifacts","set_aai_sandbox_permission","aai_worker_availability","read_residency_history","read_local_release_receipts","dispatch_objective_model","direct_tool_consent"}
+             "read_neural_operation_capabilities","read_neural_video_progress","neural_execution_statuses","graph_neural_replacement_statuses","submit_neural_replacement","neural_erased_execution_history","upsert_autonomous_execution","record_autonomous_execution_step","submit_reviewed_aai_execution","read_aai_execution_request","cancel_aai_execution_request","dispatch_aai_execution_requests","record_deliverable_artifact","publish_deliverable_artifact","read_deliverable_artifacts","set_aai_sandbox_permission", "change_reviewed_aai_permission","aai_worker_availability","read_residency_history","read_local_release_receipts","dispatch_objective_model","direct_tool_consent"}
 
 
 # Review, authorization and publication must see the same unambiguous
 # decisions as the worker, including nested step and artifact records.
 _EXECUTION_RESPONSES = frozenset({
     "objective_intake", "objective_tool_review", "read_aai_execution_request",
-    "submit_reviewed_aai_execution", "set_aai_sandbox_permission", "save_remaining_tool_work",
+    "submit_reviewed_aai_execution", "set_aai_sandbox_permission", "change_reviewed_aai_permission", "save_remaining_tool_work",
     "cancel_objective_tool_run", "read_deliverable_artifacts", "publish_deliverable_artifact",
     "publish_reviewed_tool_result",
 })

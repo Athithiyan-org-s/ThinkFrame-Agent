@@ -77,6 +77,9 @@ def web(monkeypatch):
             if state.get('permission_preview'):
                 review = dict(summary='No saved tool run.', capacity='Idle', steps=[], permissions=[], owner=False,
                               permission_review=['Unavailable · <b>example</b>'], blocker='Permission required')
+            if state.get('permission_owner'):
+                review.update(owner=True, permissions=[dict(name='sha256', label='Grant hash', active=False,
+                                                           impact='Optional · <b>hash</b>', digest='e'*64)])
             if state.get('child'):
                 del review['remaining']
                 review['original'] = dict(id=NEW_RUN, overview='<b>Combined</b>')
@@ -430,10 +433,11 @@ def test_tool_conflict_can_only_refresh_same_revision(web, operation, status, re
     client, calls, state = web
     state.update(conflict_status=status, version=revision, permission_preview=True)
     login(client)
-    fields = dict(digest='d'*64) if operation == 'queue_tools' else dict(capability='sha256', enabled='yes')
+    fields = dict(digest='d'*64) if operation == 'queue_tools' else dict(capability='sha256', enabled='yes', digest='e'*64)
     response = post(client, BASE + '/intelligence/objectives', op=operation, id=RUN, version='1', confirm='yes', **fields)
     commands = [body for method, _, _, body in calls if method == 'POST']
     assert commands[0]['operation'] == operation and commands[0]['confirmed'] is True
+    assert commands[0]['digest'] == fields['digest']
     assert 'private diagnostic' not in response.text
     if status == 503:
         assert response.status_code == 503 and len(commands) == 1
@@ -445,3 +449,14 @@ def test_tool_conflict_can_only_refresh_same_revision(web, operation, status, re
     assert response.status_code == 200 and 'Action unconfirmed' in response.text
     assert 'Permission required' in response.text and 'Queue tool run' not in response.text
     assert len(commands) == 3 and commands[2]['operation'] == 'plans'
+
+
+def test_owner_change_renders_escaped_scope_and_bound_digest(web):
+    client, calls, state = web
+    state.update(permission_preview=True, permission_owner=True)
+    login(client)
+    response = post(client, BASE + '/intelligence/objectives', op='review_tools', id=RUN, version='1')
+    assert response.status_code == 200
+    assert 'Optional · &lt;b&gt;hash&lt;/b&gt;' in response.text
+    assert 'e'*64 in response.text
+    assert [body['operation'] for method, _, _, body in calls if method == 'POST'] == ['review_tools', 'plans']

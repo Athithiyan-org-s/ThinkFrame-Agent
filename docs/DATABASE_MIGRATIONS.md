@@ -123,6 +123,25 @@ preserves the service RPC signatures and storage row IDs. Existing
 workers already save the graph before the budget and the budget before
 agents. No historical data repair or hosted migration was performed.
 
+### Reviewed tool permissions
+
+Stage `20261216018800_reviewed_aai_permissions.sql` after 18700 and
+before activating the revised objective permission controls. It adds
+`change_reviewed_aai_permission` for authenticated workspace owners.
+The function checks the caller's saved objective revision and capability,
+locks the target permission and compares the active expiry before calling
+the existing workspace setter. It issues no jobs. Standalone workspace
+settings keep their existing RPC. Older objective clients must refresh
+with an updated client to send the action digest. No fallback write is
+attempted if this RPC is unavailable or a decision is stale.
+
+The December 27 isolated upgrade reconciled 373 SQL identities with no
+pending entries. The staged inventory SHA-256 was
+`02b85246e21050f233ada52f5bf7f794fb97620495895c6387da62986ba68a60`.
+All five rollback test groups passed. The new tests include a replacement
+grant between review and revocation. Simultaneous database sessions and
+hosted rollout remain unverified.
+
 ## Hosted deployment record
 
 The hosted project was inspected before DDL: no public application tables and no migration history. Applied:

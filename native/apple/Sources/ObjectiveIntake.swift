@@ -224,6 +224,7 @@ private struct IntakeSnapshot: Decodable {
     struct ToolReview: Decodable {
         struct Permission: Decodable {
             let label, name: String
+            let impact, digest: String?
             let active: Bool
         }
         struct Activity: Decodable {
@@ -354,11 +355,12 @@ private struct ToolReviewControls: View {
                 }
                 ForEach(review.permissions, id: \.name) { permission in
                     Text(verbatim: permission.label)
-                    if review.owner {
+                    if let impact = permission.impact { Text(verbatim: impact) }
+                    if review.owner, let digest = permission.digest {
                         let label = (permission.active ? "Revoke " : "Allow for one hour · ") + permission.name + " across this workspace"
                         Button(label) {
                             decision = Decision(label: label, operation: "tool_permission",
-                                values: ["capability": permission.name, "enabled": !permission.active])
+                                values: ["capability": permission.name, "enabled": !permission.active, "digest": digest])
                         }
                     }
                 }

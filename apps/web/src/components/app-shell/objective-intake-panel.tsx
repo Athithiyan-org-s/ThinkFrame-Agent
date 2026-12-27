@@ -28,7 +28,7 @@ type Intake = {
     results?: { id: string; plan: string; title: string; status: string; answer: string; digest: string;
       version: number; publishable: boolean; receipt: string | null }[];
     capacity: string; summary: string; dispatch_notice?: string; timeline?: string[]; receipt?: string; blocker?: string; steps: string[];
-    owner: boolean; permissions: { name: string; active: boolean; label: string }[];
+    owner: boolean; permissions: { name: string; active: boolean; label: string; impact?: string; digest?: string }[];
     digest?: string; request_id?: string; request_version?: number;
   };
   can_interpret?: boolean; can_continue_interpretation?: boolean;
@@ -880,9 +880,10 @@ function ToolRunReview({ review, version, send, openDraft }: {
     {review.steps.map((step, index) => <pre key={index} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{step}</pre>)}
     {review.permissions.map(permission => <div key={permission.name}>
       <p>{permission.label}</p>
-      {review.owner && <button type="button" onClick={() => change(
+      {permission.impact && <p>{permission.impact}</p>}
+      {review.owner && permission.digest && <button type="button" onClick={() => change(
         (permission.active ? 'Revoke ' : 'Allow for one hour · ') + permission.name + ' across this workspace?',
-        'tool_permission', { capability: permission.name, enabled: !permission.active },
+        'tool_permission', { capability: permission.name, enabled: !permission.active, digest: permission.digest },
       )}>{permission.active ? 'Revoke workspace permission' : 'Allow across workspace for one hour'}</button>}
     </div>)}
     {review.digest && <button type="button" onClick={() => change(

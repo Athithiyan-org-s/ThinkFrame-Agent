@@ -54,6 +54,12 @@ now builds for Windows x64 with locked dependencies and the shared
 ThinkFrame icon. [Build evidence](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--windows-desktop)
 covers the development executable and remaining device checks.
 
+**2026-12-27 · In Progress · AAI-03, AAI-06–09.** Owners can preview
+which required and optional steps a permission change affects in all
+five clients. A stale objective review cannot revoke a renewed grant.
+[Migration 18800 and compatibility](DATABASE_MIGRATIONS.md#reviewed-tool-permissions)
+remain subject to target approval.
+
 **2026-12-27 · In Progress · AAI-02–09.** All five clients can save
 a single text for required counts and an optional SHA-256 digest.
 Planning, dispatch and artifact review reject ambiguous execution

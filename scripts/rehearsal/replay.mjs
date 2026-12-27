@@ -129,7 +129,7 @@ async function inspect(expected) {
 async function checkWorkerContracts() {
   // These tests use exception assertions inside DO blocks. PGlite lacks
   // pgTAP, so remove only the exact reporting wrapper and keep the rollback.
-  for (const name of ['reviewed_aai_execution', 'bound_aai_dispatch', 'aai_graph_receipts', 'aai_allocation_receipts']) {
+  for (const name of ['reviewed_aai_execution', 'bound_aai_dispatch', 'aai_graph_receipts', 'aai_allocation_receipts', 'reviewed_aai_permissions']) {
     current = name + '.test.sql'
     const source = sqlFile('../../supabase/tests/database/' + current).replaceAll('\r\n', '\n')
     const body = source

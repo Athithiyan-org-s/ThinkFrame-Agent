@@ -141,12 +141,14 @@ private fun ToolReviewControls(review: JSONObject?, version: Int, enabled: Boole
     for (index in 0 until steps.length()) SelectionContainer { Text(steps.getString(index)) }
     for (permission in review.getJSONArray("permissions").objects()) {
         Text(permission.getString("label"))
-        if (review.getBoolean("owner")) {
+        permission.optString("impact").takeIf { it.isNotBlank() }?.let { Text(it) }
+        val digest = permission.optString("digest")
+        if (review.getBoolean("owner") && digest.isNotBlank()) {
             val active = permission.getBoolean("active")
             val tool = permission.getString("name")
             val action = (if (active) "Revoke " else "Allow for one hour · ") + tool + " across this workspace"
             Button({
-                decision = ToolDecision(action, "tool_permission", JSONObject().put("capability", tool).put("enabled", !active))
+                decision = ToolDecision(action, "tool_permission", JSONObject().put("capability", tool).put("enabled", !active).put("digest", digest))
             }, enabled = enabled) { Text(action) }
         }
     }

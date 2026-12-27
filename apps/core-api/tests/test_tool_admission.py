@@ -16,6 +16,7 @@ REVIEW = dict(SCOPE, operation="review_tools", version=1)
 UNTIL = "2099-04-05T10:00:00Z"
 LATER = "2099-04-05T10:30:00Z"
 SUBMIT = "submit_reviewed_aai_execution"
+CHANGE = "change_reviewed_aai_permission"
 
 
 @pytest.fixture
@@ -32,6 +33,7 @@ def ledger(monkeypatch):
                     workers=dict(ready_workers=1, busy_workers=0, observed_at="2099-04-05T09:00:00Z"),
                     permissions={"text_stats": UNTIL, "line_diff": UNTIL})
     calls = []
+    simulated = {"after": None, "conflict": False}
 
     def respond(req):
         name = req.url.path.split("/")[-1]
@@ -49,8 +51,14 @@ def ledger(monkeypatch):
         elif name == "objective_tool_review":
             assert params["p_version"] == 1 and params["p_id"] == ROOT
             value = snapshot
-        elif name == "set_aai_sandbox_permission":
-            assert params["p_capability"] == "sha256"
+        elif name == CHANGE:
+            assert params["p_capability"] == "sha256" and params["p_version"] == 1 and params["p_id"] == ROOT
+            assert params["p_expected_expiry"] == (None if params["p_enabled"] else UNTIL.replace("Z", "+00:00"))
+            snapshot["permissions"].pop("sha256", None)
+            if simulated["conflict"]:
+                return httpx.Response(409)
+            if simulated["after"]:
+                snapshot["permissions"]["sha256"] = simulated["after"]
             value = dict(capability="sha256", enabled=params["p_enabled"], expires_at=UNTIL)
         else:
             assert name == SUBMIT and params["p_config"] == {}
@@ -60,7 +68,7 @@ def ledger(monkeypatch):
         return httpx.Response(200, json=value)
 
     with TestClient(create_app(httpx.MockTransport(respond)), headers={"Authorization": "Bearer fixture"}) as api:
-        yield api, snapshot, intake, calls
+        yield api, snapshot, intake, calls, simulated
 
 
 def review(api):
@@ -70,12 +78,16 @@ def review(api):
     return response.json()["tool_review"]
 
 
+def permission(controls, name):
+    return next(p for p in controls["permissions"] if p["name"] == name)
+
+
 def queue(api, digest):
     return api.post(PATH, json=dict(REVIEW, operation="queue_tools", confirmed=True, digest=digest))
 
 
 def test_preview_transitive_optional_impact_and_recheck_at_queue(ledger):
-    api, snapshot, intake, calls = ledger
+    api, snapshot, intake, calls, _ = ledger
     controls = review(api)
     notes = controls["permission_review"]
     assert "Unavailable · original_sha256 (optional) · sha256 permission missing" in notes
@@ -103,7 +115,7 @@ def test_preview_transitive_optional_impact_and_recheck_at_queue(ledger):
 
 @pytest.mark.parametrize("case", ["equal", "past", "in_transit", "removed", "deadline"])
 def test_expiry_blocks_stale_confirmation(ledger, case):
-    api, snapshot, intake, calls = ledger
+    api, snapshot, intake, calls, _ = ledger
     grants = snapshot["permissions"]
     if case == "deadline":
         intake["deadline"] = UNTIL
@@ -127,18 +139,21 @@ def test_expiry_blocks_stale_confirmation(ledger, case):
     (True, UNTIL, 200), (True, None, 409), (True, LATER, 409), (False, None, 200), (False, UNTIL, 409),
 ])
 def test_permission_receipt_must_agree_with_refreshed_snapshot(ledger, enabled, observed, expected):
-    api, snapshot, _, calls = ledger
-    if observed:
-        snapshot["permissions"]["sha256"] = observed
+    api, snapshot, _, calls, simulated = ledger
+    if not enabled:
+        snapshot["permissions"]["sha256"] = UNTIL
+    digest = permission(review(api), "sha256")["digest"]
+    simulated["after"] = observed
+    calls.clear()
     response = api.post(PATH, json=dict(REVIEW, operation="tool_permission", capability="sha256",
-                                        enabled=enabled, confirmed=True))
+                                        enabled=enabled, confirmed=True, digest=digest))
     assert response.status_code == expected, response.text
-    assert calls.count("set_aai_sandbox_permission") == 1 and calls.count("objective_tool_review") == 2
+    assert calls.count(CHANGE) == 1 and calls.count("objective_tool_review") == 2
     assert SUBMIT not in calls
 
 
 def test_missing_required_grant_traces_descendants_even_with_an_independent_grant(ledger):
-    api, snapshot, intake, calls = ledger
+    api, snapshot, intake, calls, _ = ledger
     before = review(api)["digest"]
     snapshot["permissions"] = {"line_diff": UNTIL, "sha256": LATER}
     controls = review(api)
@@ -151,7 +166,7 @@ def test_missing_required_grant_traces_descendants_even_with_an_independent_gran
 
 
 def test_deadline_is_independent_of_permission_expiry(ledger):
-    api, snapshot, intake, calls = ledger
+    api, snapshot, intake, calls, _ = ledger
     intake["deadline"] = "2099-04-05T09:15:00Z"
     controls = review(api)
     assert "Objective deadline · 2099-04-05T09:15:00+00:00" in controls["permission_review"]
@@ -160,3 +175,55 @@ def test_deadline_is_independent_of_permission_expiry(ledger):
     assert all(item["active"] for item in latest["permissions"] if item["name"] != "sha256")
     assert "deadline" in latest["blocker"] and "digest" not in latest
     assert queue(api, controls["digest"]).status_code == 409 and SUBMIT not in calls
+
+def test_permission_preview_traces_the_whole_plan_without_inputs(ledger):
+    api, snapshot, _, calls, _ = ledger
+    controls = review(api)
+    grant = permission(controls, "sha256")
+    assert "Optional · original_sha256, revised_sha256, line_diff" in grant["impact"]
+    assert "Required · original, revised" in permission(controls, "text_stats")["impact"]
+    assert "line_diff" not in permission(controls, "text_stats")["impact"]
+    assert "private" not in str(controls["permissions"])
+    assert grant["digest"] != controls["digest"]
+    snapshot["permissions"]["sha256"] = UNTIL
+    revoke = permission(review(api), "text_stats")
+    assert "Optional · line_diff" in revoke["impact"]
+    snapshot["owner"] = False
+    assert all("impact" not in p and "digest" not in p for p in review(api)["permissions"])
+    assert CHANGE not in calls and SUBMIT not in calls
+
+
+@pytest.mark.parametrize("case", ["target", "sibling", "direction", "other_tool", "queue",
+                                   "input", "missing", "expired", "renewed", "owner", "race"])
+def test_changed_permission_does_not_replay_or_overwrite(ledger, case):
+    api, snapshot, intake, calls, simulated = ledger
+    enabled = case not in {"expired", "renewed"}
+    if not enabled:
+        snapshot["permissions"]["sha256"] = UNTIL
+    controls = review(api)
+    digest = permission(controls, "sha256")["digest"]
+    if case in ("target", "renewed"):
+        snapshot["permissions"]["sha256"] = LATER
+    elif case == "sibling":
+        snapshot["permissions"]["line_diff"] = LATER
+    elif case == "direction":
+        enabled = False
+    elif case == "other_tool":
+        digest = permission(controls, "line_diff")["digest"]
+    elif case == "queue":
+        digest = controls["digest"]
+    elif case == "input":
+        intake["deliverables"][0]["operation"]["input"] = "changed"
+    elif case == "missing":
+        digest = None
+    elif case == "expired":
+        snapshot["workers"]["observed_at"] = UNTIL
+    elif case == "owner":
+        snapshot["owner"] = False
+    elif case == "race":
+        simulated["conflict"] = True
+    response = api.post(PATH, json=dict(REVIEW, operation="tool_permission", capability="sha256",
+                                        enabled=enabled, confirmed=True, digest=digest))
+    assert response.status_code == (403 if case == "owner" else 409), response.text
+    assert calls.count(CHANGE) == int(case == "race")
+    assert SUBMIT not in calls and "set_aai_sandbox_permission" not in calls

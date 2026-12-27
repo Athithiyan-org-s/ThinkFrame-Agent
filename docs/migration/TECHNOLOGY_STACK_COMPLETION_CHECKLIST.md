@@ -2525,3 +2525,23 @@ and duplicate keys at every nesting level. The focused worker and
 evidence suite passed 250 tests. The seven opt-in cases passed separately
 through 42 paired-socket Rust exchanges with simulated SQL and capacity.
 Named listener restart remains unverified.
+
+## PR #90 · Reviewed tool permissions
+
+2026-12-27 · In Progress · S2-03, S5-02, S5-05, S7-01–04 · AAI-03, AAI-06–09
+
+Show owners which required and optional steps would gain or lose access,
+including indirect dependencies, in Next.js, Python compatibility, Tauri,
+SwiftUI and Compose. Confirm the selected tool and direction against the
+reviewed operations and relevant grant expiries. Core API rejects a stale
+decision before the write. SQL rechecks the target under lock. A conflict
+refreshes the review without resubmission. Queue authorization remains
+separate.
+
+Core API passed 1,462 cases and 34 subtests with eight skips. The final
+permission and recovery selection passed 103 cases. Web passed 397 tests
+with 16 skips. Web type checking and the desktop TypeScript/Vite build
+passed. Swift and Kotlin parsed. Six staging tests and five rollback
+groups passed through migration 18800 in disposable PostgreSQL 17.5.
+See [activation order](../DATABASE_MIGRATIONS.md#reviewed-tool-permissions).
+No hosted migration, device build or deployment.
