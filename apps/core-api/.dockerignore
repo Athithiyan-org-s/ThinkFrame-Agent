@@ -202,6 +202,7 @@
 !neural_receipt_recovery.py
 !objective_assessment.py
 !objective_intake.py
+!objective_studio.py
 !objective_planning.py
 !objective_range_budget.py
 !project_dependency_contracts.py

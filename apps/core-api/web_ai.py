@@ -2117,6 +2117,12 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             if targets:
                 body["source_assignments"] = [values[key] for key in targets]
             body.update(request_id=uid(values['request_id']), version=integer(values['version'], 1, 16), intake=contract)
+        elif operation == 'save_answer':
+            exact(values, 'op', 'id', 'version', 'digest', 'actor_id', 'confirm')
+            if values['confirm'] != 'yes' or uid(values['actor_id']) != str(session.user_id):
+                invalid()
+            body.update(version=integer(values['version'], 1, 16), actor_id=str(session.user_id),
+                        digest=values['digest'], confirmed=True)
         elif operation in ('review_tools', 'queue_tools', 'stop_tools', 'tool_permission', 'publish_tool_result', 'save_remaining'):
             fields = {'review_tools': (), 'queue_tools': ('digest', 'confirm'),
                       'save_remaining': ('plan_id', 'digest', 'confirm'),
@@ -2249,7 +2255,13 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             if result.get('version') != body['version'] or not result.get('tool_review'):
                 bad_core()
         launch = None
-        if operation in ('launch_preview', 'launch'):
+        if operation == 'save_answer':
+            receipt = record(result.get('studio_copy'))
+            if (receipt.get('saved') is not True or receipt.get('digest') != body['digest']
+                    or result.get('version') != body['version']):
+                bad_core()
+            plans = {}
+        elif operation in ('launch_preview', 'launch'):
             launch = result
             result = await call({'workspace_id': workspace, 'id': identity, 'operation': 'read'})
             plans = await call({'workspace_id': workspace, 'id': identity, 'operation': 'plans'})
@@ -2492,6 +2504,18 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 content += '<h3>Sandbox result</h3><pre>' + e(result['sandbox_output']) + '</pre>'
             elif result.get('sandbox_notice'):
                 content += '<p role="status">' + e(result['sandbox_notice']) + '</p>'
+            if result.get('studio_notice'):
+                content += '<p role="status">' + e(result['studio_notice']) + '</p>'
+            if result.get('studio_copy'):
+                copy = record(result['studio_copy'])
+                content += '<p>' + e(copy['title']) + ' · ' + e(copy['bytes']) + ' bytes</p>'
+                if copy['saved']:
+                    content += '<p role="status">Saved privately in Studio under Objectives.</p>'
+                else:
+                    content += '<p>The private copy stays in Studio after this result expires.</p>'
+                    content += action(request, path, fields_for('save_answer') + with_version
+                                      + hidden('digest', copy['digest']) + hidden('actor_id', str(session.user_id))
+                                      + hidden('confirm', 'yes'), 'Save private copy to Studio')
         if execution.get('graph_revision'):
             content += '<p>Graph revision ' + e(execution['graph_revision']) + ' · active jobs ' + e(execution['graph_active']) + (
                 ' · open' if execution['graph_open'] else ' · closed') + '</p>'

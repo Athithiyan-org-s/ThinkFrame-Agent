@@ -1335,3 +1335,12 @@ XLSX or PPTX. Core renders locally after checking the workspace and exact
 revision. The export creates no new version or publication. Data Studio
 CSV cells remain literal, including leading equals signs. Use DOCX for
 Unicode text outside the PDF font repertoire.
+
+## 2026-12-27 · PR #90 · Save a released answer to Studio
+
+In Progress · AAI-02/04/06–09 · Phases 05, 08, 10–15 and 20.
+From a saved objective, review a direct answer, final synthesis or
+single-tool result and choose **Save private copy to Studio**. The
+Objectives project retains the text and any completion or citation
+warning independently of the original result. The action cannot publish,
+dispatch work or overwrite a later Studio edit.

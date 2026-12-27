@@ -345,6 +345,14 @@ class Read(Command):
     operation: Literal["read", "cancel", "resume"]
 
 
+class SaveAnswer(Command):
+    operation: Literal["save_answer"]
+    version: StrictInt = Field(ge=1, le=16)
+    actor_id: UUID
+    digest: Digest
+    confirmed: bool = Field(strict=True)
+
+
 class Clarify(Command):
     operation: Literal["clarify"]
     request_id: UUID
@@ -652,7 +660,7 @@ class PlanHistory(Command):
 
 
 OBJECTIVE_COMMAND = TypeAdapter(Annotated[
-    SaveToolDraft | Submit | Revise | Read | Clarify | ClarifyReleased | ChooseReleaseNote | ClarifyCandidate |
+    SaveToolDraft | Submit | Revise | Read | SaveAnswer | Clarify | ClarifyReleased | ChooseReleaseNote | ClarifyCandidate |
     DiscoverCandidates | RankCandidates | RetrieveCandidates | CorrectCandidate |
     InvalidateCandidate | PreviewCandidate | CompareCandidates | DetectAmbiguity |
     GetClarificationHistory | ReplanCandidate | Propose | Review | Launch |
@@ -1327,7 +1335,8 @@ def project(row, *, actor, workspace, objective_id):
         str(actor), str(workspace), str(objective_id)
     ):
         raise HTTPException(502, "Objective response scope changed")
-    row = {k: v for k, v in row.items() if k not in ("sandbox_output", "sandbox_notice", "synthesis_output", "synthesis_notice")}
+    row = {k: v for k, v in row.items() if k not in ("sandbox_output", "sandbox_notice", "synthesis_output", "synthesis_notice",
+                                                        "studio_copy", "studio_notice")}
     raw = row.get("intake")
     if raw is None:
         return row
@@ -1845,6 +1854,8 @@ def install_objective_intake(app, credentials, authenticated_user, client):
                     return await get_clarification_history(upstream, headers, actor, body.workspace_id, body)
                 if isinstance(body, (PlanHistory, Propose)):
                     return await planning_command(upstream, headers, actor, body)
+                if isinstance(body, SaveAnswer) and (actor != body.actor_id or not body.confirmed):
+                    raise HTTPException(409, "Confirm the private copy under the reviewing account")
                 data = None
                 request_id = None
                 version = None
@@ -1863,7 +1874,7 @@ def install_objective_intake(app, credentials, authenticated_user, client):
                     version = body.version
                 row = await rpc(upstream, headers, "objective_intake", {
                     "p_workspace": str(body.workspace_id), "p_id": str(body.id),
-                    "p_operation": body.operation, "p_data": data,
+                    "p_operation": "read" if isinstance(body, SaveAnswer) else body.operation, "p_data": data,
                     "p_request": request_id, "p_version": version,
                 }, dict)
                 view = project(row, actor=actor, workspace=body.workspace_id, objective_id=body.id)
@@ -1876,9 +1887,15 @@ def install_objective_intake(app, credentials, authenticated_user, client):
                             view["release_notes"] = await release_clarifications(upstream, headers, actor, body, view)
                     except (HTTPException, TimeoutError, httpx.HTTPError):
                         view["release_notice"] = "No current optional release review could be confirmed."
-                if body.operation == "read":
+                if body.operation in ("read", "save_answer"):
+                    from objective_studio import reviewed_copy, retain_copy
+
                     await attach_sandbox_output(view, upstream, headers, body, actor)
                     await attach_synthesis(view, upstream, headers, body, actor)
+                    document = reviewed_copy(view)
+                    if isinstance(body, SaveAnswer):
+                        await retain_copy(upstream, headers, actor, view, body, document)
+                        return view
                 await attach_assessment(view, upstream, headers, body)
                 if view.get("intake") and view["state"] in ("ready_for_planning", "clarification_required"):
                     await attach_reference_choices(view, upstream, headers, body, actor)

@@ -286,6 +286,17 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                     reviewConflict = true
                     updated
                 }
+                if (operation == "save_answer") {
+                    val copy = result.getJSONObject("studio_copy")
+                    require(copy.get("saved") == true && copy.get("digest") == values.get("digest") &&
+                        copy.get("id") == intake?.optJSONObject("studio_copy")?.opt("id") &&
+                        result.getInt("version") == values.getInt("version") && api.approvalIdentity() == actor)
+                    currentCoroutineContext().ensureActive()
+                    if (currentOwner !== owner) return@launch
+                    intake = result
+                    notice = ""
+                    return@launch
+                }
                 val proposed = if (result.has("proposals")) result else request("plans")
                 val launching = operation in setOf("launch", "launch_preview")
                 val reviewed = operation in setOf("clarify_candidate", "invalidate_candidate", "clarify_released", "choose_release_note")
@@ -731,6 +742,19 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                     Text("Sandbox result")
                     SelectionContainer { Text(output) }
                 } else if (retained.has("sandbox_notice")) Text(retained.getString("sandbox_notice"))
+                if (retained.has("studio_notice")) Text(retained.getString("studio_notice"))
+                retained.optJSONObject("studio_copy")?.let { copy ->
+                    Text(copy.getString("title") + " · " + copy.getInt("bytes") + " bytes")
+                    if (copy.getBoolean("saved")) {
+                        Text("Saved privately in Studio under Objectives.")
+                    } else {
+                        Text("The private copy stays in Studio after this result expires.")
+                        Button({
+                            send("save_answer", JSONObject().put("version", version).put("actor_id", routeActor)
+                                .put("digest", copy.getString("digest")).put("confirmed", true))
+                        }, enabled = !pending) { Text("Save private copy to Studio") }
+                    }
+                }
             }
             if (execution?.has("graph_revision") == true)
                 Text("Graph revision " + execution.getInt("graph_revision") + " · active jobs " + execution.getInt("graph_active") +

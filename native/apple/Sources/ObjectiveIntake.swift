@@ -195,6 +195,14 @@ private struct IntakeSnapshot: Decodable {
     let execution: Job?
     let sandbox_output, sandbox_notice: String?
     let synthesis_output, synthesis_notice: String?
+    struct StudioCopy: Decodable {
+        let id: UUID
+        let title, digest: String
+        let bytes: Int
+        let saved: Bool
+    }
+    let studio_copy: StudioCopy?
+    let studio_notice: String?
     struct Evaluation: Decodable, Identifiable {
         var id: UUID { proposal_id }
         let proposal_id: UUID
@@ -605,6 +613,19 @@ struct ObjectiveIntake: View {
                         Text(verbatim: output).font(.body.monospaced()).textSelection(.enabled)
                     } else if let message = view.sandbox_notice {
                         Text(verbatim: message)
+                    }
+                    if let message = view.studio_notice { Text(verbatim: message) }
+                    if let copy = view.studio_copy {
+                        Text(verbatim: copy.title + " · " + String(copy.bytes) + " bytes")
+                        if copy.saved {
+                            Text("Saved privately in Studio under Objectives.")
+                        } else {
+                            Text("The private copy stays in Studio after this result expires.")
+                            Button("Save private copy to Studio") {
+                                send("save_answer", ["version": version, "digest": copy.digest,
+                                     "actor_id": view.actor_id.uuidString.lowercased(), "confirmed": true])
+                            }.disabled(pending != nil)
+                        }
                     }
                 }
                 if let graph = view.execution?.graph_revision {
@@ -1265,6 +1286,16 @@ struct ObjectiveIntake: View {
                     else { throw APIError.invalidResponse }
                     result = updated
                     reviewConflict = true
+                }
+                if operation == "save_answer" {
+                    try Task.checkCancellation()
+                    guard generation == epoch, try await api.approvalIdentity() == actor else { return }
+                    guard let copy = result.studio_copy, copy.saved, copy.id == view?.studio_copy?.id,
+                          copy.digest == values["digest"] as? String, result.version == values["version"] as? Int
+                    else { throw APIError.invalidResponse }
+                    view = result
+                    notice = ""
+                    return
                 }
                 let history: IntakeSnapshot
                 let intake: IntakeSnapshot

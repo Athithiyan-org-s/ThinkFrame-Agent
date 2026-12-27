@@ -320,7 +320,7 @@ def exact_saved_version(body: Save, actor: UUID, rows: list[Version]) -> Version
     return row
 
 
-async def save_library_version(upstream, headers, actor, body: Save):
+async def save_library_version(upstream, headers, actor, body: Save, *, recover_creation=False):
     workspace = str(body.workspace_id)
     command = body.model_dump(mode="json", exclude={"workspace_id"}, exclude_none=True)
     try:
@@ -329,7 +329,9 @@ async def save_library_version(upstream, headers, actor, body: Save):
         }, list[Version])
         return [exact_saved_version(body, actor, rows)]
     except HTTPException as error:
-        if error.status_code not in (502, 503, 504):
+        # Deterministic private snapshots can race a duplicate confirmation.
+        duplicate = recover_creation and body.revision == 0 and error.status_code == 409
+        if not duplicate and error.status_code not in (502, 503, 504):
             raise
     # A second save could append another revision. Only recognize the exact
     # requested successor while it is still the newest retained version.

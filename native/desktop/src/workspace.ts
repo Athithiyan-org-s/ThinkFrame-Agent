@@ -597,6 +597,23 @@ function objectiveIntake(){
         text(view,"Sandbox result","h4");
         text(view,result.sandbox_output,"pre");
       }else if(result.sandbox_notice)text(view,result.sandbox_notice);
+      if(result.studio_notice)text(view,result.studio_notice);
+      const copy=result.studio_copy;
+      if(copy){
+        text(view,copy.title+" · "+copy.bytes+" bytes");
+        const controls=document.createElement("div");
+        view.append(controls);
+        text(controls,"The private copy stays in Studio after this result expires.");
+        button(controls,"Save private copy to Studio",async()=>{
+          if(!sameObjective())return;
+          const saved=await request("save_answer",{version:result.version,actor_id:owner,digest:copy.digest,confirmed:true},result.id);
+          if(!sameObjective())return;
+          if(saved.version!==result.version||saved.studio_copy?.saved!==true||
+             saved.studio_copy.digest!==copy.digest||saved.studio_copy.id!==copy.id)throw Error();
+          controls.setAttribute("role","status");
+          controls.textContent="Saved privately in Studio under Objectives.";
+        });
+      }
     }
     if(result.execution?.graph_revision)text(view,"Graph revision "+result.execution.graph_revision+" · active jobs "+result.execution.graph_active+(result.execution.graph_open?" · open":" · closed"));
     for(const prior of result.intake_history??[])details(view,"Earlier revision "+prior.previous_version,prior.intake??{state:"unavailable"});

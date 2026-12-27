@@ -35,6 +35,8 @@ type Intake = {
   model_assessment?: { proposed_outputs?: object[]; state: string; model?: string };
   intake: { privacy?: string; continue_after_interpretation?: boolean; interpretation_only?: boolean; instructions: string; sources?: Source[]; missing_inputs: { id: string; question: string }[] } | null;
   answers: Record<string, string> | null;
+  studio_copy?: { id: string; title: string; bytes: number; digest: string; saved: boolean };
+  studio_notice?: string;
   synthesis_notice?: string;
   synthesis_output?: string;
   sandbox_output?: string;
@@ -177,6 +179,9 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
       const value = await response.json();
       if (reviewConflict && (value.version !== values.version || !value.tool_review ||
           typeof value.actor_id !== 'string' || value.actor_id !== view?.actor_id || Array.isArray(value.proposals))) throw Error();
+      if (command === 'save_answer' && (value.actor_id !== values.actor_id || value.version !== values.version ||
+          value.studio_copy?.saved !== true || value.studio_copy.digest !== values.digest ||
+          value.studio_copy.id !== view?.studio_copy?.id)) throw Error();
       const launchOperation = ['launch_preview', 'launch'].includes(command);
       if (value.id !== target || value.workspace_id !== workspace || typeof value.execution_authorized !== 'boolean' ||
           (!launchOperation && value.execution_authorized) ||
@@ -479,6 +484,16 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
       {open.execution?.state === 'succeeded' && (open.sandbox_output
         ? <section><h4>Sandbox result</h4><pre>{open.sandbox_output}</pre></section>
         : open.sandbox_notice && <p role="status">{open.sandbox_notice}</p>)}
+      {open.studio_notice && <p role="status">{open.studio_notice}</p>}
+      {open.studio_copy && open.actor_id && <section>
+        <p>{open.studio_copy.title} · {open.studio_copy.bytes} bytes</p>
+        {open.studio_copy.saved ? <p role="status">Saved privately in Studio under Objectives.</p> : <>
+          <p>The private copy stays in Studio after this result expires.</p>
+          <button type="button" disabled={busy} onClick={() => void send('save_answer', {
+            version: open.version, actor_id: open.actor_id, digest: open.studio_copy?.digest, confirmed: true,
+          }, open.id)}>Save private copy to Studio</button>
+        </>}
+      </section>}
       {open.execution?.graph_revision && <p>Graph revision {open.execution.graph_revision} · {open.execution.graph_active} active jobs ·
         {open.execution.graph_open ? ' open for review' : ' closed'}</p>}
       {open.intake && <p>{open.intake.instructions}</p>}

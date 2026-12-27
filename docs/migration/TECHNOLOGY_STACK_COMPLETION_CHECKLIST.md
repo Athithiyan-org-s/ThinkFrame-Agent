@@ -2787,3 +2787,19 @@ Independent readers opened all four formats. Small DOCX, XLSX and PPTX
 files round-tripped through the isolated previewer. PDF uses a limited
 font and rejects unsupported text. Device file pickers, the Python 3.13
 container build and release acceptance remain unverified.
+
+## PR #90 · Private Studio copies from saved objectives
+
+2026-12-27 · In Progress · AAI-02/04/06–09 · S2-03, S5-01/02, S7-01–04, S8-06
+
+All five intake screens submit a reviewed digest and revision. Core
+rechecks the authenticated scope, current release and byte budget.
+The library creates a private document at revision one. A duplicate
+confirmation succeeds only for the same unmodified version. No new RPC,
+provider request or hosted migration is required.
+
+Local PostgreSQL and PostgREST checks exercised complete and limited
+answers and five Rust operations. Concurrent confirmations produced one
+version. Edited documents, expired sources and false confirmations
+blocked reuse. Mocked graph tests covered continuation receipts and
+citation warnings. Device acceptance remains open.
