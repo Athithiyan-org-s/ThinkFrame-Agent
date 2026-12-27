@@ -392,3 +392,14 @@ The coordinator input and digest stay unchanged. Existing readers can
 ignore this metadata. Core rechecks any measured assignments on launch.
 A reader that can no longer obtain a saved measurement requires a new
 review. No public function, grant or historical payload changes.
+
+## Group limit review
+
+Stage `20261216019400_group_limit_review.sql` after 19300. The existing
+authenticated knowledge preview can return a review-only response for
+assigned documents and memories. It resolves each group under the same
+caller, checks later references after a size failure, and returns positions
+with a size or an overflow flag. There is no input or digest in this
+response. Older readers reject it. Other failures propagate. The private
+admission resolver, grants, historical rows and public signature stay
+unchanged. No hosted migration has been applied.

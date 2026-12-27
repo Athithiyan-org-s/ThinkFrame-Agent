@@ -475,19 +475,26 @@ async def inspect_sources(upstream, headers, workspace, actor, sources, root, ve
     return await asyncio.gather(*(inspect(source) for source in sources))
 
 
-def scoped_range_suggestions(observed, sizes):
+def scoped_range_suggestions(observed, sizes, overflow=None):
     """Leave sources on unaffected specialists intact, including their selected ranges."""
-    if sizes is None:
+    if sizes is None and overflow is None:
         return observed  # Earlier proposals did not record per-operation measurements.
-    if (not isinstance(sizes, dict) or not sizes
-            or sizes.keys() != {s.get("assigned_to") for s in observed}
+    if overflow is None:
+        overflow = {}
+    positions = {}
+    for index, row in enumerate(observed, 1):
+        positions.setdefault(row.get("assigned_to"), []).append(index)
+    if (not isinstance(sizes, dict) or not isinstance(overflow, dict) or None in positions
+            or sizes.keys() | overflow.keys() != positions.keys() or sizes.keys() & overflow.keys()
+            or any(canonical(positions[k]) != canonical(v) for k, v in overflow.items())
             or any(type(n) is not int or not 0 < n < 65536 for n in sizes.values())):
         raise ValueError("Group measurements changed")
-    return [s if sizes[s["assigned_to"]] > 2000 else {k: v for k, v in s.items() if k != "suggestion"}
+    affected = set(overflow) | {k for k, n in sizes.items() if n > 2000}
+    return [s if s["assigned_to"] in affected else {k: v for k, v in s.items() if k != "suggestion"}
             for s in observed]
 
 
-def specialist_input_sizes(groups, sources, route_graph):
+def specialist_input_sizes(groups, sources, route_graph, *, overflow=None):
     """Count the fixed part only. No released dependency has been observed yet."""
     from graph_routing import base_model_payload
 
@@ -502,7 +509,13 @@ def specialist_input_sizes(groups, sources, route_graph):
     for target, positions in targets.items():
         entry = groups[target]
         if (target not in operations or not isinstance(entry, dict)
-                or set(entry) != {"positions", "bytes"} or canonical(entry["positions"]) != canonical(positions)
+                or canonical(entry.get("positions")) != canonical(positions)):
+            raise HTTPException(409, "Review the current group measurements")
+        if overflow is not None and target in overflow:
+            if set(entry) != {"positions", "oversized"} or entry["oversized"] is not True:
+                raise HTTPException(409, "Review the oversized group measurements")
+            continue
+        if (set(entry) != {"positions", "bytes"}
                 or type(entry["bytes"]) is not int or not 1 <= entry["bytes"] <= 32768):
             raise HTTPException(409, "Review the current group measurements")
         # Merging two nonempty JSON objects removes two braces and adds one comma.
@@ -518,13 +531,23 @@ def specialist_prompt_minimums(fixed, route_graph):
             for node in route_graph["tasks"] if node["id"] in fixed}
 
 
-async def knowledge_prompt(upstream, headers, actor, workspace, root, version, prompt, *, grouped=False):
+async def knowledge_prompt(upstream, headers, actor, workspace, root, version, prompt, *, grouped=False, review_limits=False):
     result = await rpc(upstream, headers, "preview_objective_knowledge", {
         "p_workspace": str(workspace), "p_id": str(root), "p_version": version, "p_prompt": prompt,
     }, dict)
     context = result.get("input")
-    if ((result.get("id"), result.get("workspace_id"), result.get("actor_id")) != (str(root), str(workspace), str(actor))
-            or not isinstance(context, str) or sha256(context.encode()).hexdigest() != result.get("digest")):
+    if (result.get("id"), result.get("workspace_id"), result.get("actor_id")) != (str(root), str(workspace), str(actor)):
+        raise HTTPException(502, "Exact objective context could not be verified")
+    if "blocked_groups" in result:
+        groups = result["blocked_groups"]
+        if (not grouped or set(result) != {"id", "workspace_id", "actor_id", "blocked_groups"}
+                or not isinstance(groups, dict) or not any(
+                    isinstance(v, dict) and v.get("oversized") is True for v in groups.values())):
+            raise HTTPException(502, "Unexpected evidence limit response")
+        if not review_limits:
+            raise HTTPException(413, "Review the oversized evidence groups before launching")
+        return prompt, None, groups
+    if not isinstance(context, str) or sha256(context.encode()).hexdigest() != result.get("digest"):
         raise HTTPException(502, "Exact objective context could not be verified")
     if grouped and context != prompt:
         # A matching digest alone cannot distinguish a current group-aware
@@ -1129,7 +1152,8 @@ def retained_compaction(workspace, root, version, plan):
         summary = {"groups": groups, "peak_group_bytes": max(g["estimated_bytes"] for g in groups)}
     elif record["method"] == "utf8_prefix_review_v1" and not record.get("groups"):
         from objective_intake import ReviewedExcerpt
-        if sources != scoped_range_suggestions(sources, plan.get("specialist_minimum_bytes")):
+        if sources != scoped_range_suggestions(sources, plan.get("specialist_minimum_bytes"),
+                                               plan.get("specialist_overflow_positions")):
             raise ValueError("Unexpected suggestion on a fitting group")
         measured = []
         ranges = []
@@ -1365,15 +1389,21 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
     if has_knowledge and (not blockers or offline_text_review):
         try:
             measured_prompt, context_digest, groups = await knowledge_prompt(
-                upstream, headers, actor, workspace, root, version, prompt, grouped=grouped,
+                upstream, headers, actor, workspace, root, version, prompt, grouped=grouped, review_limits=True,
             )
             if groups is not None:
-                fixed = specialist_input_sizes(groups, intake.sources, route_graph)
+                overflow = {}
+                if context_digest is None:
+                    overflow = {target: entry.get("positions") for target, entry in groups.items()
+                                if isinstance(entry, dict) and entry.get("oversized") is True}
+                fixed = specialist_input_sizes(groups, intake.sources, route_graph, overflow=overflow)
                 sizes = specialist_prompt_minimums(fixed, route_graph)
                 plan["specialist_fixed_bytes"] = fixed
                 plan["specialist_minimum_bytes"] = sizes
-                source_observations = scoped_range_suggestions(source_observations, sizes)
-                if any(size > 2000 for size in sizes.values()):
+                if overflow:
+                    plan["specialist_overflow_positions"] = overflow
+                source_observations = scoped_range_suggestions(source_observations, sizes, overflow)
+                if overflow or any(size > 2000 for size in sizes.values()):
                     blockers.append("specialist_evidence_exceeds_route_limit")
         except HTTPException as error:
             # A bounded SQL envelope can reject the full payload before it
@@ -1381,11 +1411,12 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
             review_ranges = error.status_code == 413
             blockers.append("evidence_payload_exceeds_route_limit" if review_ranges else "exact_source_review_required")
         else:
-            plan["context_measurement"] = {
-                "scope": "coordinator" if grouped else "root",
-                "prompt_bytes": len(prompt.encode()), "input_bytes": len(measured_prompt.encode()),
-                "limit_bytes": 2000,
-            }
+            if context_digest is not None:
+                plan["context_measurement"] = {
+                    "scope": "coordinator" if grouped else "root",
+                    "prompt_bytes": len(prompt.encode()), "input_bytes": len(measured_prompt.encode()),
+                    "limit_bytes": 2000,
+                }
             review_ranges = len(measured_prompt.encode()) > 2000
     if len(measured_prompt.encode()) > 2000:
         blockers.append("context_payload_exceeds_route_limit")

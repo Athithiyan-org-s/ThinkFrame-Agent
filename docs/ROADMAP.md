@@ -1270,3 +1270,11 @@ Local assignment review now includes the smallest possible released
 input for every mandatory parent, including the planner for root work.
 All five clients receive the remaining space in the shared review notes.
 Actual excerpts still require an exact check before dispatch.
+
+## 2026-12-27 · PR #90 · Oversized group recovery
+
+In Progress · AAI-02–06/08/09 · Phases 08, 10–14, 17 and 20.
+When text evidence exceeds the database envelope, the review lists
+affected source positions. The owner can approve a smaller selection
+without shortening other assignments. The reviewer must request a fresh
+plan before launch. [Database scope](DATABASE_MIGRATIONS.md#group-limit-review).

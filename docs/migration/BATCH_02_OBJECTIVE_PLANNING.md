@@ -1216,7 +1216,11 @@ request can confirm the saved version without another edit.
 
 Each assigned operation has a separate 2,000-byte input limit. The minimum
 includes the operation objective, instructions, status fields and the
-escaped JSON for its assigned evidence. Released results still need space.
-A proposed range edit affects only groups whose fixed portion exceeds the
-limit. If the fixed portion fits but a later join does not, the existing
-exact operation review still blocks execution.
+escaped JSON for its assigned evidence. It also includes one UUID and
+the smallest nonblank excerpt per required dependency, or one planner
+result for a root. A larger release can still block dispatch.
+
+If the database cannot form a complete text group, the review identifies
+the affected source positions without returning partial evidence. The
+other assignments keep their own size checks. A confirmed revision must
+be proposed again to obtain a new input digest.

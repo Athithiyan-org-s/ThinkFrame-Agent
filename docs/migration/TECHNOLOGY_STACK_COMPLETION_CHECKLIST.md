@@ -2706,3 +2706,12 @@ multi-parent serialization. Local PostgreSQL and PostgREST rejected a
 1,962-byte fixed assignment requiring at least 59 more bytes. A reviewed
 revision reduced its minimum to 1,416 bytes, preserved the other 1,432-byte
 minimum and queued no work. Real release lengths remain unknown at planning.
+
+2026-12-27 · In Progress · AAI-02–06/08/09 · S2-03, S5-01/02, S7-01–04, S8-06
+
+Migration 19400 and Core let the five review surfaces identify oversized
+groups even when no full context can be serialized. Local PostgreSQL and
+PostgREST rejected a different actor, a stale version and a missing later
+document. Three confirmations with the same request ID saved one revision,
+kept the second source intact and queued no jobs. The 379-migration replay
+passed six rollback groups. Hosted and device acceptance remain open.
