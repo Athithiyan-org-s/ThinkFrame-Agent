@@ -15883,7 +15883,9 @@
               "pdf",
               "png",
               "xlsx",
-              "pptx"
+              "pptx",
+              "ods",
+              "odp"
             ],
             "title": "Kind"
           },

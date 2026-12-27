@@ -144,7 +144,7 @@ fun KnowledgePanel(api:NativeApi,workspace:String,foreground:Boolean,back:()->Un
         item{
             Text("Private document",style=MaterialTheme.typography.titleLarge)
             Row{ Checkbox(includeImages,{includeImages=it});Text("Recognize up to three embedded office PNGs, including potentially hidden text") }
-            Text("Send a PDF, PNG, DOCX, ODT, XLSX or PPTX up to 32 KiB to this workspace for extraction. Review for omissions. Formulas, formatting and presenter notes are excluded.")
+            Text("Send a PDF, PNG, DOCX, ODT, ODS, ODP, XLSX or PPTX up to 32 KiB to this workspace for extraction. Review for omissions. Formulas, formatting and presenter notes are excluded.")
             OutlinedButton({picker.launch(previewFormats.keys.toTypedArray())},enabled=!busy&&content.isEmpty()){
                 Text("Choose file for text extraction")
             }

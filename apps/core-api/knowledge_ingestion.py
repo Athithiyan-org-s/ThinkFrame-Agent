@@ -142,6 +142,135 @@ def _office_tree(xml):
         raise ValueError("Invalid office XML") from None
 
 
+def _open_document_preview(kind, read):
+    """Read displayed ODS cells or ODP text boxes without expanding empty grids."""
+    suffix = "spreadsheet" if kind == "ods" else "presentation"
+    if read("mimetype") != ("application/vnd.oasis.opendocument." + suffix).encode():
+        raise ValueError("OpenDocument type mismatch")
+    root = _office_tree(read("content.xml"))
+    ns = "urn:oasis:names:tc:opendocument:xmlns:"
+    office, table, draw, text, presentation, style = (
+        ns + name + ":1.0}" for name in ("office", "table", "drawing", "text", "presentation", "style")
+    )
+    bodies = [item for item in root if item.tag == office + "body"]
+    if (root.tag != office + "document-content" or len(bodies) != 1 or len(bodies[0]) != 1
+            or bodies[0][0].tag != office + suffix or any(len(item) for item in root.iter(office + "scripts"))):
+        raise ValueError("Unsupported OpenDocument body")
+    body = bodies[0][0]
+    lines = []
+    size = entries = 0
+
+    def emit(value):
+        nonlocal size
+        size += len(value.encode()) + bool(lines)
+        if size > 32768:
+            raise ValueError("Document text exceeds limit")
+        lines.append(value)
+
+    def repeat(node, attribute, limit):
+        value = node.get(attribute, "1")
+        if not re.fullmatch("[1-9][0-9]{0,6}", value) or int(value) > limit:
+            raise ValueError("Invalid OpenDocument range")
+        return int(value)
+
+    def paragraph(node):
+        # Traverse only text runs. Do not leak annotations, fields or link targets.
+        runs = []
+        def visit(item):
+            if item.text:
+                runs.append(item.text)
+            for child in item:
+                if child.tag in (text+"span", text+"a"):
+                    visit(child)
+                elif child.tag == text+"s":
+                    runs.append(" " * repeat(child, text+"c", 1024))
+                elif child.tag in (text+"tab", text+"line-break"):
+                    runs.append("\t" if child.tag == text+"tab" else "\n")
+                if child.tail:
+                    runs.append(child.tail)
+        visit(node)
+        return "".join(runs)
+
+    def paragraphs(node):
+        for item in node:
+            if item.tag in (text+"p", text+"h"):
+                yield paragraph(item)
+            elif item.tag in (text+"list", text+"list-item", text+"list-header"):
+                yield from paragraphs(item)
+
+    def slide_text(node):
+        for shape in node:
+            if (shape.get(presentation+"visibility", "visible") != "visible"
+                    or shape.get(draw+"display", "always") not in ("always", "screen")):
+                continue
+            if shape.tag in (draw+"g", draw+"frame"):
+                yield from slide_text(shape)
+            elif shape.tag in (draw+"text-box", draw+"custom-shape", draw+"rect", draw+"ellipse"):
+                yield from paragraphs(shape)
+
+    def column_name(n):
+        label = ""
+        while n:
+            n, digit = divmod(n - 1, 26)
+            label = chr(65 + digit) + label
+        return label
+
+    hidden = {element.get(style+"name") for element in root.iter(style+"style")
+              if any(p.get(table+"display", "true") != "true" for p in element)}
+    marker = table+"table" if kind == "ods" else draw+"page"
+    for index, part in enumerate((item for item in body if item.tag == marker), 1):
+        if index > (12 if kind == "ods" else 32):
+            raise ValueError("Too many office parts")
+        if kind == "odp":
+            if part.get(presentation+"visibility", "visible") != "visible":
+                continue
+            emit(f"Slide {index}")
+            for line in slide_text(part):
+                if line.strip():
+                    emit(line)
+                    entries += 1
+            continue
+        if part.get(table+"display", "true") != "true" or part.get(table+"style-name") in hidden:
+            continue
+        if any(col.get(table+"visibility", "visible") != "visible" for col in part.iter(table+"table-column")):
+            raise ValueError("Hidden columns are unsupported")
+        if any(node.tag in (table+"table-row-group", table+"table-column-group", table+"table")
+               for node in part.iter() if node is not part):
+            raise ValueError("Grouped or nested tables are unsupported")
+        emit("Sheet " + json.dumps(part.attrib[table+"name"], ensure_ascii=False))
+        row_index = 0
+        for row in part.iter(table+"table-row"):
+            rows = repeat(row, table+"number-rows-repeated", 1048576)
+            first = row_index + 1
+            row_index += rows
+            if row_index > 1048576:
+                raise ValueError("Invalid row index")
+            if row.get(table+"visibility", "visible") != "visible":
+                continue
+            column = 0
+            for cell in row:
+                if cell.tag not in (table+"table-cell", table+"covered-table-cell"):
+                    continue
+                width = repeat(cell, table+"number-columns-repeated", 16384)
+                start = column + 1
+                column += width
+                if column > 16384:
+                    raise ValueError("Invalid column index")
+                if cell.tag == table+"covered-table-cell" or table+"formula" in cell.attrib:
+                    continue
+                value = "\n".join(paragraphs(cell))
+                if not value.strip():
+                    continue
+                address = column_name(start) + str(first)
+                if rows > 1 or width > 1:
+                    address += ":" + column_name(column) + str(row_index)
+                emit(address + " " + json.dumps(value, ensure_ascii=False))
+                entries += 1
+    if not entries:
+        raise ValueError("No readable cells or slide text")
+    return "\n".join(lines)
+
+
 def _tabular_or_slides(kind, names, read, pictures=None):
     x = "http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
     p = "http://schemas.openxmlformats.org/presentationml/2006/main}"
@@ -326,12 +455,23 @@ def office_text(kind: str, encoded: str, *, pictures=None) -> str:
                     raise ValueError("Invalid document stream")
                 remaining -= len(data)
                 return data
+            if kind in ("ods", "odp"):
+                return _open_document_preview(kind, read)
             if kind in ("xlsx","pptx"):
                 return _tabular_or_slides(kind, set(archive.namelist()), read,pictures)
             part={"docx":"word/document.xml","odt":"content.xml"}[kind]
             xml=read(part)
+            tree = _office_tree(xml) if pictures is not None or kind == "odt" else None
+            if kind == "odt":
+                office = "urn:oasis:names:tc:opendocument:xmlns:office:1.0}"
+                # A renamed workbook or slide deck must not take the prose path,
+                # which does not know how to omit hidden cells or speaker notes.
+                if (("mimetype" in archive.namelist()
+                     and read("mimetype") != b"application/vnd.oasis.opendocument.text")
+                        or any(item.tag in (office+"spreadsheet", office+"presentation") for item in tree.iter())):
+                    raise ValueError("OpenDocument type mismatch")
             if pictures is not None:
-                _embedded_images(_office_tree(xml),part,set(archive.namelist()),read,pictures,"Document")
+                _embedded_images(tree,part,set(archive.namelist()),read,pictures,"Document")
     except (KeyError, RuntimeError, zipfile.BadZipFile, EOFError, zlib.error, OSError):
         raise ValueError("Invalid office package") from None
 
@@ -423,7 +563,7 @@ async def isolated_office_preview(kind,encoded,images=False):
     import asyncio
     import sys
 
-    if kind not in ("docx","odt","xlsx","pptx"):
+    if kind not in ("docx","odt","xlsx","pptx","ods","odp"):
         raise ValueError("Invalid office type")
     async with asyncio.timeout(8):
         process=await asyncio.create_subprocess_exec(sys.executable,"-I","-S","-B",__file__,kind,

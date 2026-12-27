@@ -242,7 +242,7 @@ fun GeminiPanel(api: NativeApi, workspace: Workspace, foreground:Boolean,onBack:
                 }
                 OutlinedButton({picker.launch(arrayOf("text/*","application/json"))},
                     enabled=!busy&&pending==null&&(source==null||action!="regenerate")){Text("Append UTF-8 text file for review")}
-                Text("Select an English PNG scan, PDF, DOCX, ODT, XLSX or PPTX up to 32 KiB to send to the workspace server for text extraction. Optional English OCR supports scanned and mixed pages in PDFs up to three pages long. Review for missing content and recognition errors. Gemini only receives text you add and approve.")
+                Text("Select an English PNG scan, PDF, DOCX, ODT, ODS, ODP, XLSX or PPTX up to 32 KiB to send to the workspace server for text extraction. Optional English OCR supports scanned and mixed pages in PDFs up to three pages long. Review for missing content and recognition errors. Gemini only receives text you add and approve.")
                 OutlinedButton({officePicker.launch(formats.keys.toTypedArray())},
                     enabled=!busy&&pending==null&&(source==null||action!="regenerate")){Text("Select and upload for extraction")}
                 if(excerpt.isNotEmpty()){

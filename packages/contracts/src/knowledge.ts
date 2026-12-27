@@ -1,5 +1,12 @@
 import { z } from 'zod';
 
+const previewKind = z.enum(['docx', 'odt', 'ods', 'odp', 'pdf', 'png', 'xlsx', 'pptx']);
+
+export function officePreviewKind(name: string) {
+  const match = /\.([a-z]+)$/i.exec(name);
+  return match ? previewKind.safeParse(match[1].toLowerCase()).data : undefined;
+}
+
 const workspace = z.object({ workspace_id: z.string().uuid() });
 const visibility = z.enum(['private', 'workspace']);
 const id = z.string().uuid();
@@ -9,7 +16,7 @@ export const knowledgeCommandSchema = z.discriminatedUnion('operation', [
     .extend({
       operation: z.literal('office_preview'),
       include_images: z.boolean().optional(),
-      kind: z.enum(['docx', 'odt', 'pdf', 'png', 'xlsx', 'pptx']),
+      kind: previewKind,
       content: z.string().min(1).max(43692),
     })
     .strict(),

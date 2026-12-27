@@ -76,7 +76,7 @@ struct KnowledgeView: View {
             }
             Section("Private document") {
                 Toggle("Recognize up to three embedded office PNGs, including potentially hidden text",isOn:$includeImages)
-                Text("Send a PDF, PNG, DOCX, ODT, XLSX or PPTX up to 32 KiB to this workspace for extraction. Review the text for omissions before saving. Formulas, formatting and presenter notes are excluded.")
+                Text("Send a PDF, PNG, DOCX, ODT, ODS, ODP, XLSX or PPTX up to 32 KiB to this workspace for extraction. Review the text for omissions before saving. Formulas, formatting and presenter notes are excluded.")
                 Button("Choose file for text extraction"){choosingDocument=true}
                     .disabled(!content.isEmpty || busy)
                     .fileImporter(isPresented:$choosingDocument,allowedContentTypes:

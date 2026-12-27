@@ -1,7 +1,7 @@
 """Document and artifact intelligence for Phase 15/25.
 
 Supports approved formats:
-- PDF, DOCX, XLSX, PPTX, TXT, Markdown, CSV, JSON, HTML, Source code
+- PDF, DOCX, XLSX, PPTX, ODT, ODS, ODP, TXT, Markdown, CSV, JSON, HTML, Source code
 - Images, Audio, Video
 
 Implements:
@@ -37,6 +37,9 @@ from pydantic import BaseModel, ConfigDict, Field
 class DocumentFormat(StrEnum):
     pdf = "pdf"
     docx = "docx"
+    odt = "odt"
+    ods = "ods"
+    odp = "odp"
     xlsx = "xlsx"
     pptx = "pptx"
     txt = "txt"
@@ -142,21 +145,39 @@ class ArtifactVersion:
 class DocumentProcessor:
     """Processes documents for reading, extraction, editing, and conversion."""
 
-    SUPPORTED_FORMATS = {
-        DocumentFormat.pdf,
-        DocumentFormat.docx,
-        DocumentFormat.xlsx,
-        DocumentFormat.pptx,
-        DocumentFormat.txt,
-        DocumentFormat.markdown,
-        DocumentFormat.csv,
-        DocumentFormat.json,
-        DocumentFormat.html,
-        DocumentFormat.source_code,
+    BINARY_FORMATS = {
+        DocumentFormat.pdf, DocumentFormat.docx, DocumentFormat.xlsx, DocumentFormat.pptx,
+        DocumentFormat.odt, DocumentFormat.ods, DocumentFormat.odp,
+    }
+    SUPPORTED_FORMATS = BINARY_FORMATS | {
+        DocumentFormat.txt, DocumentFormat.markdown, DocumentFormat.csv,
+        DocumentFormat.json, DocumentFormat.html, DocumentFormat.source_code,
     }
 
-    def __init__(self):
-        self._lock = asyncio.Lock()
+    @staticmethod
+    async def extract_preview(kind: str, encoded: str, include_images: bool = False) -> str:
+        """Use only the bounded converter and OCR services enabled for this installation."""
+        from knowledge_ingestion import isolated_office_preview, pdf_text
+
+        if not 1 <= len(encoded) <= 43692:
+            raise HTTPException(400, "Invalid document size")
+        try:
+            if kind == "png":
+                if os.getenv("THINKFRAME_PNG_OCR") != "true":
+                    raise HTTPException(404, "Image recognition disabled")
+                return await pdf_text(encoded, recognize=True)
+            if kind == "pdf":
+                if os.getenv("THINKFRAME_PDF_PREVIEW") != "true":
+                    raise HTTPException(404, "PDF preview disabled")
+                return await pdf_text(encoded, scan_pdf=os.getenv("THINKFRAME_PDF_OCR") == "true")
+            images = include_images and kind in ("docx", "odt", "pptx")
+            if images and os.getenv("THINKFRAME_PNG_OCR") != "true":
+                raise HTTPException(404, "Embedded image recognition disabled")
+            return await isolated_office_preview(kind, encoded, images)
+        except OSError:
+            raise HTTPException(503, "Document converter unavailable") from None
+        except ValueError:
+            raise HTTPException(400, "Invalid, protected or oversized office document") from None
 
     async def read_document(
         self,
@@ -166,97 +187,24 @@ class DocumentProcessor:
         """Read and extract content from a document."""
         if format not in self.SUPPORTED_FORMATS:
             raise HTTPException(400, f"Unsupported document format: {format}")
-
-        if format == DocumentFormat.pdf:
-            return await self._read_pdf(content)
-        elif format == DocumentFormat.docx:
-            return await self._read_docx(content)
-        elif format == DocumentFormat.xlsx:
-            return await self._read_xlsx(content)
-        elif format == DocumentFormat.pptx:
-            return await self._read_pptx(content)
-        elif format == DocumentFormat.txt:
-            return await self._read_txt(content)
-        elif format == DocumentFormat.markdown:
-            return await self._read_markdown(content)
-        elif format == DocumentFormat.csv:
-            return await self._read_csv(content)
-        elif format == DocumentFormat.json:
-            return await self._read_json(content)
-        elif format == DocumentFormat.html:
-            return await self._read_html(content)
-        elif format == DocumentFormat.source_code:
-            return await self._read_source_code(content)
-        else:
-            raise HTTPException(400, f"Unsupported document format: {format}")
-
-    async def _read_pdf(self, content: bytes) -> ExtractedContent:
-        """Extract text and tables from PDF."""
-        # Placeholder - would use PyPDF2 or pdfplumber in real implementation
-        text = content.decode("utf-8", errors="ignore")
-        return ExtractedContent(
-            text=text,
-            tables=None,
-            images=None,
-            metadata=DocumentMetadata(
-                document_id=str(uuid4()),
-                format=DocumentFormat.pdf,
-                title="PDF Document",
-                size_bytes=len(content),
-                content_hash=hashlib.sha256(content).hexdigest(),
-                page_count=1,
-            ),
-        )
-
-    async def _read_docx(self, content: bytes) -> ExtractedContent:
-        """Extract text and tables from DOCX."""
-        # Placeholder - would use python-docx
-        text = content.decode("utf-8", errors="ignore")
-        return ExtractedContent(
-            text=text,
-            tables=None,
-            images=None,
-            metadata=DocumentMetadata(
-                document_id=str(uuid4()),
-                format=DocumentFormat.docx,
-                title="DOCX Document",
-                size_bytes=len(content),
-                content_hash=hashlib.sha256(content).hexdigest(),
-            ),
-        )
-
-    async def _read_xlsx(self, content: bytes) -> ExtractedContent:
-        """Extract data from XLSX spreadsheet."""
-        tables = []
-        # Placeholder - would use openpyxl
-        return ExtractedContent(
-            text="",
-            tables=tables,
-            images=None,
-            metadata=DocumentMetadata(
-                document_id=str(uuid4()),
-                format=DocumentFormat.xlsx,
-                title="Spreadsheet",
-                size_bytes=len(content),
-                content_hash=hashlib.sha256(content).hexdigest(),
-            ),
-        )
-
-    async def _read_pptx(self, content: bytes) -> ExtractedContent:
-        """Extract text and slides from PPTX."""
-        text = content.decode("utf-8", errors="ignore")
-        return ExtractedContent(
-            text=text,
-            tables=None,
-            images=None,
-            metadata=DocumentMetadata(
-                document_id=str(uuid4()),
-                format=DocumentFormat.pptx,
-                title="Presentation",
-                size_bytes=len(content),
-                content_hash=hashlib.sha256(content).hexdigest(),
-            ),
-        )
+        if format in self.BINARY_FORMATS:
+            if not 1 <= len(content) <= 32768:
+                raise HTTPException(400, "Invalid document size")
+            text = await self.extract_preview(str(format), base64.b64encode(content).decode("ascii"))
+            return ExtractedContent(text=text, tables=None, images=None, metadata=DocumentMetadata(
+                document_id=str(uuid4()), format=format, title=f"{format.upper()} Document",
+                size_bytes=len(content), content_hash=hashlib.sha256(content).hexdigest(),
+                word_count=len(text.split()),
+            ))
+        readers = {
+            DocumentFormat.txt: self._read_txt, DocumentFormat.markdown: self._read_markdown,
+            DocumentFormat.csv: self._read_csv, DocumentFormat.json: self._read_json,
+            DocumentFormat.html: self._read_html, DocumentFormat.source_code: self._read_source_code,
+        }
+        try:
+            return await readers[format](content)
+        except UnicodeDecodeError:
+            raise HTTPException(400, "Document requires UTF-8 text") from None
 
     async def _read_txt(self, content: bytes) -> ExtractedContent:
         """Read plain text file."""
@@ -763,24 +711,19 @@ class DocumentPreviewer:
         max_chars: int = 5000,
     ) -> dict:
         """Generate a text preview of a document."""
-        if format in {DocumentFormat.txt, DocumentFormat.markdown, DocumentFormat.json, DocumentFormat.csv, DocumentFormat.html, DocumentFormat.source_code}:
-            text = content.decode("utf-8", errors="ignore")
-            preview = text[:max_chars]
-            if len(text) > max_chars:
-                preview += "... [truncated]"
-        elif format == DocumentFormat.csv:
-            # CSV preview - show first few rows
-            text = content.decode("utf-8", errors="ignore")
-            rows = text.strip().split("\n")[:10]
-            preview = "\n".join(rows)
+        if type(max_chars) is not int or max_chars < 1:
+            raise HTTPException(400, "Invalid preview length")
+        if format in DocumentProcessor.SUPPORTED_FORMATS:
+            result = await (await get_document_processor()).read_document(content, format)
+            text = result.text
         else:
-            preview = f"[Binary {format.value} document - {len(content)} bytes]"
-
+            text = f"[Binary {format.value} document - {len(content)} bytes]"
+        truncated = len(text) > max_chars
         return {
             "format": format.value,
             "size_bytes": len(content),
-            "preview": preview,
-            "truncated": len(content) > max_chars if isinstance(content, bytes) else False,
+            "preview": text[:max_chars] + ("... [truncated]" if truncated else ""),
+            "truncated": truncated,
         }
 
 

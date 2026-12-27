@@ -1,7 +1,6 @@
 """Caller-authenticated document and memory commands, no provider transport."""
 import asyncio
 import csv
-import os
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
@@ -10,7 +9,8 @@ import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from knowledge_ingestion import pdf_text, isolated_office_preview, structured_text, extract_chunks, offline_embedding, OFFLINE_EMBEDDING_VERSION
+from document_intelligence import DocumentProcessor
+from knowledge_ingestion import structured_text, extract_chunks, offline_embedding, OFFLINE_EMBEDDING_VERSION
 from offline_api import Bearer, rpc
 from offline_contracts import offline_enabled
 from semantic_embeddings import semantic_enabled, embedding_version, embed
@@ -28,7 +28,7 @@ class KnowledgeList(KnowledgeCommand):
 class OfficePreview(KnowledgeCommand):
     operation: Literal["office_preview"]
     include_images: bool = Field(default=False,strict=True)
-    kind: Literal["docx", "odt", "pdf", "png", "xlsx", "pptx"]
+    kind: Literal["docx", "odt", "pdf", "png", "xlsx", "pptx", "ods", "odp"]
     content: str = Field(min_length=1, max_length=43692, repr=False)
 
 
@@ -189,26 +189,7 @@ def install_knowledge_routes(app,credentials,authenticated_user,client):
                     from workspace_entitlements import require_execution_entitlement
                     await authorize_workspace(upstream, headers, body.workspace_id, actor)
                     await require_execution_entitlement(upstream, headers, body.workspace_id, actor, "knowledge")
-                    try:
-                        if body.kind == "png":
-                            if os.getenv("THINKFRAME_PNG_OCR") != "true":
-                                raise HTTPException(404, "Image recognition disabled")
-                            text = await pdf_text(body.content, recognize=True)
-                        elif body.kind == "pdf":
-                            if os.getenv("THINKFRAME_PDF_PREVIEW") != "true":
-                                raise HTTPException(404, "PDF preview disabled")
-                            text = await pdf_text(
-                                body.content, scan_pdf=os.getenv("THINKFRAME_PDF_OCR") == "true"
-                            )
-                        else:
-                            images=body.include_images and body.kind in ("docx","odt","pptx")
-                            if images and os.getenv("THINKFRAME_PNG_OCR")!="true":
-                                raise HTTPException(404,"Embedded image recognition disabled")
-                            text=await isolated_office_preview(body.kind,body.content,images)
-                    except OSError:
-                        raise HTTPException(503, "Document converter unavailable") from None
-                    except ValueError:
-                        raise HTTPException(400, "Invalid, protected or oversized office document") from None
+                    text = await DocumentProcessor.extract_preview(body.kind, body.content, body.include_images)
                     return KnowledgeResponse(operation=op, data=text)
                 if isinstance(body,KnowledgeList):
                     name,shape={

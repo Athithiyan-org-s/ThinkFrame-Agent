@@ -2,7 +2,7 @@ import Foundation
 import Security
 import CryptoKit
 
-let previewExtensions = ["docx","odt","pdf","png","xlsx","pptx"]
+let previewExtensions = ["docx","odt","ods","odp","pdf","png","xlsx","pptx"]
 
 enum APIError: Error { case configuration, invalidResponse, denied, unavailable }
 struct APIConflict: Error {}

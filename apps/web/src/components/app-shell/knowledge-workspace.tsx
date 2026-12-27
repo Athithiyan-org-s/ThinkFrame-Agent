@@ -5,6 +5,7 @@ import ObjectiveIntakePanel from './objective-intake-panel';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import KnowledgeLifecyclePanel, { type KnowledgeLifecycleHandle } from './knowledge-lifecycle-panel';
 import {
+  officePreviewKind,
   knowledgeResponseSchema,
   type KnowledgeCommand,
   type KnowledgeResponse,
@@ -125,18 +126,8 @@ export default function KnowledgeWorkspace({
   async function upload(file: File) {
     if (file.size > 32768)
       throw new Error('Select a document no larger than 32 KiB.');
-    if (/\.(docx|odt|pdf|png|xlsx|pptx)$/i.test(file.name)) {
-      const kind = /\.pptx$/i.test(file.name)
-        ? 'pptx'
-        : /\.xlsx$/i.test(file.name)
-          ? 'xlsx'
-          : /\.png$/i.test(file.name)
-            ? 'png'
-            : /\.pdf$/i.test(file.name)
-              ? 'pdf'
-              : /\.docx$/i.test(file.name)
-                ? 'docx'
-                : 'odt';
+    const kind = officePreviewKind(file.name);
+    if (kind) {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const result = await command({
         operation: 'office_preview',
@@ -157,7 +148,7 @@ export default function KnowledgeWorkspace({
     }
     if (!/\.(txt|md|csv|json)$/i.test(file.name))
       throw new Error(
-        'Only .txt, .md, .csv, .json, .png, .pdf, .docx, .pptx, .xlsx and .odt files are supported.',
+        'Only .txt, .md, .csv, .json, .png, .pdf, .docx, .pptx, .xlsx, .ods, .odp and .odt files are supported.',
       );
     const text = new TextDecoder('utf-8', {
       fatal: true,
@@ -235,13 +226,13 @@ export default function KnowledgeWorkspace({
             Full images can include hidden or cropped text.
           </label>
           <label>
-            Text, Markdown, CSV, JSON, DOCX, PPTX, XLSX, ODT, PDF or PNG.
+            Text, Markdown, CSV, JSON, DOCX, PPTX, XLSX, ODT, ODS, ODP, PDF or PNG.
             Optional English OCR supports PNG and scanned and mixed pages in
             PDFs up to three pages long. Review extracted text for missing
             content and errors.
             <input
               type="file"
-              accept=".txt,.md,.csv,.json,.docx,.odt,.pdf,.png,.pptx,.xlsx"
+              accept=".txt,.md,.csv,.json,.docx,.odt,.ods,.odp,.pdf,.png,.pptx,.xlsx"
               disabled={busy || !!pending}
               onChange={(e) => {
                 const f = e.target.files?.[0];

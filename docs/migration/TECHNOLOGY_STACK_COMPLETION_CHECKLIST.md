@@ -2767,3 +2767,12 @@ PostgreSQL and PostgREST with synthetic jobs verified 918-character
 local results, partial output, expiry, owner and revision isolation,
 cancellation and withholding of unsettled hosted output. No inference
 provider was contacted. Hosted acceptance remains open.
+
+### 2026-12-27 · AAI-02/06/08/09 · S2-03, S5-01/02, S7-01–04, S8-06
+
+Core reads displayed ODS cell text with bounded range labels and ODP
+slide text without executing formulas or importing notes. Local converter
+and API checks covered ODS, ODP, ODT, DOCX, XLSX, PPTX and denied access.
+Desktop preview requires explicit insertion, checks session scope and
+protects unsaved edits. Android and Apple pickers use the existing private
+preview endpoint. Native device acceptance remains pending.

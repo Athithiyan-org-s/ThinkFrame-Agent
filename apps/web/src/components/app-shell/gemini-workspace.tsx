@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { officePreviewKind } from '@ai-platform/contracts';
 
 import { useEffect, useRef, useState } from 'react';
 import { evidencePreview, localRun } from '@/lib/local-ai';
@@ -714,15 +715,13 @@ export default function GeminiWorkspace({
             <input
               type="file"
               disabled={busy}
-              accept=".txt,.md,.csv,.json,.docx,.odt,.pdf,.png,.pptx,.xlsx"
+              accept=".txt,.md,.csv,.json,.docx,.odt,.ods,.odp,.pdf,.png,.pptx,.xlsx"
               onChange={async (event) => {
                 const file = event.target.files?.[0];
                 event.target.value = '';
                 if (!file) return;
                 try {
-                  const office = /\.(docx|odt|pdf|png|xlsx|pptx)$/i.test(
-                    file.name,
-                  );
+                  const office = officePreviewKind(file.name);
                   if (file.size > (office ? 32768 : 4000)) throw new Error();
                   const bytes = new Uint8Array(await file.arrayBuffer());
                   let text: string;
@@ -733,17 +732,7 @@ export default function GeminiWorkspace({
                       body: JSON.stringify({
                         workspace_id: workspaceId,
                         operation: 'office_preview',
-                        kind: /\.pptx$/i.test(file.name)
-                          ? 'pptx'
-                          : /\.xlsx$/i.test(file.name)
-                            ? 'xlsx'
-                            : /\.png$/i.test(file.name)
-                              ? 'png'
-                              : /\.pdf$/i.test(file.name)
-                                ? 'pdf'
-                                : /\.docx$/i.test(file.name)
-                                  ? 'docx'
-                                  : 'odt',
+                        kind: office,
                         content: btoa(String.fromCharCode(...bytes)),
                       }),
                       signal: AbortSignal.timeout(12000),
@@ -776,7 +765,7 @@ export default function GeminiWorkspace({
                   setNotice('Review the appended text before sending.');
                 } catch {
                   setNotice(
-                    'Choose a smaller document within the message limit. PDF, DOCX, PPTX, XLSX, ODT and PNG need local Knowledge. Optional English OCR supports PNG and scanned and mixed pages in PDFs up to three pages long.',
+                    'Choose a smaller document within the message limit. PDF, DOCX, PPTX, XLSX, ODT, ODS, ODP and PNG need local Knowledge. Optional English OCR supports PNG and scanned and mixed pages in PDFs up to three pages long.',
                   );
                 }
               }}

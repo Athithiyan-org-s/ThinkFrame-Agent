@@ -33,7 +33,7 @@ for (const picker of document.querySelectorAll('[data-import-document]')) {
       if (Object.hasOwn(types, kind)) {
         value = new TextDecoder('utf-8', { fatal: true }).decode(binary);
       } else {
-        if (!['docx', 'odt', 'xlsx', 'pptx', 'pdf', 'png'].includes(kind))
+        if (!['docx', 'odt', 'xlsx', 'pptx', 'pdf', 'png', 'ods', 'odp'].includes(kind))
           throw Error();
         const url = picker.dataset.endpoint;
         const response = await fetch(url, {

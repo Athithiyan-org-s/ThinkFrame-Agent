@@ -1682,6 +1682,44 @@ watch.onchange=()=>{
   timer=window.setInterval(()=>void update(),30000);void update();
 };
 
+function documentPreview(title:HTMLInputElement|HTMLTextAreaElement,body:HTMLInputElement|HTMLTextAreaElement){
+  const workspace=space.value,owner=actor;
+  const picker=document.createElement("input");
+  picker.type="file";picker.accept=".pdf,.png,.docx,.odt,.ods,.odp,.xlsx,.pptx";
+  text(page,"Preview a private document up to 32 KiB","label").append(picker);
+  const preview=document.createElement("section");page.append(preview);
+  const current=()=>preview.isConnected&&space.value===workspace&&actor===owner&&tab.value==="Knowledge";
+  picker.onchange=()=>preview.replaceChildren();
+  button(page,"Send to workspace for text preview",async()=>{
+    const file=picker.files?.[0];
+    const kind=file?.name.match(/\.(pdf|png|docx|odt|ods|odp|xlsx|pptx)$/i)?.[1].toLowerCase();
+    preview.replaceChildren();
+    if(!file||!kind||!file.size||file.size>32768){
+      status.textContent="Choose a PDF, PNG, DOCX, ODT, ODS, ODP, XLSX or PPTX file up to 32 KiB.";return;
+    }
+    try{
+      const bytes=new Uint8Array(await file.arrayBuffer());
+      if(!current()||picker.files?.[0]!==file)return;
+      const result=await call("knowledge",{operation:"office_preview",kind,
+        content:btoa(String.fromCharCode(...bytes))});
+      if(!current()||picker.files?.[0]!==file)return;
+      if(result?.operation!=="office_preview"||typeof result.data!=="string"||!result.data.trim()||
+        result.data.includes("\0")||new TextEncoder().encode(result.data).length>32768)throw Error();
+      text(preview,"Review the extracted text. Nothing has been saved.");
+      text(preview,result.data,"pre");
+      button(preview,"Use preview in private editor",async()=>{
+        if(!current()||picker.files?.[0]!==file||!preview.childElementCount)return;
+        if((title.value||body.value)&&!window.confirm("Replace the document title and unsaved editor text?"))return;
+        title.value=Array.from(file.name).slice(0,160).join("");body.value=result.data;
+        preview.replaceChildren();picker.value="";
+        status.textContent="Review the editor before saving.";
+      });
+    }catch{
+      if(current())status.textContent="Preview unavailable. Check the file, workspace access and enabled converters.";
+    }
+  });
+}
+
 function render(){
   page.replaceChildren();output.replaceChildren();status.textContent="";
   if(!space.value){text(page,"Select an active membership to continue.");return;}
@@ -1737,6 +1775,7 @@ function render(){
       command("Search with citations","knowledge",()=>({operation:"search",query:query.value,
         collection:collection.value||undefined,method:method.value}));
       const title=field("Document title"),body=field("Private content","",true);
+      documentPreview(title,body);
       button(page,"Copy local draft into editor",async()=>{body.value=(document.getElementById("draft") as HTMLTextAreaElement).value;});
       command("Ingest private text","knowledge",()=>({operation:"ingest",id:uuid(),title:title.value,
         content:body.value,media_type:"text/plain",visibility:"private"}));

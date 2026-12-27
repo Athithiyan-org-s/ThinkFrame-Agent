@@ -26,6 +26,8 @@ val previewFormats=mapOf("image/png" to "png","application/pdf" to "pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document" to "docx",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" to "xlsx",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation" to "pptx",
+    "application/vnd.oasis.opendocument.spreadsheet" to "ods",
+    "application/vnd.oasis.opendocument.presentation" to "odp",
     "application/vnd.oasis.opendocument.text" to "odt")
 
 data class Workspace(val id: String, val name: String, val role: String, val kind: String = "",val organizationId:String?=null)

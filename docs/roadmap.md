@@ -1318,3 +1318,11 @@ The five saved-objective views also show the full text of eligible direct
 model answers. The evidence excerpt limit stays in place. Missing releases
 leave the job status readable and never trigger another model request.
 See [database scope](DATABASE_MIGRATIONS.md#direct-objective-answers).
+
+## 2026-12-27 · PR #90 · Reviewed office imports
+
+In Progress · AAI-02/06/08/09 · Phases 08, 12, 15 and 20.
+Knowledge and chat attachment pickers recognize OpenDocument spreadsheets
+and presentations. Tauri adds a private Knowledge preview with a separate
+editor step. Office reads share the isolated converter, retain the 32 KiB
+upload limit and do not save, publish or start inference.
