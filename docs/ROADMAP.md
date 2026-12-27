@@ -1393,3 +1393,11 @@ report covering both sandbox runs. Core checks both linked results
 and requires all steps to be complete. The report preserves the
 source run for each step, usage totals and any verified comparison.
 Partial reviews remain readable. Publication is a separate action.
+
+## 2026-12-28 · PR #90 · Export comparison reports with arrows
+
+In Progress · AAI-06/08/09 · Phases 12, 15 and 20.
+Studio PDF export handles the line mapping arrows in saved comparisons
+using the built-in symbol fonts. Text wraps to the measured page width
+and retains repeated spaces. Choose DOCX for scripts outside the
+supported fonts. No font download or external conversion is required.

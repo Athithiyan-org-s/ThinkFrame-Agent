@@ -2877,3 +2877,12 @@ digests, missing consent and replay after a Studio edit failed.
 All five clients have controls. Core, web, focused browser checks,
 desktop builds and mobile syntax checks passed. Native device
 acceptance remains open.
+
+## 2026-12-28 · S2-03, S7-01–04, S8-06 · Report exports
+
+Two private recovered reports were downloaded from local PostgREST-backed
+Core in all four formats. The PDF text matched each report after removing
+layout whitespace, including line change arrows. Tests covered measured
+widths, literal spacing, page limits, foreign workspace denial, stale
+revisions and the Tamil DOCX fallback. Desktop builds, Core, web and
+Swift/Kotlin syntax checks passed. Native file pickers need device checks.

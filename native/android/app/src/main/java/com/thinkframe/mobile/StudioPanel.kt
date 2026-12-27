@@ -46,7 +46,7 @@ private fun StudioDownload(api: NativeApi, workspace: String, saved: JSONObject,
         }
     }
     Text("Download saved version $revision")
-    Text("Choose DOCX for Unicode text. PDF uses a Western European font.")
+    Text("PDF supports Western European text and common symbols. Choose DOCX for other scripts.")
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         for (name in listOf("docx", "pdf", "xlsx", "pptx")) {
             FilterChip(selected = name == format, onClick = { format = name },
@@ -144,9 +144,13 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
                     rows=values;history=source;offset=start
                     if(rows.isEmpty())notice="No more artifacts."
                 }
-            }catch(e:CancellationException){throw e}
-            catch(_:Exception){rows=emptyList();history=null;offset=0;notice="Action unconfirmed. Refresh the library before saving again."}
-            finally{busy=false}
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                rows=emptyList();history=null;offset=0;notice="Action unconfirmed. Refresh the library before saving again."
+            } finally {
+                busy=false
+            }
         }
     }
     opening?.let { row ->
@@ -253,9 +257,13 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
                             val actions=if(allowed==null)emptyList()else List(allowed.length()){allowed.getString(it)}
                             require(actions.size<=2&&actions.all{it in externalActionPaths})
                             deliveryActions=actions;deliveryEffect=null;deliveryHost=host
-                        }catch(e:CancellationException){throw e}
-                        catch(_:Exception){notice="No approved delivery destination available."}
-                        finally{busy=false}
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            notice="No approved delivery destination available."
+                        } finally {
+                            busy=false
+                        }
                     }
                 },enabled=!busy){Text("Load approved destination")}
                 deliveryHost?.let { host ->
@@ -300,9 +308,13 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
                                         entry.getString("state")=="pending"&&entry.optString("objective_id","")==fields.optString("objective_id","")&&
                                         entry.optString("agent_id","")==fields.optString("agent_id",""))
                                     notice="Review requested. Open approvals to inspect it."
-                                }catch(e:CancellationException){throw e}
-                                catch(_:Exception){notice="Review request unconfirmed. Refresh approvals before trying again."}
-                                finally{busy=false;deliveryHost=null}
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    notice="Review request unconfirmed. Refresh approvals before trying again."
+                                } finally {
+                                    busy=false;deliveryHost=null
+                                }
                             }
                         }){Text("Request review")}},dismissButton={TextButton({confirmDelivery=false}){Text("Cancel")}})
                 }

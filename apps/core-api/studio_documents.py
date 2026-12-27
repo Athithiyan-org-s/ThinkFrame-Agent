@@ -111,6 +111,40 @@ def render_slides(title, slides):
     return bounded(stream)
 
 
+def pdf_lines(value, font, size, width):
+    """Wrap literal text at measured boundaries, including the built-in symbol fonts."""
+    from reportlab.pdfbase.pdfmetrics import getFont, stringWidth
+
+    primary = getFont(font)
+    fonts = [primary, *primary.substitutionFonts]
+    advances = {}
+    for line in value.expandtabs(4).split("\n"):
+        start = boundary = 0
+        used = 0
+        for index, char in enumerate(line):
+            if char not in advances:
+                # ReportLab silently substitutes a square for missing glyphs.
+                # Only accept characters encodable by a font it will use.
+                for face in fonts:
+                    try:
+                        char.encode(face.encName)
+                    except UnicodeEncodeError:
+                        continue
+                    break
+                else:
+                    raise HTTPException(422, "This text needs Unicode fonts. Choose DOCX.")
+                advances[char] = stringWidth(char, font, size)
+            if used + advances[char] > width:
+                end = boundary if boundary > start else index
+                yield line[start:end]
+                start = end
+                used = sum(advances[c] for c in line[start:index])
+            used += advances[char]
+            if char == " ":
+                boundary = index + 1
+        yield line[start:]
+
+
 def render_report(title, sections, kind):
     if not isinstance(sections, list) or len(sections) > 100:
         raise HTTPException(422, "Invalid report sections")
@@ -151,7 +185,6 @@ def render_report(title, sections, kind):
     if kind == "pdf":
         from reportlab.lib.pagesizes import A4
         from reportlab.pdfgen.canvas import Canvas
-        from reportlab.lib.utils import simpleSplit
         pdf = Canvas(stream, pagesize=A4, pageCompression=1)
         pdf.setTitle(title)
         width, height = A4
@@ -159,25 +192,18 @@ def render_report(title, sections, kind):
         for role, value in blocks:
             if role == "table":
                 value = "\n".join("   |   ".join("" if v is None else str(v) for v in row) for row in value)
-            try:
-                value.encode("cp1252")
-            except UnicodeEncodeError:
-                raise HTTPException(422, "This text needs Unicode fonts. Choose DOCX.") from None
             font = "Helvetica-Bold" if role in ("title", "heading") else "Helvetica"
             size = {"title": 21, "heading": 15}.get(role, 11)
-            for raw in value.expandtabs(4).split("\n"):
-                for line in simpleSplit(raw, font, size, width - 108) or [""]:
-                    for chunk in (wrap(line, width=int((width-108)/size), drop_whitespace=False)
-                                  if pdf.stringWidth(line, font, size) > width-108 else [line]):
-                        if y < 58:
-                            if pdf.getPageNumber() >= 100:
-                                raise HTTPException(413, "PDF page limit exceeded")
-                            pdf.showPage()
-                            y = height - 65
-                        pdf.setFillColorRGB(.07, .19, .29)
-                        pdf.setFont(font, size)
-                        pdf.drawString(54, y, chunk)
-                        y -= size * 1.42
+            for line in pdf_lines(value, font, size, width - 108):
+                if y < 58:
+                    if pdf.getPageNumber() >= 100:
+                        raise HTTPException(413, "PDF page limit exceeded")
+                    pdf.showPage()
+                    y = height - 65
+                pdf.setFillColorRGB(.07, .19, .29)
+                pdf.setFont(font, size)
+                pdf.drawString(54, y, line)
+                y -= size * 1.42
             y -= 9
         pdf.save()
         return bounded(stream)

@@ -1873,7 +1873,7 @@ function render(){
           revision:Number(rev.value),title:title.value,project:project.value,content:kind==="agent"?
             {objective:body.value,max_output:256}:kind==="workflow"?{plan:JSON.parse(body.value)}:{studio:studio.value,text:body.value}}));
       }
-      text(page,"Choose DOCX for Unicode text. PDF uses a Western European font.");
+      text(page,"PDF supports Western European text and common symbols. Choose DOCX for other scripts.");
       const format=select("Saved artifact format",["docx","pdf","xlsx","pptx"]);
       button(page,"Download saved artifact by ID and revision",async()=>{
         const suffix=format.value,version=Number(rev.value),key=id.value.trim().toLowerCase();

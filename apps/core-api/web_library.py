@@ -275,7 +275,7 @@ def install_library(app, *, invoke, access, ui, action, hidden, read_form, redir
             content += link(query(path,view="history",item=key),"Show all versions")
             content += action(request,path+"/export",binding,"Download text" if kind=="artifact" else "Download JSON")
             if kind=="artifact":
-                content += "<p>Choose DOCX for Unicode text. PDF uses a Western European font.</p>"
+                content += "<p>PDF supports Western European text and common symbols. Choose DOCX for other scripts.</p>"
                 content += action(request,path+"/export",binding+select("Document format","format",DOCUMENT_FORMATS),
                                   "Download saved version")
             if kind!="artifact":
