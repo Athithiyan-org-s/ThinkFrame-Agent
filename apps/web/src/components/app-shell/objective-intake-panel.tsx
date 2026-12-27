@@ -534,7 +534,7 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
         })}
       </fieldset>}
       {open.summary_revision && <section>
-        <h4>Reduce the final input</h4>
+        <h4>Reduce the input for this step</h4>
         <p>{open.summary_revision.description}</p>
         <button type="button" disabled={busy || contract !== undefined || revisionText !== undefined ||
           !!source.id || Object.values(answers).some(Boolean)}

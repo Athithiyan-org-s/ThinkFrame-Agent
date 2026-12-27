@@ -844,7 +844,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                     }, enabled = !pending && answers.values.none { it.isNotEmpty() }) { Text(item.getString("label")) }
                 }
                 retained.optJSONObject("summary_revision")?.let { summary ->
-                    Text("Reduce the final input")
+                    Text("Reduce the input for this step")
                     Text(summary.getString("description"))
                     Button({
                         send("revise", JSONObject().put("version", version).put("request_id", UUID.randomUUID().toString())

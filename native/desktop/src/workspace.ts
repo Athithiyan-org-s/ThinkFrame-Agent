@@ -653,7 +653,7 @@ function objectiveIntake(){
       }
       const summary=result.summary_revision;
       if(summary){
-        text(view,"Reduce the final input","h4");
+        text(view,"Reduce the input for this step","h4");
         text(view,summary.description);
         button(view,"Save summary step for review",async()=>{
           if(!sameObjective())return;

@@ -2553,7 +2553,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                                       + evidence_fields(result["evidence_review"]), "Save evidence assignments")
                 if result.get("summary_revision"):
                     revision = record(result["summary_revision"])
-                    content += "<h3>Reduce the final input</h3><p>" + e(revision["description"]) + "</p>"
+                    content += "<h3>Reduce the input for this step</h3><p>" + e(revision["description"]) + "</p>"
                     content += action(request, path, fields_for("revise") + with_version
                                       + hidden("request_id", str(uuid4())) + hidden("contract", revision["contract"]),
                                       "Save summary step for review")

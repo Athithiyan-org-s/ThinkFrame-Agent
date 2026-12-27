@@ -1360,3 +1360,11 @@ Eligible local tool and knowledge plans can propose one intermediate
 summary when the estimated final input exceeds 2,000 bytes. All five
 clients show the affected branches and projected size before saving a
 revision. Saving starts no work. Each operation needs fresh review.
+
+## 2026-12-28 · PR #90 · Review oversized intermediate inputs
+
+In Progress · AAI-02–09 · Phases 05, 08, 10–14 and 20.
+Plan review now flags oversized model inputs before the final step.
+For eligible local plans, the proposed revision adds a summary before
+the affected step. Other consumers retain their original dependencies.
+Each revised plan needs a new review before execution.

@@ -413,15 +413,18 @@ def projected_join_bytes(node):
     return fixed + minimum_join_bytes(node) + 239 * max(1, len(node["after"]))
 
 
-def final_join_estimate(node):
+def join_estimate(node, *, final):
     """Advisory scenario before release. Partial joins also carry omission metadata."""
     count = len(node["after"])
-    if node["action"] != "local" or not 1 <= count <= MAX_DEPENDENCIES or not node.get("objective"):
+    if node["action"] not in ("local", "gemini") or not 1 <= count <= MAX_DEPENDENCIES or not node.get("objective"):
         return None
     size = projected_join_bytes(node)
     advice = ("Consider intermediate summaries before approving this plan."
               if size > MODEL_INPUT_BYTES else "Escaping and multibyte text can increase the size.")
-    return (f"Final synthesis · {count} released inputs at 240 plain ASCII bytes each would use "
+    if not final and size <= MODEL_INPUT_BYTES:
+        return None
+    label = "Final synthesis" if final else node["id"]
+    return (f"{label} · {count} released inputs at 240 plain ASCII bytes each would use "
             f"{size} of {MODEL_INPUT_BYTES} bytes. {advice}")
 
 

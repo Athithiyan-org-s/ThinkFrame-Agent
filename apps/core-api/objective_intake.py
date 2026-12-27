@@ -1157,11 +1157,11 @@ def review_notes(plan):
         notes.append("Saved fixture agents cannot execute live objectives.")
     operations = (plan.get("route_graph") or {}).get("tasks", [])
     if operations:
-        from graph_routing import final_join_estimate
+        from graph_routing import join_estimate
 
-        estimate = final_join_estimate(operations[-1])
-        if estimate:
-            notes.append(estimate)
+        for task in operations:
+            if estimate := join_estimate(task, final=task is operations[-1]):
+                notes.append(estimate)
     for task in operations:
         parents = ", ".join(task["after"]) or "root"
         notes.append(f"{task['id']} · {task['action']} · released dependencies {parents}")

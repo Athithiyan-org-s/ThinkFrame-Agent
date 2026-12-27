@@ -2835,3 +2835,18 @@ six to nine parallel tool results. Replays kept one revision and created
 no jobs. Core and web suites, client interaction checks, TypeScript and
 the Windows desktop build passed. Swift and Kotlin were parsed only.
 No eligible local model was present for live inference.
+
+## PR #90 · Intermediate graph input review
+
+2026-12-28 · In Progress · AAI-02–09 · S2-03, S5-01/02/05, S7-01–04, S8-06
+
+The planning projection measures intermediate local and Gemini prompts
+using the same 240-byte excerpt scenario as the final answer. Fixed
+tool arguments are excluded. Only one oversized local join is eligible
+for the revision. The replacement keeps the caller's dependency order,
+all original operations and the original final consumer.
+
+Local PostgREST tests exercised six, seven and eight inputs in reverse
+order, fresh proposals, idempotent revision replay and stale edit denial.
+There was no eligible local model for inference. Multiple oversized joins,
+native device acceptance and actual release sizes need separate review.

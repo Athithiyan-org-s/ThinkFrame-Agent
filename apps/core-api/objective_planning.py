@@ -191,7 +191,7 @@ def summary_revision(intake: "Intake", root: UUID):
     if (not 7 <= len(items) < 12 or intake.privacy != "local_only" or intake.interpretation_only
             or intake.sources or intake.missing_inputs or intake.exclusions or intake.constraints
             or intake.conversation_anchor or intake.ceilings.cpu_millis or intake.ceilings.gpu_millis
-            or intake.deadline and (intake.deadline - datetime.now(timezone.utc)).total_seconds() < 30
+            or (intake.deadline and (intake.deadline - datetime.now(timezone.utc)).total_seconds() < 30)
             or not any(d.operation or knowledge_query(d.outcome) for d in items)
             or any(not d.required or d.hosted_model
                    or d.operation and d.operation.action != "tool" for d in items)):
@@ -208,31 +208,43 @@ def summary_revision(intake: "Intake", root: UUID):
         original = graph_for(intake)
         if not original:
             return None
-        final = original["tasks"][-1]
-        before = projected_join_bytes(final)
-        if before <= MODEL_INPUT_BYTES:
+        # A single edit must resolve the whole projected overflow. Fixed-input
+        # tools and knowledge operations never serialize model join prompts.
+        oversized = [(i, node) for i, node in enumerate(original["tasks"], 1)
+                     if node["action"] == "local" and projected_join_bytes(node) > MODEL_INPUT_BYTES]
+        if len(oversized) != 1:
             return None
+        # The first deliverable is the root, outside the numbered route tasks.
+        position, target = oversized[0]
+        final = position == len(items)
+        destination = "final synthesis" if final else items[position].id
+        before = projected_join_bytes(target)
         labels = {f"work_{i}": item.id for i, item in enumerate(items)}
         name = "join_summary"
         while name in labels.values():
             name += "_"
-        # Preserve the most direct evidence possible. Replace only a contiguous
-        # prefix of terminal branches and leave all original operations intact.
-        for count in range(2, min(8, len(final["after"])) + 1):
-            parents = [labels[key] for key in final["after"][:count]]
+        # Replace the shortest ordered prefix that fits. The contract refers to
+        # deliverable IDs so renumbering work_N leaves other consumers intact.
+        for count in range(2, min(8, len(target["after"])) + 1):
+            parents = [labels[key] for key in target["after"][:count]]
             step = {"id": name, "after": parents, "required": True,
                     "outcome": "Summarize the released findings.",
                     "completion": "Cite each source and flag gaps or conflicts."}
             raw = intake.model_dump(mode="json")
-            raw["deliverables"].append(step)
+            if not final:
+                consumer = raw["deliverables"][position]
+                if consumer["after"][:count] != parents:
+                    return None
+                consumer["after"] = [name, *consumer["after"][count:]]
+            raw["deliverables"].insert(position, step)
             revised = Intake.model_validate(raw)
             graph = graph_for(revised)
-            if not graph or graph["tasks"][:-2] != original["tasks"][:-1]:
+            if not graph or graph["tasks"][:position - 1] != original["tasks"][:position - 1]:
                 return None
-            summary, finish = graph["tasks"][-2:]
+            summary, consumer = graph["tasks"][position - 1:position + 1]
             if projected_join_bytes(summary) > MODEL_INPUT_BYTES:
                 return None
-            after = projected_join_bytes(finish)
+            after = projected_join_bytes(consumer)
             if after > MODEL_INPUT_BYTES:
                 continue
             prompt = exact_direct_prompt(revised, {}, graph)
@@ -241,7 +253,7 @@ def summary_revision(intake: "Intake", root: UUID):
             return {"contract": canonical(raw), "description": (
                 f"Add required local step {name} for {', '.join(parents)}. "
                 f"{step['outcome']} {step['completion']} "
-                f"Estimated final input falls from {before} to {after} bytes with 240 plain ASCII bytes per result. "
+                f"Estimated input for {destination} falls from {before} to {after} bytes with 240 plain ASCII bytes per result. "
                 "Saving replaces the current draft and requires a new plan. No work starts.")}
     except (KeyError, ValueError, TypeError, HTTPException):
         return None
