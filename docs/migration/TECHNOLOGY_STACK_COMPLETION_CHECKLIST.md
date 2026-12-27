@@ -2413,3 +2413,24 @@ tests remained skipped. Web and desktop type checks passed. In Chromium,
 the React and Tauri panels showed an unresolved result and cleared the
 notice after refresh. Each used four reads with simulated transport
 and no writes. Swift and Kotlin parsed. Native builds remain open.
+
+## PR #90 · Planning decisions
+
+2026-12-27 · In Progress · AAI-03–07 · S5-01, S5-02, S5-05
+
+Require explicit Boolean decisions for dependency validation, eligibility
+and runtime compatibility. A positive decision cannot also report errors
+or incompatibilities. Only an explicit denial can drop an optional tool.
+Malformed permission checks before dispatch prevent the write. A malformed
+check after a write leaves the outcome unconfirmed and prevents replay.
+
+13 simulated planning cases reproduced failures before the change. All
+passed after the repair with no bound attempt or tool writes. Two further
+cases covered permission changes around a write. All 220 focused AAI tests
+passed. A local Python worker used the 372 staged migrations in PGlite
+with simulated Auth, PostgREST transport, capacity and Rust replies.
+Repeating graph, budget and agent calls with new request IDs returned
+identical receipts. A complete report finished 5/5 required steps. Denied
+optional hashes left 3/3 required steps complete. Two failed prerequisites
+blocked the comparison with 2/5 required steps complete. Live sandbox
+and hosted acceptance remain open.

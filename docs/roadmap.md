@@ -45,6 +45,11 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Planning decisions.** Workers reject a
+positive validation with reported problems, malformed eligibility and
+truncated planning receipts before binding an attempt. See [worker
+evidence](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--planning-decisions).
+
 **2026-12-27 · In Progress · Unconfirmed tool outcomes.** All five
 review clients identify dispatched steps awaiting outcomes. The same
 advice follows a recovery draft back to its original objective.

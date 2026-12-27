@@ -43,7 +43,7 @@ import httpx
 from worker_secret import worker_secret
 from durable_worker import DurableJob, DurableWorker, JobFailure, WorkerRPC, WorkerStore
 from objective_intake import ObjectiveRecord
-from aai_pipeline import AAIOrchestrator, PlanReceiptError
+from aai_pipeline import AAIOrchestrator, PlanReceiptError, capability_granted
 from aai_execution import AAIExecutionEngine, ExecutionReceiptError
 from autonomous_executor_integrations import ExecutorIntegrations
 
@@ -309,8 +309,11 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
                     raise PermissionError("AAI_TOOL_DENIED")
             else:
                 raise PermissionError("AAI_UNKNOWN_BACKEND")
-            eligibility = await integrations.evaluate_capability_eligibility(capability)
-            if eligibility.get("eligible") is not True:
+            try:
+                granted = capability_granted(await integrations.evaluate_capability_eligibility(capability))
+            except (PlanReceiptError, RecursionError):
+                raise PermissionError("AAI_TOOL_DENIED") from None
+            if not granted:
                 raise PermissionError("AAI_TOOL_DENIED")
             if not await store.heartbeat(job, worker_id, 30):
                 raise PermissionError("AAI_LEASE_LOST")
@@ -426,7 +429,7 @@ def make_aai_handler(client: httpx.AsyncClient, headers: dict, store: WorkerStor
             bundle = await orchestrator.prepare_execution(
                 objective, str(job.workspace_id), str(job.actor_id)
             )
-        except PlanReceiptError:
+        except (PlanReceiptError, json.JSONDecodeError, UnicodeDecodeError, RecursionError):
             raise JobFailure("AAI_PLAN_UNCONFIRMED") from None
         except httpx.HTTPStatusError as exc:
             code = exc.response.status_code

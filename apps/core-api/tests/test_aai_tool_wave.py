@@ -14,11 +14,28 @@ from durable_worker import JobFailure, WorkerStore
 from objective_intake import SaveToolDraft, stored_intake
 
 
+# Each malformed response must stop the worker at the offending call.
+INVALID_PLANNING = {
+    "graph_conflict": ("validate_dependency_graph", {"valid": True, "errors": ["cycle"]}),
+    "graph_shape": ("validate_dependency_graph", []),
+    "runtime_conflict": ("check_runtime_compatibility", {"compatible": True, "reasons": ["offline"]}),
+    "runtime_shape": ("check_runtime_compatibility", {"compatible": False, "reasons": "bad"}),
+    "optional_unknown": ("evaluate_capability_eligibility", {"eligible": 0}),
+    "grant_shape": ("evaluate_capability_eligibility", []),
+    "grant_reason": ("evaluate_capability_eligibility", {"eligible": True, "reason": {}}),
+    **{f"truncated_{name}": (name, None) for name in (
+        "record_plan_validation", "record_structured_plan", "record_plan_revision",
+        "record_dependency_graph", "record_root_budget", "record_agent_identity",
+    )},
+}
+
+
 @pytest.mark.parametrize("scenario", ["success", "before_write", "lost_reply", "partial", "text", "interpret",
                                       "report", "blocked", "missing_draft", "wrong_counts", "digests",
                                       "optional_denied", "revoked_before", "revoked_after",
                                       "hashes_allowed", "hashes_denied", "intent_foreign", "intent_invalid",
-                                      "intent_missing", "intent_rejected", "intent_count"])
+                                      "intent_missing", "intent_rejected", "intent_count",
+                                      "invalid_before", "invalid_after", *INVALID_PLANNING])
 def test_tool_wave(monkeypatch, scenario):
     worker = uuid4()
     job = SimpleNamespace(id=uuid4(), workspace_id=uuid4(), actor_id=uuid4(), resource_id=uuid4(), fence=2)
@@ -39,7 +56,7 @@ def test_tool_wave(monkeypatch, scenario):
                               task="revision_report_optional_sha256" if flexible else task,
                               original="a", revised="b")
         intake = stored_intake(draft.submission().intake)
-    if scenario == "optional_denied":
+    if scenario in ("optional_denied", "optional_unknown"):
         intake["deliverables"][1].update(required=False, operation=dict(action="tool", tool="sha256", input="b"))
         intake["deliverables"].append(dict(id="tail", outcome="Count more", completion="Return count",
             required=False, after=["b"], operation=dict(action="tool", tool="text_stats", input="c")))
@@ -93,6 +110,9 @@ def test_tool_wave(monkeypatch, scenario):
     def respond(request):
         name = request.url.path.split("/")[-1]
         calls.append(name)
+        if scenario in INVALID_PLANNING and name == INVALID_PLANNING[scenario][0]:
+            reply = INVALID_PLANNING[scenario][1]
+            return httpx.Response(200, content=b"{") if reply is None else httpx.Response(200, json=reply)
         p = json.loads(request.content)
         plan = p.get("p_plan_id")
         row = dict(state="recorded", plan_id=plan)
@@ -132,6 +152,9 @@ def test_tool_wave(monkeypatch, scenario):
             denied = ((scenario in ("optional_denied", "hashes_denied") and p["p_capability_name"] == "sha256")
                       or (scenario == "revoked_before" and "bind_aai_attempt" in calls)
                       or (scenario == "revoked_after" and writes))
+            if ((scenario == "invalid_before" and "bind_aai_attempt" in calls)
+                    or (scenario == "invalid_after" and writes)):
+                return httpx.Response(200, json={"eligible": True, "reason": []})
             row.update(eligible=not denied)
         elif name == "record_delegation":
             assert p["p_child_steps"] == parents and p["p_parent_step_id"] == "line_diff"
@@ -149,7 +172,7 @@ def test_tool_wave(monkeypatch, scenario):
             if scenario == "hashes_denied":
                 assert p["p_context"]["actions"] == {"original_sha256": "permission", "revised_sha256": "permission"}
                 assert p["p_context"]["blocked"] == {}
-            if scenario == "revoked_before":
+            if scenario in ("revoked_before", "invalid_before"):
                 assert p["p_context"]["actions"] == {"a": "permission", "b": "permission"}
             row.update(trigger_id=str(uuid4()), trigger_type=p["p_trigger_type"])
         elif name == "manage_aai_capability_fence":
@@ -161,7 +184,7 @@ def test_tool_wave(monkeypatch, scenario):
             artifacts.append(p)
             row = dict(artifact_id=str(uuid4()), content_digest="b"*64, status="draft")
         elif name == "record_execution_step":
-            if scenario == "revoked_after":
+            if scenario in ("revoked_after", "invalid_after"):
                 # A sibling that never dispatched can still record its denial.
                 assert p["p_step_id"] not in markers and p["p_status"] == "failed"
                 assert p["p_error"] == "AAI_TOOL_DENIED"
@@ -194,6 +217,12 @@ def test_tool_wave(monkeypatch, scenario):
             rpc = AAIRPC(client, worker)
             return await make_aai_handler(client, {}, WorkerStore(rpc), worker, rpc)(job)
 
+    if scenario in INVALID_PLANNING:
+        with pytest.raises(JobFailure, match="AAI_PLAN_UNCONFIRMED") as caught:
+            asyncio.run(run())
+        assert not caught.value.retryable and calls[-1] == INVALID_PLANNING[scenario][0]
+        assert "bind_aai_attempt" not in calls and not markers and not writes and not receipts and not artifacts
+        return
     if scenario.startswith("intent_"):
         code = "AAI_PLAN_RPC_REJECTED" if scenario == "intent_rejected" else "AAI_PLAN_UNCONFIRMED"
         with pytest.raises(JobFailure, match=code) as caught:
@@ -201,12 +230,12 @@ def test_tool_wave(monkeypatch, scenario):
         assert not caught.value.retryable and calls[-1] == "record_intent_assessment"
         assert not markers and not writes and not receipts and not artifacts
         return
-    if scenario in ("lost_reply", "missing_draft", "wrong_counts", "revoked_after"):
+    if scenario in ("lost_reply", "missing_draft", "wrong_counts", "revoked_after", "invalid_after"):
         code = "AAI_DISPATCH_UNCONFIRMED" if scenario != "missing_draft" else "AAI_STEP_UNCONFIRMED"
         with pytest.raises(JobFailure, match=code) as caught:
             asyncio.run(run())
         assert not caught.value.retryable and not retries and not artifacts
-        if scenario == "revoked_after":
+        if scenario in ("revoked_after", "invalid_after"):
             assert 1 <= len(writes) == len(markers) <= 2
             assert set(writes) == markers.keys() and receipts.keys().isdisjoint(markers)
         else:
@@ -220,7 +249,7 @@ def test_tool_wave(monkeypatch, scenario):
     assert result["status"] == "executed" and result["execution"]["success"] is success
     assert len(writes) == len(markers) == {
         "hashes_allowed": 5, "hashes_denied": 3,
-        "before_write": 0, "partial": 1, "report": 3, "digests": 5, "revoked_before": 0, "optional_denied": 1,
+        "before_write": 0, "partial": 1, "report": 3, "digests": 5, "revoked_before": 0, "invalid_before": 0, "optional_denied": 1,
     }.get(scenario, 2)
     assert len(retries) == {"before_write": 2, "partial": 1}.get(scenario, 0)
     assert len(artifacts) == 1 and artifacts[0]["p_provenance"]["claim"] == binding

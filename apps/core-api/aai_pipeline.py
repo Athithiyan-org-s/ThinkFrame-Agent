@@ -275,6 +275,28 @@ class CapabilityRegistry:
         return matches
 
 
+class PlanReceiptError(Exception):
+    """The worker cannot confirm a planning decision or acknowledgement."""
+
+
+def capability_granted(reply: dict) -> bool:
+    """Only an explicit denial can remove an optional step from the plan."""
+    if (not isinstance(reply, dict) or type(reply.get("eligible")) is not bool
+            or not isinstance(reply.get("reason", ""), str)):
+        raise PlanReceiptError()
+    return reply["eligible"]
+
+
+def _validation_decision(reply: dict, flag: str, details: str) -> bool:
+    if not isinstance(reply, dict) or type(reply.get(flag)) is not bool:
+        raise PlanReceiptError()
+    problems = reply.get(details, [])
+    if (not isinstance(problems, list) or not all(isinstance(item, str) for item in problems)
+            or reply[flag] and problems):
+        raise PlanReceiptError()
+    return reply[flag]
+
+
 class PlanBuilder:
     """Builds structured plans from intent assessments."""
 
@@ -373,7 +395,7 @@ class PlanBuilder:
                 # failures must still stop planning. Eligibility is checked
                 # again at validation and dispatch for every runnable step.
                 grant = await self._integrations.evaluate_capability_eligibility(capability)
-                if grant.get("eligible") is False:
+                if not capability_granted(grant):
                     capability, source, reason = None, "unavailable", PERMISSION_UNAVAILABLE
             if capability is None:
                 unavailable.add(deliverable_id)
@@ -462,7 +484,7 @@ class PlanValidator:
 
         # Check for cycles
         cycle_result = await self._integrations.validate_dependency_graph(plan.steps)
-        if cycle_result.get("valid") is not True:
+        if not _validation_decision(cycle_result, "valid", "errors"):
             validation_results["valid"] = False
             validation_results["errors"].extend(cycle_result.get("errors") or ["Invalid plan dependencies"])
 
@@ -471,7 +493,7 @@ class PlanValidator:
             cap_name = step.get("capability")
             if cap_name:
                 eligibility = await self._integrations.evaluate_capability_eligibility(cap_name)
-                if eligibility.get("eligible") is not True:
+                if not capability_granted(eligibility):
                     validation_results["valid"] = False
                     validation_results["errors"].append(
                         f"Capability '{cap_name}' not eligible: {eligibility.get('reason', 'unknown')}"
@@ -488,15 +510,11 @@ class PlanValidator:
             "steps": plan.steps,
             "total_vram_mb": plan.total_estimated_vram_mb,
         })
-        if runtime_check.get("compatible") is not True:
+        if not _validation_decision(runtime_check, "compatible", "reasons"):
             validation_results["valid"] = False
-            validation_results["errors"].extend(runtime_check.get("reasons", []))
+            validation_results["errors"].extend(runtime_check.get("reasons") or ["Incompatible runtime"])
 
         return validation_results
-
-
-class PlanReceiptError(Exception):
-    """The worker cannot match a planning acknowledgement to its write."""
 
 
 class PlanPersistence:
