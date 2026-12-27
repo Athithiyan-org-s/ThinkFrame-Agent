@@ -2659,3 +2659,21 @@ cases with Tamil, emoji and quotation marks each returned version two from
 three concurrent saves of the same revision. Each next proposal confirmed
 the retained reference. No job started. Model availability and physical
 device acceptance remain open.
+
+## PR #90 · Evidence sizing and concurrent revision requests
+
+2026-12-27 · In Progress · AAI-02–04/06/08/09 · S2-03, S5-01/02, S7-01–04, S8-06
+
+Core checks the private text envelope separately from inference capacity
+and reports measured bytes in shared plan review. Only recognized database
+size errors and measured byte or token pressure can suggest omissions.
+The revision reader requires an exact matching request and revision
+before asking SQL to confirm a concurrent save without mutation.
+
+In isolated Core, PostgreSQL and PostgREST, a 1,395-byte input stayed
+intact while the text worker was offline. Emoji, escaped quotation marks
+and Tamil yielded revised inputs of 1,472, 1,474 and 1,474 bytes. Repeated
+parallel saves recovered one revision. Two complete chunks and two
+reviewed ranges each reached separate assignments without starting jobs.
+The Windows x64 desktop debug build cross-compiled. Launch on Windows,
+the named Rust listener, mobile builds and hosted acceptance remain open.

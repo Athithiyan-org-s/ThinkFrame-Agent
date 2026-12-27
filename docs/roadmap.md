@@ -1246,3 +1246,11 @@ In Progress · AAI-02/03/06/08/09 · Phases 08, 10–12, 14 and 20. Local
 evidence review can use a small range from a multibyte chunk whose
 full text exceeds the context budget. All five clients use the same
 proposal and confirmation path. [Scope](DATABASE_MIGRATIONS.md#verified-knowledge-excerpts).
+
+## 2026-12-27 · PR #90 · Evidence sizing before execution
+
+In Progress · AAI-02–04/06/08/09 · Phases 08, 10–12, 14 and 20.
+The five review surfaces show measured local prompt bytes even when
+text execution is unavailable. A busy worker alone no longer leads
+to an excerpt recommendation. Repeating an identical save can recover
+the committed version when a concurrent confirmation finishes first.

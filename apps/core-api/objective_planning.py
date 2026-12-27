@@ -823,6 +823,7 @@ def classify_blocker(reason):
                   "local_text_unavailable", "sandbox_unavailable"}:
         return "refresh_availability"
     if reason in {"operation_type_incompatible", "context_payload_exceeds_route_limit", "aggregate_output_exceeded",
+                  "evidence_payload_exceeds_route_limit",
                   "artifact_storage_ceiling_exceeded", "required_work_depends_on_optional_output",
                   "required_local_evidence_graph_missing", "hosted_specialist_budget_exceeded"}:
         return "revise_contract"
@@ -1112,6 +1113,22 @@ async def multi_stage_compaction(source_observations, max_stage_bytes=1050, max_
     return _evidence_stages(source_observations, max_stage_bytes, targets)[0]
 
 
+def measured_context_overflow(routes, input_ceiling):
+    """Offer omissions for measured input pressure, never just a busy worker."""
+    overflow = False
+    for route in routes:
+        count, limit, reserved = route.get("input_tokens"), route.get("context"), route.get("output_ceiling")
+        if type(count) is not int or count <= 0:
+            continue
+        if input_ceiling is not None and count > input_ceiling:
+            overflow = True
+        elif type(limit) is int and type(reserved) is int and limit > reserved > 0:
+            if count + reserved <= limit:
+                return False
+            overflow = True
+    return overflow
+
+
 async def propose_intake(upstream, headers, actor, workspace, root, version, intake: "Intake", answers):
     from gemini_chat_contracts import caller_allowed
     from hybrid_routes import RouteCommand, hosted_candidates, local_candidates, media_capabilities
@@ -1289,13 +1306,29 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
     if maximum + downstream > (intake.ceilings.local_output_tokens or 5120):
         blockers.append("aggregate_output_exceeded")
     measured_prompt, context_digest = prompt, None
-    if has_knowledge and not blockers:
+    # A missing local model does not prevent a private database preview.
+    # Keep all other planning gates and limit this fallback to text references.
+    offline_text_review = (blockers == ["local_text_unavailable"]
+                           and all(s.kind in ("document", "memory") for s in intake.sources)
+                           and not restriction_reason(capacity, "knowledge"))
+    review_ranges = False
+    if has_knowledge and (not blockers or offline_text_review):
         try:
             measured_prompt, context_digest = await knowledge_prompt(
                 upstream, headers, actor, workspace, root, version, prompt, grouped=grouped,
             )
-        except HTTPException:
-            blockers.append("exact_source_review_required")
+        except HTTPException as error:
+            # A bounded SQL envelope can reject the full payload before it
+            # is returned. Never shorten on permission, conflict or IO errors.
+            review_ranges = error.status_code == 413
+            blockers.append("evidence_payload_exceeds_route_limit" if review_ranges else "exact_source_review_required")
+        else:
+            plan["context_measurement"] = {
+                "scope": "coordinator" if grouped else "root",
+                "prompt_bytes": len(prompt.encode()), "input_bytes": len(measured_prompt.encode()),
+                "limit_bytes": 2000,
+            }
+            review_ranges = len(measured_prompt.encode()) > 2000
     if len(measured_prompt.encode()) > 2000:
         blockers.append("context_payload_exceeds_route_limit")
 
@@ -1392,10 +1425,10 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
                       else "unavailable")
     if not route_graph and any(item["state"] == "eligible" for item in hosted_routes):
         blockers = [reason for reason in blockers if reason not in {"no_eligible_local_route", "local_text_unavailable"}]
-    if has_knowledge and ("context_payload_exceeds_route_limit" in blockers or "exact_source_review_required" in blockers
+    if has_knowledge and (review_ranges or "context_payload_exceeds_route_limit" in blockers
                           or "no_eligible_local_route" in blockers):
         excerpts = [row for row in source_observations if row.get("suggestion")]
-        if excerpts:
+        if excerpts and (review_ranges or measured_context_overflow(routes, intake.ceilings.local_input_tokens)):
             plan["compaction"] = {"method": "utf8_prefix_review_v1", "requires_revision": True,
                                   "digest": compaction_digest(workspace, root, version, excerpts),
                                   "alternatives": ["select_exact_ranges", "review_smaller_source_groups"]}

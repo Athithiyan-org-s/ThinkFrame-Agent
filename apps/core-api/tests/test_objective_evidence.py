@@ -45,6 +45,7 @@ def service(monkeypatch):
         if name == "objective_intake":
             assert params["p_id"] == ROOT
             row = dict(SCOPE, intake=intake, state="ready_for_planning", cancelled_at=None, execution_authorized=False)
+            row.update(proof.get("live_intake", {}))
             if params["p_operation"] == "revise":
                 assert params["p_version"] == 2
                 row.update(intake=params["p_data"], version=3)
@@ -287,7 +288,7 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
 
     async def references(*args, **kwargs):
         ref = SimpleNamespace(content=content, content_digest=sha256(content.encode()).hexdigest(),
-                              created_at=datetime.fromisoformat(data["sources"][1]["version"]))
+                              created_at=datetime.fromisoformat(contract()["sources"][1]["version"]))
         return SimpleNamespace(documents=[ref], memories=[ref])
 
     async def candidates(body, actor, prompt, inventory, local):
@@ -411,6 +412,26 @@ def test_scoped_proposal_measures_only_coordinator_and_checks_capacity(monkeypat
                 planning.retained_compaction(WORKSPACE, ROOT, 3, split)
             data["deliverables"][3]["required"] = False
             assert not (await propose()).get("compaction", {}).get("groups")
+
+            # Worker availability alone must not cause omissions. The
+            # private database can still measure the full text for review.
+            monkeypatch.setattr(planning, "enabled", lambda: False)
+            data.update(instructions="Review the source", deliverables=[])
+            data["sources"] = data["sources"][:1]
+            content = "é" * 550
+            data["sources"][0]["digest"] = sha256(content.encode()).hexdigest()
+            expansion = "z" * 1200
+            available = await propose()
+            assert "local_text_unavailable" in available["blockers"]
+            assert "compaction" not in available
+            assert available["context_measurement"]["input_bytes"] == 1200 + len(data["instructions"])
+            assert any("References and formatting add 1200 bytes" in note for note in review_notes(available))
+            expansion = "z" * 2000
+            oversized = await propose()
+            assert "context_payload_exceeds_route_limit" in oversized["blockers"]
+            assert oversized["compaction"]["method"] == "utf8_prefix_review_v1"
+            assert not oversized["execution_authorized"]
+            assert expansion not in json.dumps(oversized, default=str)
     asyncio.run(check())
 
 
@@ -696,3 +717,77 @@ def test_suggested_prefix_fits_escaped_json_without_cutting_unicode(text, count)
         assert 0 < end < len(text)
         assert size(text[:end]) <= limit < size(text[:end + 1])
         assert suggestion == dict(start=0, end=end, digest=sha256(text[:end].encode()).hexdigest())
+
+
+def test_compaction_uses_measured_token_pressure_across_candidates():
+    from objective_planning import measured_context_overflow
+    full = dict(input_tokens=900, output_ceiling=128, context=1024)
+    fits = dict(full, input_tokens=896)
+    assert measured_context_overflow([full], None)
+    assert measured_context_overflow([fits], 895)
+    assert not measured_context_overflow([full, fits], None)
+    assert not measured_context_overflow([fits, full], 896)
+    assert not measured_context_overflow([{}, dict(full, input_tokens=True)], None)
+    assert not measured_context_overflow([dict(full, output_ceiling=1024)], None)
+
+
+@pytest.mark.parametrize("scope,prompt,total,expected", [
+    ("coordinator", 600, 600, "Assigned sources are measured separately"),
+    ("root", 100, 2000, "0 bytes remaining. References and formatting add 1900 bytes"),
+    ("root", 100, 2170, "170 bytes over limit"),
+    ("coordinator", 500, 600, None), ("root", 100, True, None), ("root", 400, 100, None),
+])
+def test_review_displays_only_consistent_prompt_sizes(scope, prompt, total, expected):
+    from objective_intake import review_notes
+    plan = dict(context_measurement=dict(scope=scope, prompt_bytes=prompt, input_bytes=total, limit_bytes=2000),
+                complexity=dict(input_bytes=total), context_digest=DIGEST)
+    lines = review_notes(plan)
+    if expected:
+        assert any(expected in line for line in lines)
+    else:
+        assert not lines
+    plan["context_digest"] = None
+    assert not review_notes(plan)
+
+
+@pytest.mark.parametrize("change", ["same", "foreign", "duplicate", "admitted", "missing"])
+def test_concurrent_evidence_save_requires_exact_receipt(compaction, change):
+    api, intake, proof, calls, command, _ = compaction
+    proof["saved"] = [dict(s, assigned_to=t) for s, t in zip(intake["sources"], ["work_1", "work_3"])]
+    receipt = dict(request_id=command["request_id"], previous_version=2, intake=intake, clarifications=[])
+    live = proof["live_intake"] = dict(version=3, intake_history=[receipt], intake=dict(intake, sources=proof["saved"]))
+    if change == "foreign":
+        receipt["request_id"] = str(uuid4())
+    elif change == "duplicate":
+        live["intake_history"].append(receipt)
+    elif change == "admitted":
+        live["execution"] = {"id": ROOT}
+    elif change == "missing":
+        live.pop("intake_history")
+    response = api.post(PATH, json=command)
+    checks = [params for name, params in calls if name == "objective_apply_compaction"]
+    if change == "same":
+        assert response.status_code == 200 and response.json()["version"] == 3
+        assert len(checks) == 1 and checks[0]["p_sources"] is None
+    else:
+        assert response.status_code == 409 and not checks
+
+
+@pytest.mark.parametrize("error,status", [
+    (b'{"code":"22023","message":"Evidence too large"}', 413),
+    (b'{"code":"22023","message":"Full evidence exceeds context limit"}', 413),
+    (b'{"code":"22023","message":"Invalid source range"}', 400),
+    (b'{"code":"42501","message":"Evidence too large"}', 400),
+    (b'{"code":"22023","message":"Evidence too large","message":"unknown"}', 400),
+    (b"private" * 300, 400), (b"private", 400), (b"[]", 400),
+])
+def test_knowledge_preview_classifies_only_confirmed_payload_limits(error, status):
+    async def check():
+        transport = httpx.MockTransport(lambda _: httpx.Response(400, content=error))
+        async with httpx.AsyncClient(base_url="https://example.test", transport=transport) as client:
+            for method in ("preview_objective_knowledge", "objective_intake"):
+                with pytest.raises(HTTPException) as exc:
+                    await rpc(client, {}, method, {}, dict)
+                assert exc.value.status_code == (status if method == "preview_objective_knowledge" else 400)
+                assert "private" not in exc.value.detail
+    asyncio.run(check())

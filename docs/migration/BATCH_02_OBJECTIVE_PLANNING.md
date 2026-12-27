@@ -1203,3 +1203,11 @@ counts before saving. A document or memory can be larger than the complete
 reference envelope when only the selected excerpt enters the prompt.
 The full revision, original digest and excerpt digest must still match.
 Saving a revision does not authorize inference.
+
+### 2026-12-27 · Input size and route availability
+
+Review the measured local text size separately from model availability.
+A root measurement includes its resolved references. Assigned sources
+stay out of the coordinator prompt. Review each local operation again
+once its dependencies are released. Reusing the same evidence revision
+request can confirm the saved version without another edit.

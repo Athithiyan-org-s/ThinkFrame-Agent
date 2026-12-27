@@ -660,9 +660,46 @@ OBJECTIVE_COMMAND = TypeAdapter(Annotated[
 ])
 
 
+async def reviewed_compaction_edit(upstream, headers, actor, body, proposal, stage, view):
+    from objective_planning import inspect_sources
+
+    if view.get("execution") or view.get("execution_authorized") is not False:
+        raise ValueError("Intake admitted")
+    if view["version"] == body.version + 1 and view["state"] in ("ready_for_planning", "clarification_required"):
+        # A concurrent save may finish between reading the plan and the
+        # intake. Null sources can only read the already committed receipt.
+        matches = [entry for entry in view.get("intake_history", [])
+                   if entry.get("previous_version") == body.version
+                   and entry.get("request_id") == str(body.request_id)]
+        if len(matches) == 1:
+            return None
+    if view["state"] != "ready_for_planning" or view["version"] != body.version:
+        raise ValueError("Intake changed")
+    intake = Intake.model_validate(view["intake"])
+    observed = await inspect_sources(upstream, headers, body.workspace_id, actor,
+                                     intake.sources, body.id, body.version)
+    if (observed != proposal["plan"]["sources"] or any(
+            item["state"] != "retained_exact_reference" for item in observed)):
+        raise ValueError("Source measurements changed")
+    sources = [item.model_dump(mode="json", exclude_none=True) for item in intake.sources]
+    if "groups" in stage:
+        targets = evidence_targets(intake, body.id)
+        for group in stage["groups"]:
+            if group["assigned_to"] not in targets:
+                raise ValueError("Output changed")
+            for position in group["positions"]:
+                sources[position - 1]["assigned_to"] = group["assigned_to"]
+    else:
+        for span in stage["ranges"]:
+            index = span["position"] - 1
+            sources[index]["excerpt"] = observed[index]["suggestion"]
+    expected = {**view["intake"], "sources": sources}
+    Intake.model_validate(expected)
+    return expected
+
+
 async def apply_compaction(upstream, headers, actor, body):
     """Recompute the reviewed, source-only edit. SQL fences the proposal and request at commit."""
-    from objective_planning import inspect_sources
     from workspace_entitlements import require_execution_entitlement
 
     if not body.confirmed:
@@ -685,29 +722,7 @@ async def apply_compaction(upstream, headers, actor, body):
                 **scope, "p_operation": "read", "p_data": None, "p_version": None, "p_request": None,
             }, dict)
             view = project(row, actor=actor, workspace=body.workspace_id, objective_id=body.id)
-            if (view["state"] != "ready_for_planning" or view["version"] != body.version or view.get("execution")
-                    or view.get("execution_authorized") is not False):
-                raise ValueError("Intake changed")
-            intake = Intake.model_validate(view["intake"])
-            observed = await inspect_sources(upstream, headers, body.workspace_id, actor,
-                                             intake.sources, body.id, body.version)
-            if (observed != proposal["plan"]["sources"] or any(
-                    item["state"] != "retained_exact_reference" for item in observed)):
-                raise ValueError("Source measurements changed")
-            sources = [item.model_dump(mode="json", exclude_none=True) for item in intake.sources]
-            if "groups" in stage:
-                targets = evidence_targets(intake, body.id)
-                for group in stage["groups"]:
-                    if group["assigned_to"] not in targets:
-                        raise ValueError("Output changed")
-                    for position in group["positions"]:
-                        sources[position - 1]["assigned_to"] = group["assigned_to"]
-            else:
-                for span in stage["ranges"]:
-                    index = span["position"] - 1
-                    sources[index]["excerpt"] = observed[index]["suggestion"]
-            expected = {**view["intake"], "sources": sources}
-            Intake.model_validate(expected)
+            expected = await reviewed_compaction_edit(upstream, headers, actor, body, proposal, stage, view)
     except (ValueError, KeyError, TypeError, IndexError, AttributeError):
         raise HTTPException(409, "Read the current objective and request a fresh evidence proposal") from None
 
@@ -916,6 +931,18 @@ def review_notes(plan):
             continue
         category = (plan.get("feasibility") or {}).get(blocker, "review_required")
         notes.append(f"{category.replace('_', ' ')} · {blocker.replace('_', ' ')}")
+    measurement = plan.get("context_measurement")
+    if isinstance(measurement, dict):
+        prompt, total = measurement.get("prompt_bytes"), measurement.get("input_bytes")
+        scope = measurement.get("scope")
+        if (type(total) is int and type(prompt) is int and 0 < prompt <= total
+                and measurement.get("limit_bytes") == 2000 and scope in ("root", "coordinator")
+                and total == (plan.get("complexity") or {}).get("input_bytes")
+                and plan.get("context_digest") and (scope != "coordinator" or total == prompt)):
+            evidence = ("Assigned sources are measured separately." if scope == "coordinator" else
+                        f"References and formatting add {total - prompt} bytes.")
+            room = (f"{2000 - total} bytes remaining" if total <= 2000 else f"{total - 2000} bytes over limit")
+            notes.append(f"Local {scope} input · {total} of 2000 bytes · {room}. {evidence}")
     if plan.get("continue_after_interpretation"):
         notes.append("Original instructions are restored before exact operation measurement. The 2,000-byte prompt limit includes all evidence.")
         if any(route.get("state") == "eligible" for route in plan.get("hosted_routes", [])):

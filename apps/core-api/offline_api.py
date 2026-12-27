@@ -51,6 +51,21 @@ _EXECUTION_RESPONSES = frozenset({
 })
 
 
+async def evidence_limit_reached(response):
+    """Classify only known private renderer limits. Never surface database error text."""
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        if len(body) + len(chunk) > 2048:
+            return False
+        body.extend(chunk)
+    try:
+        error = decode_execution_json(body)
+    except (ValueError, RecursionError):
+        return False
+    return (isinstance(error, dict) and error.get("code") == "22023"
+            and error.get("message") in ("Evidence too large", "Full evidence exceeds context limit"))
+
+
 async def rpc(upstream,headers,name,params,shape):
     if name not in RPC_NAMES:
         raise HTTPException(500,"Unavailable")
@@ -64,6 +79,8 @@ async def rpc(upstream,headers,name,params,shape):
                 if response.status_code==409:
                     raise HTTPException(409,"Request conflict")
                 if response.status_code==400:
+                    if name == "preview_objective_knowledge" and await evidence_limit_reached(response):
+                        raise HTTPException(413, "Local evidence exceeds the context budget")
                     raise HTTPException(400,"Invalid request")
                 raise HTTPException(503,"Offline service unavailable")
             body=bytearray()
