@@ -2696,3 +2696,13 @@ two full chunks. A third retained both reviewed excerpts through separate
 group assignment. No job started. The 378-migration rehearsal passed all
 six rollback groups. These figures exclude future dependency releases.
 Final joins, native devices, GPU workers and hosted acceptance remain open.
+
+2026-12-27 · In Progress · AAI-02–06/08/09 · S2-03, S5-01/02, S7-01–04, S8-06
+
+Core records fixed and minimum joined input sizes. It checks older reviews
+against their original fixed measurements and enforces the current lower
+bound at launch. Isolated checks covered the 2,000-byte boundary and
+multi-parent serialization. Local PostgreSQL and PostgREST rejected a
+1,962-byte fixed assignment requiring at least 59 more bytes. A reviewed
+revision reduced its minimum to 1,416 bytes, preserved the other 1,432-byte
+minimum and queued no work. Real release lengths remain unknown at planning.

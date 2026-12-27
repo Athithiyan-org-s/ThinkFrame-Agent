@@ -1262,3 +1262,11 @@ Explicit local source groups retain their assigned outputs while the worker
 is offline. Review shows the minimum size for each operation. Oversized
 groups block launch and can propose smaller ranges without shortening
 other groups. [Database scope](DATABASE_MIGRATIONS.md#assigned-evidence-measurements).
+
+## 2026-12-27 · PR #90 · Required dependency space
+
+In Progress · AAI-02–06/08/09 · Phases 08, 10–14, 17 and 20.
+Local assignment review now includes the smallest possible released
+input for every mandatory parent, including the planner for root work.
+All five clients receive the remaining space in the shared review notes.
+Actual excerpts still require an exact check before dispatch.

@@ -323,6 +323,16 @@ def base_model_payload(node, sources):
     }
 
 
+def minimum_join_bytes(node):
+    """Additional bytes over an empty sources array for a non-final operation."""
+    # require_released_join requires every parent, or the planner for a root.
+    # Each canonical UUID is 36 ASCII bytes and a nonblank excerpt needs at
+    # least one byte. Count the exact wire keys, quotes and array separators.
+    count = max(1, len(node["after"]))
+    frame = base_model_payload(node, [{"id": "", "excerpt": ""}])["sources"][0]
+    return count * (len(canonical(frame).encode()) + 36 + 1) + count - 1
+
+
 def model_prompt(body, node):
     """Use the exact released excerpts; never count a shortened, different prompt."""
     sources = dependency_sources(node)

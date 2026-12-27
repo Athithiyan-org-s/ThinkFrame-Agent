@@ -511,6 +511,13 @@ def specialist_input_sizes(groups, sources, route_graph):
     return measured
 
 
+def specialist_prompt_minimums(fixed, route_graph):
+    from graph_routing import minimum_join_bytes
+
+    return {node["id"]: fixed[node["id"]] + minimum_join_bytes(node)
+            for node in route_graph["tasks"] if node["id"] in fixed}
+
+
 async def knowledge_prompt(upstream, headers, actor, workspace, root, version, prompt, *, grouped=False):
     result = await rpc(upstream, headers, "preview_objective_knowledge", {
         "p_workspace": str(workspace), "p_id": str(root), "p_version": version, "p_prompt": prompt,
@@ -1361,7 +1368,9 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
                 upstream, headers, actor, workspace, root, version, prompt, grouped=grouped,
             )
             if groups is not None:
-                sizes = specialist_input_sizes(groups, intake.sources, route_graph)
+                fixed = specialist_input_sizes(groups, intake.sources, route_graph)
+                sizes = specialist_prompt_minimums(fixed, route_graph)
+                plan["specialist_fixed_bytes"] = fixed
                 plan["specialist_minimum_bytes"] = sizes
                 source_observations = scoped_range_suggestions(source_observations, sizes)
                 if any(size > 2000 for size in sizes.values()):
@@ -1629,10 +1638,16 @@ async def finalize_direct_route(upstream, headers, actor, body, intake_schema):
             grouped=grouped,
         )
         prior_sizes = binding["plan"].get("specialist_minimum_bytes")
-        if groups is not None or prior_sizes is not None:
-            sizes = specialist_input_sizes(groups, intake.sources, binding["plan"].get("route_graph"))
+        has_fixed = "specialist_fixed_bytes" in binding["plan"]
+        if groups is not None or prior_sizes is not None or has_fixed:
+            graph = binding["plan"].get("route_graph")
+            fixed = specialist_input_sizes(groups, intake.sources, graph)
+            sizes = specialist_prompt_minimums(fixed, graph)
+            # Older proposals stored only the fixed bytes as their lower bound.
             if (any(size > 2000 for size in sizes.values())
-                    or prior_sizes is not None and canonical(prior_sizes) != canonical(sizes)):
+                    or has_fixed and canonical(binding["plan"]["specialist_fixed_bytes"]) != canonical(fixed)
+                    or (has_fixed or prior_sizes is not None)
+                    and canonical(prior_sizes) != canonical(sizes if has_fixed else fixed)):
                 raise HTTPException(409, "Review the current specialist evidence sizes")
         if digest != binding["plan"].get("context_digest") or len(measured_prompt.encode()) > 2000:
             raise HTTPException(409, "The exact approved source context changed")

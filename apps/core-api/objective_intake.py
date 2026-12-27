@@ -953,7 +953,14 @@ def review_notes(plan):
             size = sizes[target]
             advice = ("Review a smaller group before running." if size > 2000 else
                       "Released dependencies still need space.")
-            notes.append(f"{target} · at least {size} of 2000 bytes before released inputs. {advice}")
+            fixed = plan.get("specialist_fixed_bytes")
+            if isinstance(fixed, dict) and type(fixed.get(target)) is int and 0 < fixed[target] < size:
+                advice = ("Review a smaller group before running." if size > 2000 else
+                          f"Longer excerpts can add up to {2000 - size} bytes. Actual releases are checked again.")
+                notes.append(f"{target} · at least {size} of 2000 bytes including a minimum of "
+                             f"{size - fixed[target]} bytes for dependencies. {advice}")
+            elif "specialist_fixed_bytes" not in plan:
+                notes.append(f"{target} · at least {size} of 2000 bytes before released inputs. {advice}")
     if plan.get("continue_after_interpretation"):
         notes.append("Original instructions are restored before exact operation measurement. The 2,000-byte prompt limit includes all evidence.")
         if any(route.get("state") == "eligible" for route in plan.get("hosted_routes", [])):
