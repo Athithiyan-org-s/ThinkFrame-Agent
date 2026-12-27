@@ -356,3 +356,12 @@ expiry instants, including optional grants. Legacy submissions also record
 the set present at admission. A grant issued or renewed later cannot expand
 that request. Reverting clients leaves the database dispatch guard intact.
 Pause dispatch if rolling back the worker. No hosted changes were made.
+
+## Optional tool recovery
+
+Stage `20261216019000_optional_tool_recovery.sql` after 18900. Deploy
+compatible Core readers first. The migration replaces only the private
+proposal function. It preserves previous links, forbids chains, and
+requires every copied step to lack a dispatch marker. Existing steps
+keep their original requirement flags. The new draft needs a separate
+save confirmation, permission review and queue confirmation.

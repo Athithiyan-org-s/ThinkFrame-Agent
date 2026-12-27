@@ -169,6 +169,7 @@ private fun ToolReviewControls(review: JSONObject?, version: Int, enabled: Boole
             Button({ openDraft(draft) }, enabled = enabled) { Text("Open recovery draft") }
         } else {
             Text("Unsent work · completed outputs stay on the original objective")
+            if (!offer.isNull("notice")) Text(offer.getString("notice"))
             val steps = offer.getJSONArray("steps")
             for (i in 0 until steps.length()) Text(steps.getString(i))
             Button({

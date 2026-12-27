@@ -519,7 +519,7 @@ it.each([
     state: 'ready_for_planning', version: 2, answers: {}, intake: { instructions: 'Compare', missing_inputs: [] } };
   const review = { capacity: 'Idle', owner: false, permissions: [], steps: [] };
   const action = operation === 'stop_tools' ? { request_id: id, request_version: 1 }
-    : operation === 'save_remaining' ? { remaining: { plan: id, digest, steps: ['count'] } }
+    : operation === 'save_remaining' ? { remaining: { plan: id, digest, steps: ['count'], notice: 'Required only in the new draft.' } }
     : { results: [{ id, plan: id, title: 'Report', answer: 'Done', status: 'draft', publishable: true, version: 1, digest }] };
   const fetcher = vi.fn()
     .mockResolvedValueOnce(Response.json(view))
@@ -527,12 +527,18 @@ it.each([
     .mockResolvedValueOnce(Response.json({ ...view, tool_review: { ...review, summary: 'Review', ...action } }))
     .mockResolvedValueOnce(new Response(null, { status: 409 }))
     .mockResolvedValueOnce(Response.json({ ...view, tool_review: { ...review, summary: 'Updated review' } }));
-  vi.stubGlobal('fetch', fetcher);
+  vi.stubGlobal('fetch', (url: string, request: RequestInit) => url === '/api/ai/worker-availability'
+    ? Promise.resolve(Response.json({}, { status: 503 })) : fetcher(url, request));
   vi.stubGlobal('confirm', vi.fn().mockReturnValue(true));
   render(<ObjectiveIntakePanel workspace={workspace} />);
+  fireEvent.click(screen.getByText('Plan an objective'));
   change(screen.getByLabelText('Saved objective ID'), id);
   fireEvent.click(screen.getByText('Read objective and history'));
   fireEvent.click(await screen.findByText('Review inputs, permissions and run status'));
+  if (operation === 'save_remaining') {
+    fireEvent.click(await screen.findByText('Review unsent work'));
+    expect(screen.getByText('Required only in the new draft.')).toBeVisible();
+  }
   fireEvent.click(await screen.findByText(label));
   expect(await screen.findByText(/Action unconfirmed/)).toBeInTheDocument();
   expect(screen.getByText('Updated review')).toBeInTheDocument();

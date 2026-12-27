@@ -251,7 +251,7 @@ private struct IntakeSnapshot: Decodable {
         let request_version: Int?
         struct Remaining: Decodable {
             let draft: UUID?
-            let overview: String?
+            let overview, notice: String?
             let plan, digest: String
             let steps: [String]?
         }
@@ -380,6 +380,7 @@ private struct ToolReviewControls: View {
                         Button("Open recovery draft") { openDraft(target) }
                     } else if let steps = offer.steps {
                         DisclosureGroup("Review unsent work") {
+                            if let notice = offer.notice { Text(verbatim: notice) }
                             ForEach(steps, id: \.self) { Text(verbatim: $0) }
                             Button("Save recovery draft") {
                                 decision = Decision(label: "Save these steps separately without running them",

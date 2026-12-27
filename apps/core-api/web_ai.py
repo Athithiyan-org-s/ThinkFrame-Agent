@@ -2308,7 +2308,10 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                         content += '<pre>' + e(offer['overview']) + '</pre>'
                     content += action(request, path, hidden('op', 'read') + hidden('id', offer['draft']), 'Open recovery draft')
                 else:
-                    content += '<h4>Unsent work</h4>' + ''.join('<pre>' + e(step) + '</pre>' for step in offer['steps'])
+                    content += '<h4>Unsent work</h4>'
+                    if offer.get('notice'):
+                        content += '<p>' + e(offer['notice']) + '</p>'
+                    content += ''.join('<pre>' + e(step) + '</pre>' for step in offer['steps'])
                     fields = (fields_for('save_remaining') + with_version + hidden('plan_id', offer['plan'])
                               + hidden('digest', offer['digest']) + confirm('Save these steps separately without running them'))
                     content += action(request, path, fields, 'Save recovery draft')

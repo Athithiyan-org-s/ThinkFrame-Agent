@@ -383,6 +383,7 @@ function objectiveIntake(){
           });
         }else if(offer){
           text(tools,"Unsent work · completed outputs stay on the original objective","h4");
+          if(offer.notice)text(tools,offer.notice);
           for(const step of offer.steps)text(tools,step,"pre");
           change("Save a separate draft without executing these steps","save_remaining",{plan_id:offer.plan,digest:offer.digest});
         }

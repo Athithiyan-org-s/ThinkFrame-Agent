@@ -1,6 +1,7 @@
 """Read-only review of an original objective and one separately confirmed successor."""
 import asyncio
 import json
+from hashlib import sha256
 from copy import deepcopy
 from uuid import uuid4
 
@@ -354,3 +355,54 @@ def test_pending_grant_impact_refreshes_in_both_reviews(records):
     snapshot["permissions"]["text_stats"] = "2099-01-01T00:00:00Z"
     assert not controls_for(records, CHILD)["activity"]["impact"]
     assert warning not in review(records)
+
+@pytest.mark.parametrize("changed", ["none", "lost_final", "cancelled", "bad_input", "changed_requirement"])
+def test_optional_only_recovery_has_separate_scope_and_requires_original_receipts(changed, monkeypatch):
+    draft = SaveToolDraft(workspace_id=SPACE, id=ROOT, operation="save_tool_draft",
+                          task="revision_report_optional_sha256", original="a\nb", revised="b c d")
+    first = stored_intake(draft.submission().intake)
+    second = deepcopy(first)
+    second["instructions"] = f"Complete the remaining local tool outputs from objective {ROOT}."
+    second["deliverables"] = second["deliverables"][2:4]
+    for output in second["deliverables"]:
+        output["required"] = True
+        monkeypatch.setitem(RESULTS, output["id"], {"sha256": sha256(output["operation"]["input"].encode()).hexdigest()})
+    records = {ROOT: run_records(ROOT, first, ["completed", "completed", "skipped", "skipped", "completed"]),
+               CHILD: run_records(CHILD, second, ["completed", "completed"])}
+    _, snapshot, artifacts = records[ROOT]
+    omitted = {"original_sha256": "permission", "revised_sha256": "permission"}
+    snapshot["recovery"].update(retained=["original","revised","line_diff"], actions=omitted, blocked={})
+    for step in snapshot["activity"]["steps"]:
+        if step["id"] in omitted:
+            step.update(tool=None, agent=None)
+    offer = snapshot["remaining"]
+    del offer["draft"]
+    offer["intake"] = second
+    if changed == "lost_final":
+        artifacts.pop()
+    if changed == "cancelled":
+        snapshot["request"]["cancel_requested"] = True
+    if changed in ("lost_final", "cancelled"):
+        assert "remaining" not in controls_for(records, ROOT)
+        return
+    if changed in ("bad_input", "changed_requirement"):
+        from fastapi import HTTPException
+        if changed == "bad_input":
+            second["deliverables"][0]["operation"]["input"] = "foreign"
+        else:
+            second["deliverables"][0]["required"] = False
+        with pytest.raises(HTTPException) as fault:
+            controls_for(records, ROOT)
+        assert fault.value.status_code == 502
+        return
+    preview = controls_for(records, ROOT)["remaining"]
+    assert "only in the new draft" in preview["notice"]
+    assert [json.loads(row)["id"] for row in preview["steps"]] == list(omitted)
+    assert all(json.loads(row)["required"] for row in preview["steps"])
+    assert not first["deliverables"][2]["required"]
+    del offer["intake"]
+    offer["draft"] = CHILD
+    overview = controls_for(records, ROOT)["remaining"]["overview"]
+    assert overview == controls_for(records, CHILD)["original"]["overview"]
+    assert "5 of 5 steps complete · 3 of 3 required" in overview and "5 tool dispatches" in overview
+    assert "LF-normalized UTF-8 text differs" in overview

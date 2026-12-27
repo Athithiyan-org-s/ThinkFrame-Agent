@@ -1225,3 +1225,10 @@ In Progress · Phases 10, 11, 13, 14, 20 and 21 · AAI-03–09.
 All five clients distinguish workspace grants from permissions available
 to a queued run. An owner can restrict work after submission. New and
 renewed permissions need separate review. [Upgrade order and scope](DATABASE_MIGRATIONS.md#queued-sandbox-permissions).
+
+## 2026-12-27 · PR #90 · Recovery of optional outputs
+
+In Progress · AAI-04–09 · Phases 10, 11, 13–15 and 20. A completed
+comparison can retain its counts and line changes while a separately
+reviewed draft recovers omitted digests. The two objectives share a
+read-only result view. [Database scope](DATABASE_MIGRATIONS.md#optional-tool-recovery).

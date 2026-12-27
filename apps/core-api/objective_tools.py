@@ -140,6 +140,8 @@ class Remaining(BaseModel, extra="forbid"):
         if (not residual or original.privacy != "local_only"
                 or any(step.marked != (step.id in retained) or not step.status for step in snapshot.activity.steps)):
             raise ValueError("Unexpected recovery steps")
+        if not any(item.required for item in residual):
+            residual = [item.model_copy(update={"required": True}) for item in residual]
         return original.model_copy(update={
             "instructions": f"{RECOVERY_PREFIX}{command.id}.",
             "deliverables": residual,
@@ -159,6 +161,10 @@ class Remaining(BaseModel, extra="forbid"):
         proposed = Intake.model_validate(self.intake)
         if proposed != self.expected_intake(command, snapshot, original) or tool_run_blocker(proposed):
             raise ValueError("Unexpected recovery steps")
+        optional = {item.id for item in original.deliverables if not item.required}
+        if all(item.id in optional for item in proposed.deliverables):
+            scope["notice"] = ("Required work is complete. The skipped optional outputs below will be required "
+                               "only in the new draft. Running it needs separate approval.")
         return {**scope, "steps": [canonical(d.model_dump(mode="json")) for d in proposed.deliverables]}
 
 
@@ -640,6 +646,10 @@ async def tool_controls(upstream, headers, actor, command):
             offer = snapshot.remaining
             if not offer or (offer.plan, offer.digest) != (command.plan_id, command.digest):
                 raise HTTPException(409, "Review the remaining work again")
+            if not offer.draft:
+                evidence = await reviewed_results(upstream, headers, actor, command, snapshot, steps)
+                if not evidence.linked:
+                    raise HTTPException(409, "Review the original results before saving remaining work")
             saved = await rpc(upstream, headers, "save_remaining_tool_work", {
                 **scope, "p_plan": str(offer.plan), "p_digest": offer.digest, "p_confirmed": True,
             }, Remaining)
@@ -744,6 +754,9 @@ async def tool_controls(upstream, headers, actor, command):
                 for item in controls.get("results", [])
             ):
                 raise HTTPException(409, "Refresh to confirm publication")
+        if remaining and not remaining.get("draft") and (not results or not results.linked):
+            controls.pop("remaining", None)
+            controls["summary"] += " · recovery draft unavailable until the original results can be confirmed"
         if (command.operation == "review_tools" and not remaining
                 and (not snapshot.activity or results is not None) and intake.instructions.startswith(RECOVERY_PREFIX)):
             try:

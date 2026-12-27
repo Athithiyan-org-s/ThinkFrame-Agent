@@ -2612,3 +2612,18 @@ per objective. Each produced one job and one publication receipt identity.
 A grant added after queueing no longer dispatched the optional hash.
 The harness used synthetic identities, fixed CPU/RAM evidence and Rust
 socket pairs. A named listener, hosted services and devices remain pending.
+
+## PR #90 · Unsent optional work
+
+2026-12-27 · In Progress · AAI-04–09 · S2-03, S5-01/02/05, S7-01–04, S8-06
+
+Migration 19000 and Core now agree on a separate draft for optional
+outputs that were never dispatched. A missing or disputed original
+synthesis blocks a new draft in Core. All five clients show the change
+in requirements before confirmation. A new run requires its own review.
+Isolated PostgreSQL, PostgREST, Python and paired Rust exchanges exercised
+a summary and a revision report. Three simultaneous saves per case
+returned one draft. Separate authorization produced two and five total
+dispatches respectively. Both review directions returned the same results.
+The isolated 375-migration rehearsal passed five rollback groups.
+Physical device checks and hosted acceptance remain open.

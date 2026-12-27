@@ -23,7 +23,7 @@ type Intake = {
     run_id?: string; live?: boolean;
     permission_review?: string[];
     original?: { id: string; overview: string };
-    remaining?: { plan: string; digest: string; draft?: string; overview?: string; steps?: string[] };
+    remaining?: { plan: string; digest: string; draft?: string; overview?: string; notice?: string; steps?: string[] };
     activity?: { plan: string; summary: string; usage: string; timing: string; impact?: string[]; performance?: string[]; steps: string[]; events: string[] };
     results?: { id: string; plan: string; title: string; status: string; answer: string; digest: string;
       version: number; publishable: boolean; receipt: string | null }[];
@@ -862,6 +862,7 @@ function ToolRunReview({ review, version, send, openDraft }: {
     </section> : <details>
       <summary>Review unsent work</summary>
       <p>Completed outputs stay on this objective. Saving a draft starts no work.</p>
+      {offer.notice && <p>{offer.notice}</p>}
       {offer.steps?.map(step => <pre key={step} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{step}</pre>)}
       <button type="button" onClick={() => change('Save only these steps for separate review?', 'save_remaining',
         { plan_id: offer.plan, digest: offer.digest })}>Save recovery draft</button>

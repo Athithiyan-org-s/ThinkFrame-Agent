@@ -1174,7 +1174,10 @@ steps overlap. Peak reported step VRAM covers one step at a time.
 
 When a confirmed attempt finishes with unsent work, **Save recovery draft**
 can create a separate objective. Its ID is recoverable on the original review.
-At least one required step must remain. The original must use local tools
+If only optional work remains, the review identifies it as required in the
+new draft. Saving starts no jobs. Confirm the inputs again before queueing.
+This also applies when a permission became available after the original
+queue decision. The original must use local tools
 without custom resource ceilings. Only unsent steps can move. Completed
 outputs remain on the original objective. A dispatched failure, missing
 outcome, expired deadline or earlier recovery draft blocks further copying.

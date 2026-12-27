@@ -75,6 +75,9 @@ def web(monkeypatch):
                           queue_notice='Outside this run when queued · <b>sha256</b>.',
                           dispatch_notice='Unconfirmed tool outcomes · <b>step</b>.',
                           remaining=dict(draft=NEW_RUN, overview='Recovery run · <b>example</b>'))
+            if state.get('optional_offer'):
+                review['remaining'] = dict(plan=RUN, digest='f'*64, steps=['hash'],
+                                           notice='Required only in the <b>new draft</b>.')
             if state.get('permission_preview'):
                 review = dict(summary='No saved tool run.', capacity='Idle', steps=[], permissions=[], owner=False,
                               permission_review=['Unavailable · <b>example</b>'], blocker='Permission required')
@@ -468,3 +471,14 @@ def test_owner_change_renders_escaped_scope_and_bound_digest(web):
     assert 'Optional · &lt;b&gt;hash&lt;/b&gt;' in response.text
     assert 'e'*64 in response.text
     assert [body['operation'] for method, _, _, body in calls if method == 'POST'] == ['review_tools', 'plans']
+
+
+def test_optional_recovery_draft_notice_is_visible_before_save(web):
+    client, calls, state = web
+    login(client)
+    state['optional_offer'] = True
+    response = post(client, BASE + '/intelligence/objectives', op='review_tools', id=RUN, version='1')
+    assert response.status_code == 200
+    assert response.text.index('Required only in the &lt;b&gt;new draft&lt;/b&gt;.') < response.text.index('Save recovery draft')
+    assert '<b>new draft</b>' not in response.text
+    assert all(body.get('operation') != 'save_remaining' for method, _, _, body in calls if method == 'POST')
