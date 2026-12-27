@@ -338,3 +338,19 @@ def test_success_cannot_coexist_with_an_unconfirmed_dispatch(records):
     legacy.request["execution_success"] = None
     legacy.check_evidence([])
     assert legacy.dispatch_notice().startswith("Some tool outcomes are unconfirmed.")
+
+
+def test_pending_grant_impact_refreshes_in_both_reviews(records):
+    _, snapshot, _ = records[CHILD]
+    snapshot["request"].update(job_state="running", execution_status=None, execution_success=None)
+    snapshot.update(timeline=[], dispatch_markers=0, recorded_steps=0, permissions={"line_diff": "2099-01-01T00:00:00Z"})
+    snapshot["activity"]["finished_at"] = None
+    for step in snapshot["activity"]["steps"]:
+        step.update(marked=False, status=None, duration_ms=None, tokens=None, vram_mb=None)
+    warning = "text_stats permission currently missing. Pending steps affected · revised, line_diff"
+    controls = controls_for(records, CHILD)
+    assert controls["activity"]["impact"] == [warning]
+    assert warning in controls["original"]["overview"] == review(records)
+    snapshot["permissions"]["text_stats"] = "2099-01-01T00:00:00Z"
+    assert not controls_for(records, CHILD)["activity"]["impact"]
+    assert warning not in review(records)

@@ -2567,3 +2567,14 @@ matching all step receipts. Preserve read-only results, block disputed
 recovery joins and retain support for confirmed optional omissions.
 Admission, revision, recovery and deliverable tests passed 123 cases
 using simulated storage. The SQL release check remains authoritative.
+
+## PR #90 · Live permission and timing evidence
+
+2026-12-27 · In Progress · S5-01, S5-02, S5-05 · AAI-04–09
+
+Trace missing grants through pending dependencies on each active read
+without inferring a failure or reclassifying previous dispatches. Suppress
+the warning on cancellation. Only report queue and assignment intervals
+for a unique, ordered queue-to-claim pair on the current attempt.
+Activity and recovery passed 57 tests. Core API passed 1,471 tests and
+34 subtests with eight skips. No migration or new authority.

@@ -108,3 +108,38 @@ def test_zero_duration_path_reaches_join_and_negative_clock_span_is_omitted():
     lines = activity.describe(request, 1, operations)["performance"]
     assert lines[0] == "Longest required path by summed step time · 0 ms · first → second"
     assert not any("Elapsed" in line for line in lines)
+
+
+def test_queue_timing_uses_only_current_claim_and_ignores_repeated_running_events():
+    from datetime import timedelta
+    from objective_activity import Transition
+
+    activity, request, operations = attempt([("first", [], None, True)])
+    activity.attempt = request["attempt"] = 2
+
+    def event(state, number, ms):
+        return Transition(state=state, attempt=number, at=activity.started_at + timedelta(milliseconds=ms))
+
+    activity.events = [event("queued", 0, -100), event("running", 1, -70), event("queued", 1, -50),
+                       event("running", 2, -15), event("running", 2, 10)]
+    assert activity.describe(request, 1, operations)["performance"][0] == (
+        "Attempt 2 · queued to claim 35 ms · claim to assignment 15 ms")
+    for events in (activity.events[3:], activity.events[2:4] * 2,
+                   [event("queued", 1, -10), event("running", 2, -15)],
+                   [event("queued", 1, -10), event("running", 2, 1)]):
+        activity.events = events
+        assert activity.queue_timing() == []
+
+
+def test_lost_grant_does_not_reclassify_dispatched_completed_or_failed_work():
+    activity, request, operations = attempt([
+        ("done", [], "completed", True), ("sent", [], "sent", True),
+        ("failed", [], "failed", True), ("blocked", ["failed"], None, True),
+        ("pending", ["done"], None, True), ("dependent", ["pending"], None, False),
+    ])
+    impact = activity.describe(request, 1, operations, active={})["impact"]
+    assert impact == ["failed failed. Required · blocked.",
+                      "text_stats permission currently missing. Pending steps affected · pending, dependent"]
+    assert activity.describe(request, 1, operations, active={"text_stats"})["impact"] == impact[:1]
+    request["cancel_requested"] = True
+    assert activity.describe(request, 1, operations, active={})["impact"] == impact[:1]

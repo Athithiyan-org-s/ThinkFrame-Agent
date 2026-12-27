@@ -57,6 +57,26 @@ def dependency_impact(steps: list[Step]) -> list[str]:
     return messages
 
 
+def pending_permissions(steps: list[Step], active) -> list[str]:
+    """Trace current grant gaps only through work still waiting for dispatch."""
+    pending = {}
+    affected = {}
+    for step in steps:
+        if step.status == "completed" or step.marked and step.status is None:
+            # A marker is not a success. Its outcome is covered separately
+            # and the current grant cannot explain an earlier dispatch.
+            pending[step.id] = set()
+        elif step.status is None and step.tool and all(parent in pending for parent in step.after):
+            missing = set().union(*(pending[parent] for parent in step.after))
+            if step.tool not in active:
+                missing.add(step.tool)
+            pending[step.id] = missing
+            for tool in sorted(missing):
+                affected.setdefault(tool, []).append(step.id)
+    return [f"{tool} permission currently missing. Pending steps affected · " + ", ".join(keys)
+            for tool, keys in affected.items()]
+
+
 def performance(steps: list[Step], started_at: AwareDatetime, finished_at: AwareDatetime | None) -> list[str]:
     """Summarize a validated attempt without inferring overlap from summed durations."""
     lines = []
@@ -111,7 +131,22 @@ class Activity(BaseModel, extra="forbid"):
     steps: list[Step] = Field(min_length=1, max_length=12)
     events: list[Transition] = Field(max_length=20)
 
-    def describe(self, request, current_version, operations):
+    def queue_timing(self):
+        # A claim increments the attempt. Other running events can be
+        # cancellation or effect barriers, so never use them as claims.
+        pairs = [(a, b) for a, b in zip(self.events, self.events[1:])
+                 if a.state == "queued" and b.state == "running"
+                 and a.attempt == self.attempt - 1 and b.attempt == self.attempt]
+        if len(pairs) != 1:
+            return []
+        queued, claimed = pairs[0]
+        if not queued.at <= claimed.at <= self.started_at:
+            return []
+        unit = timedelta(milliseconds=1)
+        return [f"Attempt {self.attempt} · queued to claim {(claimed.at - queued.at) // unit} ms"
+                f" · claim to assignment {(self.started_at - claimed.at) // unit} ms"]
+
+    def describe(self, request, current_version, operations, *, active=None):
         if (not request or (str(self.job_id), self.version, self.attempt) !=
                 (request.get("job_id"), request.get("objective_version"), request.get("attempt"))
                 or self.started_at >= self.deadline
@@ -175,6 +210,9 @@ class Activity(BaseModel, extra="forbid"):
             raise ValueError("Missing required work")
         if request.get("execution_success") is True and any(s.status != "completed" for s in self.steps):
             raise ValueError("Missing successful receipt")
+        impact = dependency_impact(self.steps)
+        if live and active is not None:
+            impact.extend(pending_permissions(self.steps, active))
         return {
             "plan": str(self.plan_id),
             "summary": (f"Attempt {self.attempt} · {len(agents)} assigned agents · up to {self.width} concurrent · "
@@ -187,7 +225,7 @@ class Activity(BaseModel, extra="forbid"):
             "timing": f"Started {self.started_at.isoformat()} · " + (
                 f"finished {self.finished_at.isoformat()}" if self.finished_at else f"deadline {self.deadline.isoformat()}"),
             "steps": lines,
-            "impact": dependency_impact(self.steps),
-            "performance": performance(self.steps, self.started_at, self.finished_at),
+            "impact": impact,
+            "performance": self.queue_timing() + performance(self.steps, self.started_at, self.finished_at),
             "events": [f"{e.at.isoformat()} · attempt {e.attempt} · {e.state.replace('_', ' ')}" for e in self.events],
         }

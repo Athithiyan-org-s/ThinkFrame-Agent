@@ -318,7 +318,7 @@ def recovery_progress(snapshot, results, child, expected, pending, current):
     if current.activity:
         if current.activity.plan_id == snapshot.activity.plan_id:
             raise ValueError("Repeated recovery plan")
-        report = current.activity.describe(request, child.version, pending)
+        report = current.activity.describe(request, child.version, pending, active=current.active_permissions())
         notes.extend([report["summary"], *report["steps"], *report["impact"], report["usage"]])
     if current.recovery:
         current.recovery.describe(request, child.version, expected)
@@ -561,7 +561,8 @@ async def tool_controls(upstream, headers, actor, command):
             cancellable = bool(revision and (request["status"] == "pending" or
                                request.get("job_state") in ("running", "queued")
                                and request.get("cancel_requested") is False))
-        activity = snapshot.activity.describe(request, command.version, steps) if snapshot.activity else None
+        activity = (snapshot.activity.describe(request, command.version, steps, active=snapshot.active_permissions())
+                    if snapshot.activity else None)
         recovery = snapshot.recovery.describe(request, command.version, intake) if snapshot.recovery else None
         remaining = snapshot.remaining.review(command, snapshot, intake) if snapshot.remaining else None
         return snapshot, summary, cancellable, activity, recovery, remaining

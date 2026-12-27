@@ -52,6 +52,11 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Live tool review.** Active attempts and
+linked recovery reviews show which pending steps lack a current grant.
+The activity view separates queue wait from assignment time when both
+transitions are available for the same attempt.
+
 **2026-12-27 · In Progress · AAI-06–09.** Tool reviews keep readable
 results when cancellation or contradictory completion records prevent
 publication. The API rejects stale publication before the write.
