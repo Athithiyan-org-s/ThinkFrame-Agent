@@ -31,7 +31,7 @@ INVALID_PLANNING = {
 }
 
 
-@pytest.mark.parametrize("scenario", ["success", "before_write", "lost_reply", "partial", "text", "interpret",
+@pytest.mark.parametrize("scenario", ["success", "before_write", "lost_reply", "duplicate_outcome", "wrong_error", "partial", "text", "interpret",
                                       "report", "blocked", "missing_draft", "wrong_counts", "digests",
                                       "optional_denied", "revoked_before", "revoked_after",
                                       "hashes_allowed", "hashes_denied", "intent_foreign", "intent_invalid",
@@ -128,6 +128,10 @@ def run_wave(monkeypatch, scenario, *, live):
             elif scenario == "blocked" and request["input"] == "a":
                 data, error = None, "INVALID_INPUT"
             reply = json.dumps(dict(invocation_id=request["invocation_id"], error=error, data=data)).encode()
+            if scenario == "duplicate_outcome":
+                reply = b'{"error":"INVALID_INPUT",' + reply[1:]
+            if scenario == "wrong_error":
+                reply = json.dumps(dict(invocation_id=request["invocation_id"], error="INVALID_JSON", data=None)).encode()
             reader.feed_data(len(reply).to_bytes(4, "big") + reply)
 
         return reader, SimpleNamespace(write=write, drain=lambda: asyncio.sleep(0),
@@ -261,7 +265,7 @@ def run_wave(monkeypatch, scenario, *, live):
         assert not caught.value.retryable and calls[-1] == "record_intent_assessment"
         assert not markers and not writes and not receipts and not artifacts
         return
-    if scenario in ("lost_reply", "missing_draft", "wrong_counts", "revoked_after", "invalid_after"):
+    if scenario in ("lost_reply", "duplicate_outcome", "wrong_error", "missing_draft", "wrong_counts", "revoked_after", "invalid_after"):
         code = "AAI_DISPATCH_UNCONFIRMED" if scenario != "missing_draft" else "AAI_STEP_UNCONFIRMED"
         with pytest.raises(JobFailure, match=code) as caught:
             asyncio.run(run())

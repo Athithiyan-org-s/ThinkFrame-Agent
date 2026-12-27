@@ -74,3 +74,53 @@ def test_checkpoint_checks_literal_and_derived_input_without_executing():
     for change in (dict(count=dict(snapshot["count"], words=2)), dict(digest=dict(sha256="0"*64))):
         with pytest.raises(JobFailure, match="INVALID_WORKFLOW_OUTPUT"):
             restore(context, {**snapshot, **change})
+
+
+def test_json_fields_match_original_and_derived_inputs():
+    context = WorkflowContext(id=uuid4(), workspace_id=uuid4(), actor_id=uuid4(), plan=[
+        dict(id="list", tool="json_keys", input='{"β":0,"a":1}'),
+        dict(id="next", tool="json_keys", from_node="list"),
+    ])
+    snapshot = {"list": {"keys": ["a", "β"]}, "next": {"keys": ["keys"]}}
+    assert restore(context, snapshot) == snapshot
+    for key, fields in [("list", ["β", "a"]), ("list", ["a", "a"]), ("next", ["wrong"])]:
+        with pytest.raises(JobFailure, match="INVALID_WORKFLOW_OUTPUT"):
+            restore(context, {**snapshot, key: {"keys": fields}})
+
+
+def test_media_fields_require_the_same_sample_and_header():
+    sample = bytes.fromhex("00000010667479706d70343200000000")
+    receipt = dict(bytes=len(sample), sha256=sha256(sample).hexdigest(),
+                   metadata={"format": "mp4-container", "major_brand": "mp42"})
+    assert verify_tool_result("media_info", receipt, sample.hex()) == []
+    for change in (dict(bytes=12), dict(sha256="0"*64),
+                   dict(metadata=dict(receipt["metadata"], major_brand="isom"))):
+        with pytest.raises(ValueError):
+            verify_tool_result("media_info", {**receipt, **change}, sample.hex())
+
+
+def test_png_header_dimensions_are_bound_to_input():
+    sample = bytes.fromhex("89504e470d0a1a0a0000000d494844520000001000000020080600000000000000")
+    receipt = dict(bytes=len(sample), sha256=sha256(sample).hexdigest(),
+                   metadata={"format": "png", "width": 16, "height": 32})
+    assert verify_tool_result("media_info", receipt, sample.hex()) == []
+    with pytest.raises(ValueError):
+        verify_tool_result("media_info", {**receipt, "metadata": dict(receipt["metadata"], width=1)}, sample.hex())
+
+
+def test_render_receipt_checks_design_palette():
+    import json
+
+    design = dict(kind="graphic", palette=[[0, 0, 0], [4, 8, 12]],
+                  shapes=[dict(kind="box", x=0, y=0, w=1, h=1, color=1)])
+    raw = bytearray(62 + 16384)
+    raw[:6] = b"BM" + len(raw).to_bytes(4, "little")
+    raw[10:30] = bytes.fromhex("3e00000028000000800000008000000001000800")
+    raw[46] = 2
+    raw[58:61] = bytes([12, 8, 4])
+    raw[-128] = 1
+    data = dict(mime="image/bmp", bytes=len(raw), hex=raw.hex(), sha256=sha256(raw).hexdigest())
+    assert verify_tool_result("render_media", data, json.dumps(design)) == []
+    design["palette"][1][0] = 9
+    with pytest.raises(ValueError):
+        verify_tool_result("render_media", data, json.dumps(design))

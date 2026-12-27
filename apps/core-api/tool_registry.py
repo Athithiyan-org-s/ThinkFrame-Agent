@@ -8,7 +8,8 @@ from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
-from media_render_contracts import validate_artifact
+from catalog_support import decode_catalog_json
+from media_render_contracts import DESIGN, validate_artifact
 from text_evidence import check_text_receipt
 
 SOCKET = "/run/thinkframe/tools/tool.sock"
@@ -60,6 +61,26 @@ class ToolResult(BaseModel):
     error: str | None
 
 
+def _checked_reply(frame: bytes, request: ToolRequest) -> ToolResult:
+    # The same field cannot be both a failure and a success. Check duplicate
+    # names (including nested names) before model validation can erase them.
+    raw = decode_catalog_json(frame)
+    if not isinstance(raw, dict) or raw.get("invocation_id") != str(request.invocation_id):
+        raise ValueError("Invalid invocation binding")
+    result = ToolResult.model_validate(raw)
+    if (result.error is None) == (result.data is None):
+        raise ValueError("Invalid tool outcome")
+    if result.error is None:
+        verify_tool_result(request.name, result.data, request.input)
+    elif result.error not in {"INVALID_INPUT", "TOOL_NOT_ALLOWED"} and result.error not in {
+        "json_keys": {"INVALID_JSON", "JSON_OBJECT_REQUIRED", "JSON_KEYS_EXCEED_BOUND"},
+        "media_info": {"INVALID_MEDIA_SAMPLE"},
+        "render_media": {"INVALID_MEDIA_DESIGN"},
+    }.get(request.name, ()):
+        raise ValueError("Invalid tool error")
+    return result
+
+
 class ToolUnavailable(Exception):
     pass
 
@@ -109,23 +130,14 @@ class ToolRegistry:
                 length = int.from_bytes(await reader.readexactly(4), "big")
                 if not 1 <= length <= MAX_FRAME:
                     raise ValueError("Invalid frame")
-                result = ToolResult.model_validate_json(await reader.readexactly(length))
-                if result.invocation_id != request.invocation_id or (result.error is None) == (result.data is None):
-                    raise ValueError("Invalid invocation binding")
-                if result.error:
-                    if result.error not in {"INVALID_INPUT", "INVALID_JSON", "JSON_OBJECT_REQUIRED",
-                                            "JSON_KEYS_EXCEED_BOUND", "TOOL_NOT_ALLOWED", "INVALID_MEDIA_SAMPLE","INVALID_MEDIA_DESIGN"}:
-                        raise ValueError("Invalid tool error")
-                else:
-                    data = result.data
-                    verify_tool_result(request.name, data, request.input)
+                result = _checked_reply(await reader.readexactly(length), request)
                 # A validated response is accounting evidence even if the
                 # following authorization check prevents its publication.
                 if on_response is not None:
                     on_response()
                 await authorize(request.workspace_id)
                 return result
-            except (OSError, ValueError, asyncio.IncompleteReadError):
+            except (OSError, ValueError, RecursionError, asyncio.IncompleteReadError):
                 raise ToolUnavailable("TOOL_UNAVAILABLE") from None
             finally:
                 if writer is not None:
@@ -163,12 +175,58 @@ def valid_media_result(data: dict) -> bool:
     )
 
 
+def _check_media_sample(source: str, data: dict) -> None:
+    if not re.fullmatch(r"(?:[a-fA-F0-9]{2}){8,4096}", source):
+        raise ValueError("Invalid media sample")
+    raw = bytes.fromhex(source)
+    if len(raw) != data["bytes"] or sha256(raw).hexdigest() != data["sha256"]:
+        raise ValueError("Media sample changed")
+    info = data["metadata"]
+    if info["format"] == "png":
+        valid = (len(raw) >= 33 and raw[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+                 and info["width"] == int.from_bytes(raw[16:20], "big")
+                 and info["height"] == int.from_bytes(raw[20:24], "big"))
+    elif info["format"] == "mp4-container":
+        size = int.from_bytes(raw[:4], "big")
+        valid = (16 <= size <= len(raw) and size % 4 == 0 and raw[4:8] == b"ftyp"
+                 and raw[8:12] == info["major_brand"].encode())
+    else:
+        valid = (raw[:4] == b"RIFF" and raw[8:12] == b"WAVE"
+                 and int.from_bytes(raw[4:8], "little") + 8 == len(raw)
+                 and info["duration_ms"] == info["frames"] * 1000 // info["sample_rate"]
+                 and info["bits_per_sample"] in (8, 16, 24, 32)
+                 and info["rms_per_mille"] <= info["peak_per_mille"])
+    if not valid:
+        raise ValueError("Inconsistent media header")
+
+
 def verify_tool_result(name: ToolName, data: object, source: str) -> list[str]:
     """Check the wire shape before comparing values (bool equals int in Python)."""
     if not valid_tool_result(name, data):
         raise ValueError("Invalid tool result")
     if name in ("text_stats", "sha256", "line_diff"):
         return check_text_receipt(name, source, data)
+    if name in ("json_keys", "media_info", "render_media"):
+        if not isinstance(source, str) or len(source.encode()) > CAPABILITIES[name].input_bytes:
+            raise ValueError("Invalid tool input")
+    if name == "json_keys":
+        try:
+            value = decode_catalog_json(source.encode())
+        except RecursionError:
+            raise ValueError("JSON nesting limit exceeded") from None
+        if not isinstance(value, dict) or data["keys"] != sorted(value):
+            raise ValueError("Unconfirmed JSON fields")
+    elif name == "media_info":
+        _check_media_sample(source, data)
+    elif name == "render_media":
+        design = DESIGN.validate_json(source)
+        if design.kind == "graphic":
+            palette = b"".join(bytes((b, g, r, 0)) for r, g, b in design.palette)
+            if (data["mime"] != "image/bmp" or data["bytes"] != 54 + len(palette) + 16384
+                    or not bytes.fromhex(data["hex"])[54:].startswith(palette)):
+                raise ValueError("Unconfirmed image palette")
+        elif data["mime"] != "audio/wav" or data["bytes"] != 44 + design.duration_ms * 8:
+            raise ValueError("Unconfirmed audio duration")
     return []
 
 

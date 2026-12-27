@@ -2456,3 +2456,21 @@ Rust over connected Unix socket pairs, including probes. SQL and capacity
 were simulated. To repeat against a dedicated named sandbox, run
 `THINKFRAME_TEST_SANDBOX=true python -m pytest -q tests/test_aai_tool_wave.py -k live_rust`
 in apps/core-api. Container restart and hosted acceptance remain open.
+
+## PR #90 · Workflow results
+
+2026-12-27 · In Progress · S4-03, S5-02, S5-06 · AAI-06–09
+
+Reject duplicate reply fields, mismatched invocation IDs and errors from
+unrelated tools before recording a result. When a marker already exists,
+an ambiguous reply remains unconfirmed. Check JSON keys against the
+literal or derived source and compare inspected media with its byte count,
+digest and header. Rendered graphics must match the requested palette and
+audio must match the duration. These checks do not reconstruct every pixel
+or audio sample.
+
+The local suite passed 1,432 cases and 34 subtests with six skips. The
+expanded evidence file then passed 14 cases. Five worker scenarios passed
+against the compiled Rust exchange over paired sockets with simulated SQL
+and capacity. Additional direct exchanges covered JSON, MP4, PNG, PCM WAV
+and a rendered graphic. Named listener and hosted acceptance remain open.

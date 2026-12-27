@@ -45,6 +45,10 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Workflow results.** The worker rejects
+ambiguous tool replies and checks JSON fields and media details against
+the input on restoration. See [verification limits](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--workflow-results).
+
 **2026-12-27 · In Progress · Rust sandbox recovery.** Local tool
 containers can restart after a crash. The listener checks ownership,
 exclusivity and the previous socket before rebinding. See [worker
