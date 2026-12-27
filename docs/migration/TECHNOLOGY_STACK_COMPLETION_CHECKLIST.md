@@ -2819,3 +2819,19 @@ Isolated API checks covered 1,999, 2,000 and 2,001 bytes, Unicode, escaped
 characters, partial results, continuation and up to fourteen sources.
 Next.js and compatibility view checks retained cancellation. No migration
 or provider call. Device, GPU and full deployment acceptance remain open.
+
+## PR #90 · Review smaller final inputs
+
+2026-12-28 · In Progress · AAI-02–09 · S2-03, S5-01/02, S7-01–04, S8-06
+
+Core compares serialized costs with 240 plain ASCII bytes per release
+and offers the smallest prefix of terminal branches that fits a single
+summary and final synthesis. The five intake screens use the existing
+revision contract. Earlier approvals cannot start the revised plan.
+Extra context and non-ASCII releases still need exact measurement.
+
+Local PostgreSQL and PostgREST preserved all original steps across
+six to nine parallel tool results. Replays kept one revision and created
+no jobs. Core and web suites, client interaction checks, TypeScript and
+the Windows desktop build passed. Swift and Kotlin were parsed only.
+No eligible local model was present for live inference.

@@ -281,6 +281,8 @@ private struct IntakeSnapshot: Decodable {
     let release_notes: [ReleaseNote]?
     let release_notice: String?
     let shortlist_options: [[String: String]]?
+    struct SummaryRevision: Decodable { let description, contract: String }
+    let summary_revision: SummaryRevision?
     let shortlist_notice, shortlist_revision: String?
     let reference_notice: String?
     let can_interpret, can_continue_interpretation: Bool?
@@ -668,6 +670,15 @@ struct ObjectiveIntake: View {
                                     }
                                 }
                             }.disabled(revisionText != retainedContract || answers.values.contains { !$0.isEmpty })
+                        }
+                        if let summary = view.summary_revision {
+                            Text("Reduce the final input").font(.headline)
+                            Text(verbatim: summary.description)
+                            Button("Save summary step for review") {
+                                guard let draft = try? JSONSerialization.jsonObject(with: Data(summary.contract.utf8)) as? [String: Any]
+                                else { notice = "Reload this objective before revising."; return }
+                                send("revise", ["version": version, "intake": draft, "request_id": UUID().uuidString.lowercased()])
+                            }.disabled(pending != nil || revisionText != retainedContract || answers.values.contains { !$0.isEmpty })
                         }
                         if let raw = view.shortlist_revision {
                             Button("Attach shortlisted answers as a new revision") {

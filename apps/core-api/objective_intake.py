@@ -18,7 +18,7 @@ from objective_assessment import EXTRACTION_KINDS, extraction_domains, followup_
 from objective_candidates import candidate_scope, read_candidates, review_candidates, turn_choices
 from objective_planning import (
     assigned_evidence_fits, conditional_evidence_safe, evidence_targets, finalize_direct_route,
-    propose_intake, retained_compaction,
+    propose_intake, retained_compaction, summary_revision,
 )
 from objective_usage import attach_usage
 from objective_tools import PermitTool, PublishToolResult, QueueTools, ReviewTools, SaveRemaining, StopTools, tool_controls
@@ -1343,7 +1343,7 @@ def project(row, *, actor, workspace, objective_id):
     ):
         raise HTTPException(502, "Objective response scope changed")
     row = {k: v for k, v in row.items() if k not in ("sandbox_output", "sandbox_notice", "synthesis_output", "synthesis_notice",
-                                                        "studio_copy", "studio_notice")}
+                                                        "studio_copy", "studio_notice", "summary_revision")}
     raw = row.get("intake")
     if raw is None:
         return row
@@ -1358,6 +1358,8 @@ def project(row, *, actor, workspace, objective_id):
                 and not row.get("execution") and type(row.get("version")) is int and 1 <= row["version"] < 15
                 and isinstance(history, list) and len(history) < 6)
     targets = evidence_targets(intake, objective_id) if editable else {}
+    summary = (summary_revision(intake, objective_id)
+               if editable and row["state"] == "ready_for_planning" and not row.get("answers") else None)
     review = {
         "targets": [{"id": key, "label": value} for key, value in targets.items()],
         "sources": [{"label": ("Sampled " if s.kind == "video_extraction" else "") + f"{s.kind} · {s.id}" + (f" · chunk {s.ordinal}" if s.ordinal is not None else "")
@@ -1365,6 +1367,7 @@ def project(row, *, actor, workspace, objective_id):
     } if targets else None
     return {**row, "assessment": asdict(assessment),
             **({"evidence_review": review} if review else {}),
+            **({"summary_revision": summary} if summary else {}),
             **({"previous_answers": suggestions} if suggestions else {}),
             "tool_run_blocker": tool_run_blocker(intake),
             "can_continue_interpretation": not intake.exclusions,

@@ -182,6 +182,72 @@ def reviewed_operations(plan, intake, maximum, knowledge_ready, tools_ready, fam
     return validate_plan({"version": 1, "tasks": nodes})
 
 
+def summary_revision(intake: "Intake", root: UUID):
+    """Offer one explicit local reduction only if both resulting joins fit the review scenario."""
+    from graph_routing import MODEL_INPUT_BYTES, projected_join_bytes
+    from objective_intake import Intake, stored_intake
+
+    items = intake.deliverables
+    if (not 7 <= len(items) < 12 or intake.privacy != "local_only" or intake.interpretation_only
+            or intake.sources or intake.missing_inputs or intake.exclusions or intake.constraints
+            or intake.conversation_anchor or intake.ceilings.cpu_millis or intake.ceilings.gpu_millis
+            or intake.deadline and (intake.deadline - datetime.now(timezone.utc)).total_seconds() < 30
+            or not any(d.operation or knowledge_query(d.outcome) for d in items)
+            or any(not d.required or d.hosted_model
+                   or d.operation and d.operation.action != "tool" for d in items)):
+        return None
+
+    def graph_for(contract):
+        plan = plan_tasks(contract, root, can_delegate=True)
+        if plan["strategy"] == "direct":
+            return None
+        # Check structural fit only. Fresh proposals still discover permissions and capacity.
+        return reviewed_operations(plan, contract, output_ceiling(plan, contract), True, True, set())
+
+    try:
+        original = graph_for(intake)
+        if not original:
+            return None
+        final = original["tasks"][-1]
+        before = projected_join_bytes(final)
+        if before <= MODEL_INPUT_BYTES:
+            return None
+        labels = {f"work_{i}": item.id for i, item in enumerate(items)}
+        name = "join_summary"
+        while name in labels.values():
+            name += "_"
+        # Preserve the most direct evidence possible. Replace only a contiguous
+        # prefix of terminal branches and leave all original operations intact.
+        for count in range(2, min(8, len(final["after"])) + 1):
+            parents = [labels[key] for key in final["after"][:count]]
+            step = {"id": name, "after": parents, "required": True,
+                    "outcome": "Summarize the released findings.",
+                    "completion": "Cite each source and flag gaps or conflicts."}
+            raw = intake.model_dump(mode="json")
+            raw["deliverables"].append(step)
+            revised = Intake.model_validate(raw)
+            graph = graph_for(revised)
+            if not graph or graph["tasks"][:-2] != original["tasks"][:-1]:
+                return None
+            summary, finish = graph["tasks"][-2:]
+            if projected_join_bytes(summary) > MODEL_INPUT_BYTES:
+                return None
+            after = projected_join_bytes(finish)
+            if after > MODEL_INPUT_BYTES:
+                continue
+            prompt = exact_direct_prompt(revised, {}, graph)
+            if len(prompt.encode()) > MODEL_INPUT_BYTES or stored_intake(revised)["missing_inputs"]:
+                return None
+            return {"contract": canonical(raw), "description": (
+                f"Add required local step {name} for {', '.join(parents)}. "
+                f"{step['outcome']} {step['completion']} "
+                f"Estimated final input falls from {before} to {after} bytes with 240 plain ASCII bytes per result. "
+                "Saving replaces the current draft and requires a new plan. No work starts.")}
+    except (KeyError, ValueError, TypeError, HTTPException):
+        return None
+    return None
+
+
 def conditional_evidence_safe(items):
     """Every required specialist needs a path to a sink even if all optional work skips."""
     if not any(item.get("when") for item in items):

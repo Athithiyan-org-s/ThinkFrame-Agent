@@ -843,6 +843,16 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                             .put("selection_reason", "Shortlisted for review"))
                     }, enabled = !pending && answers.values.none { it.isNotEmpty() }) { Text(item.getString("label")) }
                 }
+                retained.optJSONObject("summary_revision")?.let { summary ->
+                    Text("Reduce the final input")
+                    Text(summary.getString("description"))
+                    Button({
+                        send("revise", JSONObject().put("version", version).put("request_id", UUID.randomUUID().toString())
+                            .put("intake", JSONObject(summary.getString("contract"))))
+                    }, enabled = !pending && revision == contract.toString(2) && answers.values.none { it.isNotEmpty() }) {
+                        Text("Save summary step for review")
+                    }
+                }
                 if (retained.has("shortlist_revision")) {
                     Button({
                         send("revise", JSONObject().put("version", version).put("request_id", UUID.randomUUID().toString())

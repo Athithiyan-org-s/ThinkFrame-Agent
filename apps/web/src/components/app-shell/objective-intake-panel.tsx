@@ -17,6 +17,7 @@ type Intake = {
   release_notice?: string;
   shortlist_options?: { label: string; turn: string; anchor: string; digest: string; selection?: string }[];
   shortlist_revision?: string; shortlist_notice?: string;
+  summary_revision?: { description: string; contract: string };
   reference_choices?: {label: string; reference: string}[]; reference_notice?: string;
   tool_run_blocker?: string | null;
   tool_review?: {
@@ -532,6 +533,14 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
             </div>;
         })}
       </fieldset>}
+      {open.summary_revision && <section>
+        <h4>Reduce the final input</h4>
+        <p>{open.summary_revision.description}</p>
+        <button type="button" disabled={busy || contract !== undefined || revisionText !== undefined ||
+          !!source.id || Object.values(answers).some(Boolean)}
+          onClick={() => void send('revise', { request_id: crypto.randomUUID(), version: open.version,
+            intake: JSON.parse(open.summary_revision!.contract) })}>Save summary step for review</button>
+      </section>}
       {open.shortlist_notice && <p role="status">{open.shortlist_notice}</p>}
       {!!open.shortlist_options?.length && <fieldset disabled={busy || contract !== undefined ||
         revisionText !== undefined || !!source.id || Object.values(answers).some(Boolean)}>

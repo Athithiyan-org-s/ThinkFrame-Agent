@@ -1352,3 +1352,11 @@ Plan review estimates the size of a final synthesis if each dependency
 supplies a 240-byte excerpt. Once results arrive, the five clients show
 the actual serialized size before extra context. An oversized input
 blocks model preview without hiding the graph or cancellation controls.
+
+## 2026-12-28 · PR #90 · Review smaller final inputs
+
+In Progress · AAI-02–09 · Phases 05, 08, 10–14 and 20.
+Eligible local tool and knowledge plans can propose one intermediate
+summary when the estimated final input exceeds 2,000 bytes. All five
+clients show the affected branches and projected size before saving a
+revision. Saving starts no work. Each operation needs fresh review.

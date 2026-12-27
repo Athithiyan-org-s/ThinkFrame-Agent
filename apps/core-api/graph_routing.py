@@ -407,14 +407,18 @@ def measure_released_join(node):
     node["join_notice"] = f"Released input · {size} of {MODEL_INPUT_BYTES} bytes. {advice}"
 
 
+def projected_join_bytes(node):
+    """Scenario with one 240-byte plain text release per dependency."""
+    fixed = len(canonical(base_model_payload(node, [])).encode())
+    return fixed + minimum_join_bytes(node) + 239 * max(1, len(node["after"]))
+
+
 def final_join_estimate(node):
     """Advisory scenario before release. Partial joins also carry omission metadata."""
     count = len(node["after"])
     if node["action"] != "local" or not 1 <= count <= MAX_DEPENDENCIES or not node.get("objective"):
         return None
-    fixed = len(canonical(base_model_payload(node, [])).encode())
-    # Add the difference between one minimum byte and a 240-byte excerpt.
-    size = fixed + minimum_join_bytes(node) + 239 * count
+    size = projected_join_bytes(node)
     advice = ("Consider intermediate summaries before approving this plan."
               if size > MODEL_INPUT_BYTES else "Escaping and multibyte text can increase the size.")
     return (f"Final synthesis · {count} released inputs at 240 plain ASCII bytes each would use "

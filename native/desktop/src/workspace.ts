@@ -651,6 +651,17 @@ function objectiveIntake(){
           await refresh();
         });
       }
+      const summary=result.summary_revision;
+      if(summary){
+        text(view,"Reduce the final input","h4");
+        text(view,summary.description);
+        button(view,"Save summary step for review",async()=>{
+          if(!sameObjective())return;
+          if(unsavedContract()){status.textContent="Save or discard the edited objective first.";return;}
+          await request("revise",{version:result.version,request_id:uuid(),intake:JSON.parse(summary.contract)});
+          await refresh();
+        });
+      }
       if(result.shortlist_revision)button(view,"Attach shortlisted answers as a new revision",async()=>{
         if(!sameObjective())return;
         await request("revise",{version:result.version,request_id:uuid(),intake:JSON.parse(result.shortlist_revision)});
