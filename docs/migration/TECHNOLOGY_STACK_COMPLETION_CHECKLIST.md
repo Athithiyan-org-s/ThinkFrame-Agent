@@ -2342,3 +2342,32 @@ before acquiring any capability fence. Simulated worker cases cover
 missing, malformed, rejected, foreign and mistyped assessment responses
 with no tool writes. Core API passed 1,381 tests and 34 subtests with
 Chromium enabled and 10 warnings. Hosted worker acceptance remains open.
+
+## PR #90 · Dependency graph receipts
+
+2026-12-27 · In Progress · AAI-03–07, AAI-09 · S2-03, S5-01, S5-02, S5-05
+
+A single node with zero edges reproduced the original node count of zero.
+Stage `20261216018600_aai_graph_receipts.sql` after 18500 with the existing
+history procedure. It checks nodes, edges and order against the actor's
+validated plan and serializes repeated writes on that plan. An identical
+repeat returns the original graph. Conflicting records are left intact.
+The Python worker checks scoped counts and recognizes the exact legacy
+receipt shape where the node field counted edges. No existing migration
+changed. No hosted migration or activation occurred.
+
+All 371 staged sources replayed in disposable PGlite with vector, fixture
+Supabase roles and tables, auth and digest functions. Vault and pgcrypto
+extension installs and pgTAP reporting were omitted. The reviewed
+execution, bound dispatch and graph receipt test bodies passed. Python
+planning RPCs ran through a local transport against the staged SQL under
+the service role. Three worker runs exercised claim, plan, dispatch,
+persistence, finish and caller review with simulated capacity and Rust
+replies. The full report completed 5/5 required steps. Denied optional
+hashes left 3/3 required steps complete. Two failed prerequisites blocked
+the comparison with 2/5 required steps complete.
+
+Local checks passed 1,390 Core API tests and 34 subtests with Chromium
+enabled (10 warnings), 394 web tests, both TypeScript checks and six
+migration staging tests. The 16 hosted catalog tests stayed skipped.
+Native builds, live sandbox verification and hosted acceptance remain open.

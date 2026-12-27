@@ -170,6 +170,9 @@ def test_tool_wave(monkeypatch, scenario):
                 row["artifact"] = dict(artifact_id=str(uuid4()), content_digest="a"*64, status="draft")
                 receipts[p["p_step_id"]] = row["step_id"]
                 drafts[p["p_step_id"]] = row["artifact"]["artifact_id"]
+        elif name == "record_dependency_graph":
+            row.update(graph_id=str(uuid4()), actor_id=p["p_actor"], workspace_id=p["p_workspace"],
+                       node_count=len(p["p_nodes"]), edge_count=len(p["p_edges"]))
         elif name == "record_agent_identity":
             row.update(identity_id=str(uuid4()), agent_id=p["p_agent_id"], role=p["p_role"])
         elif name == "record_structured_plan":
@@ -183,7 +186,6 @@ def test_tool_wave(monkeypatch, scenario):
                 "check_runtime_compatibility": {"compatible": True},
                 "record_plan_validation": dict(validation_id=str(uuid4()), valid=True),
                 "record_plan_revision": dict(revision_id=str(uuid4()), revision_number=1),
-                "record_dependency_graph": dict(graph_id=str(uuid4())),
             }[name])
         return httpx.Response(200, json=row)
 

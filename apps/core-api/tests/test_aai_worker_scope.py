@@ -67,7 +67,7 @@ def test_required_planning_receipts(fault):
                                 workspace_id=str(workspace), actor_id=str(actor),
                                 objective_id=plan.objective_id, status="validated"),
         "plan_revision": dict(revision_id=revision, revision_number=1),
-        "dependency_graph": dict(graph_id=str(uuid4())),
+        "dependency_graph": dict(graph_id=str(uuid4()), node_count=0),
         "root_budget": dict(budget_id=str(uuid4()), total_tokens=1, total_vram_mb=0),
         "agent_identity": dict(identity_id=str(uuid4()), role="text_stats",
                                agent_id=f"agent_{plan.plan_id[:8]}_0"),
@@ -206,3 +206,34 @@ def test_optional_unbound_output_does_not_add_inferred_required_tools():
     worker = AAIOrchestrator(scope, require_persistence=True)
     _, intent = asyncio.run(worker._assess_intent(objective, outputs))
     assert intent.required_capabilities == ["sha256"] and intent.estimated_tokens == 0
+
+
+@pytest.mark.parametrize("change", [
+    {}, {"node_count": 1}, {"edge_count": True}, {"workspace_id": str(uuid4())},
+    {"actor_id": str(uuid4())}, {"edge_count": None}, {"graph_id": None},
+    {"legacy": True}, {"legacy": True, "node_count": 2},
+])
+def test_graph_receipts_verify_scoped_counts_and_legacy_shape(change):
+    from aai_pipeline import DependencyGraph
+    graph = DependencyGraph(str(uuid4()), {"a": {}, "b": {}}, [("a", "b")], ["a", "b"])
+    workspace, actor = uuid4(), uuid4()
+    legacy = change.get("legacy", False)
+
+    async def record(**fields):
+        receipt = dict(graph_id=str(uuid4()), plan_id=fields["plan_id"], state="recorded", node_count=1)
+        if not legacy:
+            receipt.update(workspace_id=str(workspace), actor_id=str(actor), node_count=2, edge_count=1)
+        for key, value in change.items():
+            if value is None:
+                del receipt[key]
+            elif key != "legacy":
+                receipt[key] = value
+        return receipt
+
+    scope = SimpleNamespace(workspace=workspace, actor=actor, record_dependency_graph=record)
+    save = PlanPersistence(scope, required=True).save_dependency_graph(graph)
+    if change.keys() - {"legacy"}:
+        with pytest.raises(PlanReceiptError):
+            asyncio.run(save)
+    else:
+        assert asyncio.run(save) == graph.plan_id

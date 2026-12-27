@@ -44,6 +44,11 @@ Phases 01–10 establish the web and Python/Gemini core. Every named final-stack
 
 ## Integration status for Phases 04–21
 
+**2026-12-27 · In Progress · Dependency graph receipts.** The staged
+database repair checks the reviewed plan, returns separate node and edge
+counts and reuses the receipt on an identical repeat. See [local worker
+results and staging limits](migration/TECHNOLOGY_STACK_COMPLETION_CHECKLIST.md#pr-90--dependency-graph-receipts).
+
 **2026-12-27 · In Progress · Worker planning evidence.** Explicit
 sandbox objectives use the requested operations and graph shape to
 assess intent. Workers stop before tool dispatch on missing planning

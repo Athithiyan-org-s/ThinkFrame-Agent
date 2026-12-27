@@ -645,7 +645,16 @@ class PlanPersistence:
                 edges=[list(edge) for edge in graph.edges],
                 topological_order=graph.topological_order,
             )
-            self._confirm(receipt, "graph_id", plan_id=graph.plan_id)
+            if self.required:
+                if isinstance(receipt, dict) and set(receipt) == {"graph_id", "state", "plan_id", "node_count"}:
+                    # The original 14300 RPC put the edge count under node_count.
+                    # Accept only its exact shape during a rolling upgrade.
+                    expected = {"node_count": len(graph.edges)}
+                else:
+                    expected = dict(workspace_id=str(self._integrations.workspace),
+                                    actor_id=str(self._integrations.actor),
+                                    node_count=len(graph.nodes), edge_count=len(graph.edges))
+                self._confirm(receipt, "graph_id", plan_id=graph.plan_id, **expected)
         except Exception:
             if self.required:
                 raise
