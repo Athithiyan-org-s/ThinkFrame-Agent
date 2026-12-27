@@ -365,3 +365,11 @@ proposal function. It preserves previous links, forbids chains, and
 requires every copied step to lack a dispatch marker. Existing steps
 keep their original requirement flags. The new draft needs a separate
 save confirmation, permission review and queue confirmation.
+
+## Dispatch slot measurements
+
+Stage `20261216019100_aai_dispatch_occupancy.sql` after 19000. The existing
+admission trigger stores the live slot limit and reservation count on
+each new dispatch. Null pairs preserve older markers. Only complete
+measurements for the reviewed attempt appear in the owner response.
+Rolling back the reader leaves the capacity guard in place.

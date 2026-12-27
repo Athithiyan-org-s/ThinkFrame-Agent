@@ -1232,3 +1232,10 @@ In Progress · AAI-04–09 · Phases 10, 11, 13–15 and 20. A completed
 comparison can retain its counts and line changes while a separately
 reviewed draft recovers omitted digests. The two objectives share a
 read-only result view. [Database scope](DATABASE_MIGRATIONS.md#optional-tool-recovery).
+
+## 2026-12-27 · PR #90 · Dispatch slot measurements
+
+In Progress · AAI-04/05/07–09 · Phases 13, 14, 19 and 20. Run review
+shows peak reservations and the range of observed slot limits. No
+measurement is inferred from elapsed time or planned concurrency.
+[Database scope](DATABASE_MIGRATIONS.md#dispatch-slot-measurements).

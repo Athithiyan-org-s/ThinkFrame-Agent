@@ -101,6 +101,7 @@ begin
     perform set_config('request.jwt.claim.role','authenticated',true);
     ack := public.objective_tool_review(workspace,target,2);
     if ack#>>'{activity,plan_id}' is distinct from plan_key::text
+       or ack#>'{request,dispatch_slots,count}' is distinct from '{"occupied":1,"limit":1}'::jsonb
        or ack#>>'{activity,steps,0,status}' is distinct from 'completed'
        or ack#>>'{timeline,0,outcome}' is distinct from 'completed'
        or ack->>'recorded_steps' is distinct from '1'

@@ -2627,3 +2627,20 @@ returned one draft. Separate authorization produced two and five total
 dispatches respectively. Both review directions returned the same results.
 The isolated 375-migration rehearsal passed five rollback groups.
 Physical device checks and hosted acceptance remain open.
+
+## PR #90 · Measured dispatch capacity
+
+2026-12-27 · In Progress · AAI-04/05/07–09 · S2-03, S5-01/02, S7-01–04, S8-06
+
+Migration 19100 captures occupied slots under the job lock, including
+the new marker until an outcome is recorded. Core omits partial or
+inconsistent samples from the shared performance view. Five clients
+already render this list. The 376-migration rehearsal passed five
+rollback groups. Isolated PostgreSQL and PostgREST with paired Rust
+exchanges ran the same five-step revision report six times. Alternating
+synthetic capacity of one and two CPUs at 512 MiB gave peaks of one
+and two reservations respectively. All six answer sets matched.
+Assignment-to-finish samples in milliseconds were 541, 372, 650 at
+width one and 404, 374, 473 at width two. Reservation overlap does
+not establish simultaneous CPU work or a general speed improvement.
+Physical hardware, listener and operational acceptance remain open.

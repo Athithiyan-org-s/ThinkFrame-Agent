@@ -143,3 +143,38 @@ def test_lost_grant_does_not_reclassify_dispatched_completed_or_failed_work():
     assert activity.describe(request, 1, operations, active={"text_stats"})["impact"] == impact[:1]
     request["cancel_requested"] = True
     assert activity.describe(request, 1, operations, active={})["impact"] == impact[:1]
+
+
+def test_capacity_tracks_live_limits_and_includes_unconfirmed_dispatches():
+    activity, request, operations = attempt([
+        ("first", [], "completed", True), ("second", [], "sent", True), ("waiting", [], None, False),
+    ])
+    activity.steps[1].agent = activity.steps[0].agent[:-1] + "1"
+    activity.steps[1].tool = operations[1]["operation"]["tool"] = "sha256"
+    request["dispatch_slots"] = {"first": {"occupied": 1, "limit": 1}, "second": {"occupied": 2, "limit": 2}}
+    report = activity.describe(request, 1, operations)
+    assert report["performance"][0] == "Peak reserved slots at dispatch · 2 · observed limit 1–2 · 2 dispatches"
+    assert "unconfirmed" in report["steps"][1]
+    request["dispatch_slots"]["first"] = {"occupied": 2, "limit": 2}
+    assert activity.dispatch_capacity(request) == []
+
+
+def test_one_reservation_and_unreliable_measurements():
+    activity, request, operations = attempt([("first", [], "sent", True)])
+    baseline = activity.describe(request, 1, operations)
+    sample = {"occupied": 1, "limit": 2}
+    request["dispatch_slots"] = {"first": sample}
+    assert activity.dispatch_capacity(request) == [
+        "Peak reserved slots at dispatch · 1 · observed limit 2 · 1 dispatch"]
+    for samples in (None, {}, [], {"other": sample}, {"first": sample, "other": sample},
+                    {"first": {**sample, "input": "private"}}, {"first": None},
+                    *({"first": {"occupied": value, "limit": limit}} for value, limit in
+                      [(True, 1), (1, True), (0, 1), (-1, 1), (2, 2), (1, 3), (1, 0)])):
+        request["dispatch_slots"] = samples
+        assert activity.describe(request, 1, operations) == baseline
+
+
+def test_one_agent_cannot_reserve_two_concurrent_dispatches():
+    activity, request, _ = attempt([("first", [], "completed", True), ("second", [], "sent", True)])
+    request["dispatch_slots"] = {"first": {"occupied": 1, "limit": 2}, "second": {"occupied": 2, "limit": 2}}
+    assert activity.dispatch_capacity(request) == []

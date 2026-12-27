@@ -146,6 +146,34 @@ class Activity(BaseModel, extra="forbid"):
         return [f"Attempt {self.attempt} · queued to claim {(claimed.at - queued.at) // unit} ms"
                 f" · claim to assignment {(self.started_at - claimed.at) // unit} ms"]
 
+    def dispatch_capacity(self, request):
+        """Report reservations at dispatch, independently of execution durations."""
+        samples = request.get("dispatch_slots")
+        marked = {step.id for step in self.steps if step.marked}
+        if not marked or not isinstance(samples, dict) or samples.keys() != marked:
+            return []
+        agents = {step.agent for step in self.steps if step.marked}
+        occupancy = set()
+        limits = []
+        for sample in samples.values():
+            if not isinstance(sample, dict) or sample.keys() != {"occupied", "limit"}:
+                return []
+            occupied, limit = sample["occupied"], sample["limit"]
+            if (type(occupied) is not int or type(limit) is not int
+                    or not 1 <= occupied <= min(len(agents), limit) or limit > self.width):
+                return []
+            occupancy.add(occupied)
+            limits.append(limit)
+        # A dispatch adds one reservation. Every level up to the peak
+        # must have been observed, even if some outcomes arrived early.
+        peak = max(occupancy)
+        if len(occupancy) != peak:
+            return []
+        low, high = min(limits), max(limits)
+        ceiling = str(low) if low == high else f"{low}–{high}"
+        label = "dispatch" if len(marked) == 1 else "dispatches"
+        return [f"Peak reserved slots at dispatch · {peak} · observed limit {ceiling} · {len(marked)} {label}"]
+
     def describe(self, request, current_version, operations, *, active=None):
         if (not request or (str(self.job_id), self.version, self.attempt) !=
                 (request.get("job_id"), request.get("objective_version"), request.get("attempt"))
@@ -226,6 +254,7 @@ class Activity(BaseModel, extra="forbid"):
                 f"finished {self.finished_at.isoformat()}" if self.finished_at else f"deadline {self.deadline.isoformat()}"),
             "steps": lines,
             "impact": impact,
-            "performance": self.queue_timing() + performance(self.steps, self.started_at, self.finished_at),
+            "performance": (self.queue_timing() + self.dispatch_capacity(request)
+                            + performance(self.steps, self.started_at, self.finished_at)),
             "events": [f"{e.at.isoformat()} · attempt {e.attempt} · {e.state.replace('_', ' ')}" for e in self.events],
         }

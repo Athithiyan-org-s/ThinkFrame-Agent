@@ -1171,6 +1171,10 @@ queue history, timing and saved drafts. Reopen the saved ID to recover the
 request. Browser and native clients support pausing updates. The compatibility
 page uses a manual refresh. Summed step time can exceed elapsed time when
 steps overlap. Peak reported step VRAM covers one step at a time.
+Peak reserved slots counts dispatches still waiting for recorded outcomes
+at each new dispatch. An unconfirmed dispatch still occupies a slot.
+The observed limit can change during a run. Older attempts may lack
+these measurements.
 
 When a confirmed attempt finishes with unsent work, **Save recovery draft**
 can create a separate objective. Its ID is recoverable on the original review.

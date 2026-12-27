@@ -365,6 +365,7 @@ def recovery_progress(snapshot, results, child, expected, pending, current):
             raise ValueError("Repeated recovery plan")
         report = current.activity.describe(request, child.version, pending, active=effective)
         notes.extend([report["summary"], *report["steps"], *report["impact"], report["usage"]])
+        notes.extend(current.activity.dispatch_capacity(request))
     if current.recovery:
         current.recovery.describe(request, child.version, expected)
     if request.get("job_state") != "succeeded" or request.get("execution_status") != "executed":
