@@ -102,7 +102,7 @@ class ExecuteTeam(BaseModel):
     model_config = ConfigDict(extra="forbid")
     workspace_id: str
     id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,39}$")
-    consent: bool = False
+    consent: bool = Field(default=False, strict=True)
 
 
 class ListTeams(BaseModel):
@@ -183,7 +183,7 @@ class TeamRegistry:
                 raise HTTPException(404, "Team not found")
             if team.actor_id != actor_id:
                 raise HTTPException(409, "Team actor mismatch")
-            if not consent:
+            if consent is not True:
                 raise HTTPException(403, "Team execution requires explicit consent")
             authorized = [m for m in team.members if m.authorization_state == "authorized"]
             if not authorized:

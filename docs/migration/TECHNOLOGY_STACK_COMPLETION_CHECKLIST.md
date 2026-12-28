@@ -3113,3 +3113,12 @@ stale acceptance before the change and rejection afterward, including
 same-version replacement, new model revisions, explicit invalidation and
 vector drift. Synthetic embedding fixtures exercised the real publication
 and receipt RPCs. Operator model and multi-host acceptance are outstanding.
+
+### PR #90 · Explicit consent at Python request boundaries
+
+In Progress · S2-03, S4-01, S8-06 · AAI-02–09.
+Objective review and discovery, Gemini, local runs, artifact dispatch,
+workflow scheduling, team execution, usage and training reject numeric
+consent. Both Python images include explicit_consent.py. Local Python 3.12
+checks passed for 303 existing cases and 22 direct input cases. Pinned
+runtime and device acceptance remain open.

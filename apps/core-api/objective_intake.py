@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import HTTPException, Request, Response
+from explicit_consent import ExplicitConsent
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, model_serializer, model_validator
 
 from execution_json import checked_command
@@ -531,7 +532,7 @@ class Propose(Command):
 class Review(Propose):
     operation: Literal["accept", "reject"]
     digest: Digest
-    confirmed: Literal[True]
+    confirmed: ExplicitConsent
 
 
 class Launch(Command):
@@ -557,7 +558,7 @@ class Discovery(Strict):
     query: str = Field(min_length=1, max_length=256, repr=False)
     collection: str | None = Field(default=None, min_length=1, max_length=80)
     version: StrictInt = Field(ge=1, le=16)
-    confirmed: Literal[True]
+    confirmed: ExplicitConsent
 
 
 class SourceOptions(Command):

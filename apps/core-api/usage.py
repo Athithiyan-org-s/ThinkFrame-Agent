@@ -8,6 +8,7 @@ from uuid import UUID
 
 import httpx
 from fastapi import HTTPException
+from explicit_consent import ExplicitConsent
 from pydantic import BaseModel, ConfigDict, Field
 
 from workspaces import activity_time, require_workspace_admin, workspace_uuid
@@ -355,14 +356,14 @@ class QuoteTerms(BaseModel):
 class NewQuote(QuoteTerms):
     action: Literal["create"]
     id: UUID
-    consent: Literal[True]
+    consent: ExplicitConsent
 
 
 class VoidQuote(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["void"]
     id: UUID
-    consent: Literal[True]
+    consent: ExplicitConsent
 
 
 class InternalQuote(QuoteTerms):

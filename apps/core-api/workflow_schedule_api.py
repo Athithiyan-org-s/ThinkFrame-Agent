@@ -7,6 +7,7 @@ from uuid import UUID
 import httpx
 from execution_json import checked_command
 from fastapi import HTTPException, Request
+from explicit_consent import ExplicitConsent
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 from durable_worker import DurableJob
 from offline_api import Bearer, rpc
@@ -59,7 +60,7 @@ class Create(WorkflowPlan):
     trigger_kind: Literal["interval","webhook"]
     interval_minutes: int|None=Field(default=None,strict=True,ge=15,le=1440)
     max_runs: int=Field(strict=True,ge=1,le=100)
-    consent: Literal[True]
+    consent: ExplicitConsent
     answer_tool: Literal["text_stats", "sha256"] | None = None
     objective_node: str | None = None
     objective: str | None = Field(default=None, max_length=600, repr=False)

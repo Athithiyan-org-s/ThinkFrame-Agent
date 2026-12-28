@@ -179,7 +179,7 @@ class ExecuteWorkflow(BaseModel):
     model_config = ConfigDict(extra="forbid")
     workspace_id: str
     id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,39}$")
-    consent: bool = False
+    consent: bool = Field(default=False, strict=True)
 
 
 class PauseWorkflow(BaseModel):
@@ -325,7 +325,7 @@ class WorkflowScheduler:
             if wf.workspace_id != workspace_id:
                 raise HTTPException(403, "Workflow workspace mismatch")
 
-            if not consent:
+            if consent is not True:
                 raise HTTPException(403, "Workflow execution requires explicit consent")
 
             execution_id = str(uuid4())

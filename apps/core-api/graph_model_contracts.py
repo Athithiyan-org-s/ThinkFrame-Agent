@@ -11,6 +11,7 @@ import json
 from typing import Annotated, Literal
 from uuid import UUID
 
+from explicit_consent import ExplicitConsent
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from local_inference import LocalChatRequest, PromptMeasurement, build_prompt_measurement
@@ -77,8 +78,8 @@ class LocalGraphAuthorization(GraphModelAuthorization):
 
 class GeminiGraphAuthorization(GraphModelAuthorization):
     action: Literal["gemini"]
-    context_transfer_consent: Literal[True]
-    inference_consent: Literal[True]
+    context_transfer_consent: ExplicitConsent
+    inference_consent: ExplicitConsent
     model_id: str = Field(pattern=r"^models/[a-zA-Z0-9._-]+$", max_length=200)
     account_id: UUID
     credential_id: UUID

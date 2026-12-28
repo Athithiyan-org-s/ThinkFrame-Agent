@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
+from explicit_consent import ExplicitConsent
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
 from durable_worker import DurableJob
 from local_agent import AgentPolicy, ExplicitGraph, LocalGraph, LocalPlanResult, Role, TaskId, ToolAssignment, ToolAgent, PureTool
@@ -130,7 +131,7 @@ class RevokeTool(Strict):
     operation: Literal["revoke_tool"]
     workspace_id: UUID
     id: UUID
-    consent: Literal[True]
+    consent: ExplicitConsent
 
 
 class RevokeNodeTool(Strict):
@@ -138,7 +139,7 @@ class RevokeNodeTool(Strict):
     workspace_id: UUID
     id: UUID
     task_id: TaskId
-    consent: Literal[True]
+    consent: ExplicitConsent
 
 
 class ListRuns(Strict):

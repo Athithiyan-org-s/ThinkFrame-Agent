@@ -5,6 +5,7 @@ from typing import Annotated, Literal, Union
 from uuid import UUID
 from pathlib import Path
 
+from explicit_consent import ExplicitConsent
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from execution_policy import AccountEvidence, ModelEvidence
 from provider_health import AccountHealth
@@ -26,7 +27,7 @@ class Reroute(Strict):
     id: UUID
     model_id: str = Field(pattern=r"^models/[a-zA-Z0-9._-]+$",max_length=200)
     digest: str = Field(pattern=r"^[a-f0-9]{64}$")
-    consent: Literal[True]
+    consent: ExplicitConsent
 
 
 class RouteOption(Strict):
@@ -123,7 +124,7 @@ class Submit(Strict):
     id: UUID
     prompt: str = Field(min_length=1,max_length=4000,repr=False)
     max_output: int = Field(ge=1,le=512)
-    consent: Literal[True]
+    consent: ExplicitConsent
 
     @model_validator(mode="after")
     def bounded(self):
@@ -172,7 +173,7 @@ class ForgetThread(Strict):
     workspace_id: UUID
     conversation_stamp: str = Field(pattern="^[a-f0-9]{32}$")
     turn_count: int = Field(ge=1, le=100)
-    consent: Literal[True]
+    consent: ExplicitConsent
 
 
 class RunAction(Strict):
@@ -185,7 +186,7 @@ class Regenerate(Strict):
     workspace_id: UUID
     id: UUID
     source_id: UUID
-    consent: Literal[True]
+    consent: ExplicitConsent
 
     @model_validator(mode="after")
     def distinct(self):
@@ -213,7 +214,7 @@ class Continue(Strict):
     source_id: UUID
     prompt: str = Field(min_length=1, max_length=2000, repr=False)
     max_output: int = Field(ge=1, le=512)
-    consent: Literal[True]
+    consent: ExplicitConsent
 
     @model_validator(mode="after")
     def bounded(self):
@@ -231,7 +232,7 @@ class ObjectiveInput(Strict):
     id: UUID
     task: str = Field(min_length=1, max_length=1200, repr=False)
     max_output: int = Field(ge=1, le=512)
-    consent: Literal[True]
+    consent: ExplicitConsent
 
     @model_validator(mode="after")
     def bounded(self):
@@ -260,7 +261,7 @@ class AgentAdvance(Strict):
     workspace_id: UUID
     root_id: UUID
     stage: Literal["review", "finalize"]
-    consent: Literal[True]
+    consent: ExplicitConsent
 
     @model_validator(mode="after")
     def confirmed(self):
@@ -299,7 +300,7 @@ class ContextPreview(ContextSelection):
 class ContextSubmit(ContextSelection):
     operation: Literal["context_submit"]
     digest: str = Field(pattern=r"^[0-9a-f]{64}$")
-    consent: Literal[True]
+    consent: ExplicitConsent
 
     @model_validator(mode="after")
     def confirmed(self):
@@ -365,7 +366,7 @@ class ObjectiveForget(Strict):
     workspace_id: UUID
     root_id: UUID
     ids: list[UUID] = Field(min_length=1, max_length=4)
-    consent: Literal[True]
+    consent: ExplicitConsent
 
     @model_validator(mode="after")
     def unique_ids(self):
@@ -461,7 +462,7 @@ class ObjectivePlanState(Strict):
 class SiblingConsent(Strict):
     id: UUID
     digest: str = Field(pattern=r"^[a-f0-9]{64}$")
-    consent: Literal[True]
+    consent: ExplicitConsent
 
 
 class ObjectiveSiblings(Strict):

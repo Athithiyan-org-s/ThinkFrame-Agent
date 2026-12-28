@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from typing import Annotated, Literal
 
+from explicit_consent import ExplicitConsent
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from execution_json import decode_execution_json
@@ -172,11 +173,11 @@ class ToolAssignment(Strict):
     agent: ToolAgent
     tool: PureTool
     after: list[TaskId] = Field(max_length=2)
-    consent: Literal[True]
+    consent: ExplicitConsent
 
 
 class ExplicitGraph(Strict):
-    explicit: Literal[True]
+    explicit: ExplicitConsent
     tasks: list[Specialist | ToolAssignment] = Field(min_length=1, max_length=3)
 
     @model_validator(mode="after")
@@ -360,7 +361,7 @@ class LocalPlanResult(LocalChatResult):
     total_prompt_tokens: int = Field(ge=0, le=16384)
     total_completion_tokens: int = Field(ge=1, le=1280)
     structured: bool | None = None
-    explicit: Literal[True] | None = None
+    explicit: ExplicitConsent | None = None
     planning: PlanningUsage | None = None
     incomplete_tasks: list[TaskId] | None = Field(default=None, min_length=1, max_length=3)
 

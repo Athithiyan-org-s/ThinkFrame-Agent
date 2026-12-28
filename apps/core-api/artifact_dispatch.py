@@ -17,6 +17,7 @@ from uuid import UUID
 
 import asyncpg
 import httpx
+from explicit_consent import ExplicitConsent
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from worker_secret import worker_secret
@@ -44,7 +45,7 @@ class Delivery(Record):
     content: dict[str, str] | None = Field(default=None, repr=False, max_length=2)
     digest: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
     host: str | None = Field(default=None, max_length=253)
-    consent: Literal[True] | None = None
+    consent: ExplicitConsent | None = None
     objective_id: UUID | None = None
     agent_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,23}$")
     binding_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")

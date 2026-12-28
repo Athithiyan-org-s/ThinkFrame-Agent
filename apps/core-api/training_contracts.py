@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID
 
+from explicit_consent import ExplicitConsent
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 
@@ -48,7 +49,7 @@ class TrainingProfile(Record):
     runtime: Runtime
     expires_at: str = Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
     review_reference: str = Field(min_length=1, max_length=200, pattern=r"^[^\x00-\x1f\x7f]+$")
-    approved_for_training: Literal[True]
+    approved_for_training: ExplicitConsent
 
     @model_validator(mode="after")
     def exact_device(self):

@@ -1614,3 +1614,12 @@ rebuild keeps the last valid publication available for existing citations.
 Invalidation or replacement requires a new semantic citation. Earlier
 receipts remain historical records. Hybrid results with no semantic hit
 must independently pass keyword matching. Requires 20261216020900.
+
+### PR #90 · Explicit consent at Python request boundaries
+
+In Progress · S2-03, S4-01, S8-06 · AAI-02–09.
+Objective review and discovery, Gemini, local runs, artifact dispatch,
+workflow scheduling, team execution, usage and training reject numeric
+consent. Both Python images include explicit_consent.py. Local Python 3.12
+checks passed for 303 existing cases and 22 direct input cases. Pinned
+runtime and device acceptance remain open.
