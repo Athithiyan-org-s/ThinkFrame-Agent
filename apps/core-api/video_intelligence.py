@@ -1,37 +1,23 @@
-"""Video intelligence for Phase 15/29.
-
-Supports:
-- Video upload and metadata extraction
-- Frame extraction and keyframe selection
-- Scene segmentation
-- Temporal understanding
-- Video summarization
-- Visual question answering
-- Audio extraction and speech transcription
-- Caption generation (SRT, WebVTT)
-- Timed caption artifacts
-- Video processing and authorized editing
-- Compatible generation infrastructure
-- Video artifact publication
-
-Uses actual compatible local Hugging Face models or authorized providers.
-No mandatory Ollama dependency.
-"""
+"""Local clip inspection and transcription with bounded media inputs."""
+from contextlib import contextmanager
+from fractions import Fraction
+from html import escape
+from time import monotonic
+import wave
 import asyncio
 import hashlib
 import io
 import json
-import os
 import subprocess
 import tempfile
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from enum import StrEnum
 from typing import Literal, Optional
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+
 
 
 class VideoFormat(StrEnum):
@@ -156,7 +142,7 @@ class VideoSummary:
     key_scenes: list[Scene]
     keyframes: list[Keyframe]
     duration_seconds: float
-    confidence: float
+    confidence: float | None
 
 
 @dataclass(frozen=True)
@@ -174,6 +160,7 @@ class CaptionResult:
     captions: list[dict]  # {"start": float, "end": float, "text": str}
     language: str
     total_duration: float
+    text: str = ""
 
 
 @dataclass(frozen=True)
@@ -187,375 +174,161 @@ class ProcessedVideo:
     content_hash: str
     processing_time_ms: int
     operations: list[str]
+    results: dict = field(default_factory=dict)
+
+
+DEMUXERS = "mov,matroska,webm,avi,flv"
+
+
+@contextmanager
+def _clip(data):
+    if not data or len(data) > 128 * 1024 * 1024:
+        raise HTTPException(413, "Expected video up to 128 MiB")
+    with tempfile.NamedTemporaryFile() as source:
+        source.write(data)
+        source.flush()
+        yield source.name
+
+
+def _run(args):
+    try:
+        return subprocess.run(args, capture_output=True, timeout=60, check=True).stdout
+    except FileNotFoundError as exc:
+        raise HTTPException(503, "Local video tools unavailable") from exc
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise HTTPException(422, "Unable to process local video") from exc
+
+
+def _metadata(data):
+    with _clip(data) as path:
+        raw = _run(["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-format_whitelist", DEMUXERS,
+                    "-of", "json", "-show_entries",
+                    "format=duration,format_name,bit_rate:stream=codec_type,codec_name,width,height,avg_frame_rate,sample_rate,channels,duration:format_tags=creation_time",
+                    path])
+    try:
+        info = json.loads(raw)
+        fmt = info["format"]
+        streams = info["streams"]
+        video = next(item for item in streams if item["codec_type"] == "video")
+        audio = next((item for item in streams if item["codec_type"] == "audio"), {})
+        duration = float(video.get("duration", fmt.get("duration", 0)))
+        fps = float(Fraction(video["avg_frame_rate"]))
+        width, height = video["width"], video["height"]
+        if not (0 < duration <= 300 and 0 < fps <= 240 and 0 < width * height <= 8_388_608):
+            raise ValueError
+        created = fmt.get("tags", {}).get("creation_time")
+        return VideoMetadata(duration, width, height, fps, video["codec_name"], int(fmt.get("bit_rate", 0)),
+                             fmt["format_name"], len(data), audio.get("codec_name"),
+                             int(audio["sample_rate"]) if "sample_rate" in audio else None, audio.get("channels"),
+                             datetime.fromisoformat(created.replace("Z", "+00:00")) if created else None)
+    except (ValueError, KeyError, StopIteration, ZeroDivisionError, TypeError) as exc:
+        raise HTTPException(422, "Invalid video or unsupported clip duration, dimensions or frame rate") from exc
 
 
 class VideoMetadataExtractor:
-    """Extracts metadata from video files using ffprobe."""
+    async def extract(self, video_data: bytes) -> VideoMetadata:
+        return await asyncio.to_thread(_metadata, video_data)
 
-    def __init__(self):
-        pass
+    async def extract_audio(self, video_data: bytes, output_format="wav", sample_rate=16000) -> bytes:
+        if output_format != "wav" or type(sample_rate) is not int or sample_rate not in (8000, 16000, 22050, 44100, 48000):
+            raise HTTPException(422, "Unsupported PCM WAV settings")
+        meta = await self.extract(video_data)
+        if not meta.audio_codec:
+            raise HTTPException(422, "Video has no audio track")
 
-    async def extract(
-        self,
-        video_data: bytes,
-    ) -> VideoMetadata:
-        """Extract comprehensive metadata from video."""
-        # Write to temp file for ffprobe
-        with tempfile.NamedTemporaryFile(suffix=".tmp", delete=False) as tmp:
-            tmp.write(video_data)
-            tmp_path = tmp.name
+        def extract():
+            with _clip(video_data) as path:
+                raw = _run(["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file",
+                            "-format_whitelist", DEMUXERS, "-i", path, "-map", "0:a:0",
+                            "-af", "aresample=async=1:first_pts=0", "-t", str(meta.duration_seconds),
+                            "-ar", str(sample_rate), "-ac", "1", "-f", "s16le", "pipe:1"])
+            if not raw:
+                raise HTTPException(422, "Audio track is empty")
+            result = io.BytesIO()
+            with wave.open(result, "wb") as out:
+                out.setparams((1, 2, sample_rate, 0, "NONE", "NONE"))
+                out.writeframes(raw)
+            return result.getvalue()
 
-        try:
-            # Use ffprobe to extract metadata
-            cmd = [
-                "ffprobe", "-v", "quiet",
-                "-print_format", "json",
-                "-show_format", "-show_streams",
-                tmp_path
-            ]
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+        return await asyncio.to_thread(extract)
 
-            if proc.returncode != 0:
-                raise HTTPException(400, f"ffprobe failed: {stderr.decode()}")
 
-            info = json.loads(stdout.decode())
-
-            format_info = info.get("format", {})
-            streams = info.get("streams", [])
-
-            video_stream = next((s for s in streams if s.get("codec_type") == "video"), {})
-            audio_stream = next((s for s in streams if s.get("codec_type") == "audio"), {})
-
-            duration = float(format_info.get("duration", 0))
-            size_bytes = int(format_info.get("size", 0))
-
-            return VideoMetadata(
-                duration_seconds=duration,
-                width=int(video_stream.get("width", 0)),
-                height=int(video_stream.get("height", 0)),
-                fps=float(eval(video_stream.get("r_frame_rate", "0/1"))) if video_stream.get("r_frame_rate") else 0.0,
-                codec=video_stream.get("codec_name", ""),
-                bitrate=int(format_info.get("bit_rate", 0)),
-                format=format_info.get("format_name", ""),
-                size_bytes=size_bytes,
-                audio_codec=audio_stream.get("codec_name"),
-                audio_sample_rate=int(audio_stream.get("sample_rate", 0)) if audio_stream.get("sample_rate") else None,
-                audio_channels=int(audio_stream.get("channels", 0)) if audio_stream.get("channels") else None,
-                creation_time=datetime.fromisoformat(format_info.get("tags", {}).get("creation_time", "").replace("Z", "+00:00")) if format_info.get("tags", {}).get("creation_time") else None,
-            )
-
-        finally:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-
-    async def extract_audio(
-        self,
-        video_data: bytes,
-        output_format: str = "wav",
-        sample_rate: int = 16000,
-    ) -> bytes:
-        """Extract audio track from video."""
-        with tempfile.NamedTemporaryFile(suffix=".tmp", delete=False) as tmp_in:
-            tmp_in.write(video_data)
-            in_path = tmp_in.name
-
-        with tempfile.NamedTemporaryFile(suffix=f".{output_format}", delete=False) as tmp_out:
-            out_path = tmp_out.name
-
-        try:
-            cmd = [
-                "ffmpeg", "-y", "-i", in_path,
-                "-vn", "-acodec", "pcm_s16le",
-                "-ar", str(sample_rate),
-                "-ac", "1",
-                out_path
-            ]
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            await asyncio.wait_for(proc.communicate(), timeout=60.0)
-
-            if proc.returncode != 0:
-                raise HTTPException(500, "Audio extraction failed")
-
-            with open(out_path, "rb") as f:
-                audio_data = f.read()
-
-            return audio_data
-
-        finally:
-            for path in [in_path, out_path]:
-                try:
-                    os.unlink(path)
-                except OSError:
-                    pass
+def _scan(data, mode, limit, interval, threshold=0.3):
+    if type(limit) is not int or not 1 <= limit <= 300 or not 0 < interval <= 300 or not 0 < threshold <= 1:
+        raise HTTPException(422, "Invalid frame selection settings")
+    try:
+        import av
+        from PIL import ImageChops, ImageStat
+    except ImportError as exc:
+        raise HTTPException(503, "Install the optional local media dependencies") from exc
+    meta = _metadata(data)
+    frames, cuts = [], []
+    last, previous, size = None, None, 0
+    started = monotonic()
+    try:
+        with av.open(io.BytesIO(data), options={"format_whitelist": DEMUXERS, "protocol_whitelist": "pipe"}) as clip:
+            for index, frame in enumerate(clip.decode(video=0)):
+                if index > 72000 or monotonic() - started > 60 or frame.width * frame.height > 8_388_608:
+                    raise HTTPException(413, "Video decode limit exceeded")
+                if frame.time is None:
+                    raise HTTPException(422, "Missing frame timestamp")
+                if index == 0:
+                    origin = frame.time
+                timestamp = frame.time - origin
+                if timestamp >= meta.duration_seconds:
+                    break
+                score = 0.0
+                if mode != "interval":
+                    thumbnail = frame.reformat(width=64, height=36, format="rgb24").to_image()
+                    if previous is not None:
+                        diff = ImageChops.difference(previous, thumbnail)
+                        score = sum(ImageStat.Stat(diff).mean) / (3 * 255)
+                    previous = thumbnail
+                    if index and score < threshold:
+                        continue
+                if last is not None and timestamp - last + 1e-6 < interval:
+                    continue
+                last = timestamp
+                if mode == "scenes":
+                    if index == 0 or meta.duration_seconds - timestamp >= interval:
+                        cuts.append((index, timestamp))
+                    continue
+                image = io.BytesIO()
+                frame.to_image().save(image, format="PNG")
+                raw = image.getvalue()
+                size += len(raw)
+                if size > 64 * 1024 * 1024:
+                    raise HTTPException(413, "Reduce the requested frame count")
+                digest = hashlib.sha256(raw).hexdigest()
+                if mode == "interval":
+                    frames.append(Frame(index, timestamp, raw, bool(frame.key_frame), digest))
+                else:
+                    frames.append(Keyframe(index, timestamp, raw, score, digest))
+                if len(frames) == limit:
+                    break
+    except (av.FFmpegError, ValueError) as exc:
+        raise HTTPException(422, "Video decode failed") from exc
+    if mode == "scenes" and cuts:
+        end = index if timestamp >= meta.duration_seconds else index + 1
+        stops = cuts[1:] + [(end, meta.duration_seconds)]
+        return [Scene(start, stop, first, after - 1, f"Scene {i}", [first])
+                for i, ((first, start), (after, stop)) in enumerate(zip(cuts, stops), 1)]
+    if not frames:
+        raise HTTPException(422, "No decodable frames")
+    return frames
 
 
 class FrameExtractor:
-    """Extract frames and keyframes from video."""
+    async def extract_frames(self, video_data: bytes, interval_seconds=1.0, max_frames=100) -> list[Frame]:
+        return await asyncio.to_thread(_scan, video_data, "interval", max_frames, interval_seconds)
 
-    def __init__(self):
-        pass
-
-    async def extract_frames(
-        self,
-        video_data: bytes,
-        interval_seconds: float = 1.0,
-        max_frames: int = 100,
-    ) -> list[Frame]:
-        """Extract frames at regular intervals."""
-        with tempfile.NamedTemporaryFile(suffix=".tmp", delete=False) as tmp_in:
-            tmp_in.write(video_data)
-            in_path = tmp_in.name
-
-        frames = []
-        try:
-            # Use ffmpeg to extract frames
-            cmd = [
-                "ffmpeg", "-i", in_path,
-                "-vf", f"fps=1/{interval_seconds}",
-                "-vframes", str(max_frames),
-                "-f", "image2pipe",
-                "-vcodec", "png",
-                "-"
-            ]
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=60.0)
-
-            if proc.returncode != 0:
-                raise HTTPException(500, f"Frame extraction failed: {stderr.decode()}")
-
-            # Parse PNG frames from stdout
-            frames = self._parse_png_frames(stdout, max_frames)
-            return frames
-
-        finally:
-            try:
-                os.unlink(in_path)
-            except OSError:
-                pass
-
-    def _parse_png_frames(self, data: bytes, max_frames: int) -> list[Frame]:
-        """Parse concatenated PNG frames from ffmpeg output."""
-        frames = []
-        offset = 0
-        frame_num = 0
-
-        while offset < len(data) and frame_num < max_frames:
-            # Find PNG signature
-            png_start = data.find(b'\x89PNG\r\n\x1a\n', offset)
-            if png_start == -1:
-                break
-
-            # Find next PNG or end
-            next_png = data.find(b'\x89PNG\r\n\x1a\n', png_start + 8)
-            if next_png == -1:
-                frame_data = data[png_start:]
-                offset = len(data)
-            else:
-                frame_data = data[png_start:next_png]
-                offset = next_png
-
-            frame_num += 1
-            content_hash = hashlib.sha256(frame_data).hexdigest()
-            frames.append(Frame(
-                frame_number=frame_num,
-                timestamp_seconds=(frame_num - 1) * 1.0,  # approximate
-                image_data=frame_data,
-                is_keyframe=True,
-                content_hash=content_hash,
-            ))
-
-        return frames
-
-    async def extract_keyframes(
-        self,
-        video_data: bytes,
-        max_keyframes: int = 20,
-        min_scene_duration: float = 2.0,
-    ) -> list[Keyframe]:
-        """Extract keyframes using scene detection."""
-        with tempfile.NamedTemporaryFile(suffix=".tmp", delete=False) as tmp_in:
-            tmp_in.write(video_data)
-            in_path = tmp_in.name
-
-        keyframes = []
-        try:
-            # Use scenedetect or ffmpeg scene detection
-            cmd = [
-                "ffmpeg", "-i", in_path,
-                "-vf", "select='gt(scene,0.3)',metadata=print:file=/dev/stdout",
-                "-vsync", "vfr",
-                "-f", "image2pipe",
-                "-vcodec", "png",
-                "-"
-            ]
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120.0)
-
-            if proc.returncode != 0:
-                raise HTTPException(500, f"Keyframe extraction failed: {stderr.decode()}")
-
-            # Parse scene change metadata from stderr
-            keyframes = self._parse_scene_metadata(stderr.decode(), stdout, max_keyframes)
-            return keyframes
-
-        finally:
-            try:
-                os.unlink(in_path)
-            except OSError:
-                pass
-
-    def _parse_scene_metadata(self, stderr: str, frame_data: bytes, max_keyframes: int) -> list[Keyframe]:
-        """Parse scene detection metadata from ffmpeg stderr."""
-        keyframes = []
-        frame_data_list = self._parse_png_frames(frame_data, max_keyframes)
-
-        # Parse pts_time from stderr
-        scene_times = []
-        for line in stderr.split('\n'):
-            if 'pts_time:' in line:
-                try:
-                    time_str = line.split('pts_time:')[1].split()[0]
-                    scene_times.append(float(time_str))
-                except (IndexError, ValueError):
-                    pass
-
-        for i, (timestamp, frame_data) in enumerate(zip(scene_times, frame_data_list)):
-            if i >= max_keyframes:
-                break
-            content_hash = hashlib.sha256(frame_data).hexdigest()
-            keyframes.append(Keyframe(
-                frame_number=i,
-                timestamp_seconds=timestamp,
-                image_data=frame_data,
-                importance_score=1.0 - (i * 0.05),  # Decreasing importance
-                content_hash=content_hash,
-            ))
-
-        return keyframes
+    async def extract_keyframes(self, video_data: bytes, max_keyframes=20, min_scene_duration=2.0) -> list[Keyframe]:
+        return await asyncio.to_thread(_scan, video_data, "key", max_keyframes, min_scene_duration)
 
 
 class SceneSegmenter:
-    """Segment video into scenes using scenedetect or ffmpeg."""
-
-    def __init__(self):
-        pass
-
-    async def segment(
-        self,
-        video_data: bytes,
-        threshold: float = 0.3,
-        min_scene_duration: float = 1.0,
-    ) -> list[Scene]:
-        """Segment video into scenes."""
-        with tempfile.NamedTemporaryFile(suffix=".tmp", delete=False) as tmp_in:
-            tmp_in.write(video_data)
-            in_path = tmp_in.name
-
-        try:
-            # Use scenedetect if available, else ffmpeg
-            try:
-                cmd = [
-                    "scenedetect", "-i", in_path,
-                    "detect-content", "--threshold", str(threshold),
-                    "list-scenes", "-q"
-                ]
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120.0)
-            except FileNotFoundError:
-                # Fallback to ffmpeg
-                cmd = [
-                    "ffmpeg", "-i", in_path,
-                    "-vf", f"select='gt(scene,{threshold})',metadata=print:file=/dev/stdout",
-                    "-vsync", "vfr", "-f", "null", "-"
-                ]
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120.0)
-                return self._parse_scenes_ffmpeg(stderr.decode())
-
-            if proc.returncode != 0:
-                raise HTTPException(500, f"Scene detection failed: {stderr.decode()}")
-
-            return self._parse_scenes_scenedetect(stdout.decode())
-
-        finally:
-            try:
-                os.unlink(in_path)
-            except OSError:
-                pass
-
-    def _parse_scenes_scenedetect(self, output: str) -> list[Scene]:
-        """Parse scenedetect list-scenes output."""
-        scenes = []
-        lines = output.strip().split('\n')
-        for line in lines[1:]:  # Skip header
-            parts = line.split(',')
-            if len(parts) >= 4:
-                try:
-                    scene_num = int(parts[0])
-                    start_time = float(parts[1])
-                    end_time = float(parts[2])
-                    duration = float(parts[3])
-                    scenes.append(Scene(
-                        start_time=start_time,
-                        end_time=end_time,
-                        start_frame=int(start_time * 30),  # approximate
-                        end_frame=int(end_time * 30),
-                        description=f"Scene {scene_num}",
-                    ))
-                except (IndexError, ValueError):
-                    pass
-        return scenes
-
-    def _parse_scenes_ffmpeg(self, stderr: str) -> list[Scene]:
-        """Parse ffmpeg scene detection output."""
-        scenes = []
-        scene_times = []
-        for line in stderr.split('\n'):
-            if 'pts_time:' in line:
-                try:
-                    time_str = line.split('pts_time:')[1].split()[0]
-                    scene_times.append(float(time_str))
-                except (IndexError, ValueError):
-                    pass
-
-        for i, time_val in enumerate(scene_times):
-            start = time_val
-            end = scene_times[i + 1] if i + 1 < len(scene_times) else time_val + 10
-            scenes.append(Scene(
-                start_time=start,
-                end_time=end,
-                start_frame=int(start * 30),
-                end_frame=int(end * 30),
-                description=f"Scene {i + 1}",
-            ))
-        return scenes
+    async def segment(self, video_data: bytes, threshold=0.3, min_scene_duration=1.0) -> list[Scene]:
+        return await asyncio.to_thread(_scan, video_data, "scenes", 300, min_scene_duration, threshold)
 
 
 class VideoSummarizer:
@@ -572,10 +345,11 @@ class VideoSummarizer:
         include_keyframes: bool = True,
     ) -> VideoSummary:
         """Generate a video summary."""
-        # Extract keyframes
+        if not 1 <= max_summary_length <= 10000:
+            raise HTTPException(422, "Invalid summary length")
         keyframes = await self._frame_extractor.extract_keyframes(
             video_data, max_keyframes=10
-        )
+        ) if include_keyframes else []
 
         # Segment scenes
         scenes = await self._scene_segmenter.segment(video_data)
@@ -586,15 +360,15 @@ class VideoSummarizer:
         # Generate summary text
         summary_text = self._generate_summary_text(keyframes, scenes, key_scenes)
 
-        if len(summary_text) > 500:
-            summary_text = summary_text[:500] + "..."
+        if len(summary_text) > max_summary_length:
+            summary_text = summary_text[:max_summary_length - 1] + "…"
 
         return VideoSummary(
             summary_text=summary_text,
             key_scenes=key_scenes,
             keyframes=keyframes,
             duration_seconds=sum(s.end_time - s.start_time for s in scenes),
-            confidence=0.85,
+            confidence=None,
         )
 
     def _generate_summary_text(
@@ -634,14 +408,13 @@ class VideoQAProcessor:
         model_id: Optional[str] = None,
     ) -> VQAResult:
         """Answer a question about video content."""
-        # Placeholder for actual VQA model inference
-        return VQAResult(
-            question=question,
-            answer="Answer based on video content analysis",
-            confidence=0.85,
-            evidence_frames=[0, 30, 60],
-            evidence_timestamps=[0.0, 30.0, 60.0],
-        )
+        raise HTTPException(503, "No approved local video question answering model configured")
+
+
+async def _transcribe(video_data, model_id, language):
+    from audio_intelligence import transcribe_audio
+    audio = await VideoMetadataExtractor().extract_audio(video_data)
+    return await transcribe_audio(audio, model_id=model_id, language=language)
 
 
 class CaptionGenerator:
@@ -658,27 +431,29 @@ class CaptionGenerator:
         model_id: Optional[str] = None,
     ) -> CaptionResult:
         """Generate captions for video."""
-        # Extract audio and transcribe
-        # Placeholder - would integrate with Whisper/faster-whisper
-        captions = [
-            {"start": 0.0, "end": 5.0, "text": "Hello, welcome to the video."},
-            {"start": 5.5, "end": 10.0, "text": "Today we'll be discussing..."},
-        ]
+        if format not in (CaptionFormat.srt, CaptionFormat.vtt, CaptionFormat.json):
+            raise HTTPException(422, "Unsupported caption format")
+        transcript = await _transcribe(video_data, model_id, language)
+        captions = []
+        for item in transcript.segments:
+            start, end = max(0, item["start"]), min(item["end"], transcript.duration_seconds)
+            text = " ".join(item["text"].split())
+            if text and round(end * 1000) > round(start * 1000):
+                captions.append({"start": start, "end": end, "text": text})
 
         if format == CaptionFormat.srt:
             caption_text = self._to_srt(captions)
         elif format == CaptionFormat.vtt:
             caption_text = self._to_vtt(captions)
-        elif format == CaptionFormat.json:
-            caption_text = json.dumps(captions, indent=2)
         else:
-            caption_text = json.dumps(captions)
+            caption_text = json.dumps(captions, ensure_ascii=False, indent=2)
 
         return CaptionResult(
             format=format,
             captions=captions,
-            language="en",
-            total_duration=10.0,
+            language=transcript.language,
+            total_duration=transcript.duration_seconds,
+            text=caption_text,
         )
 
     def _to_srt(self, captions: list[dict]) -> str:
@@ -686,7 +461,7 @@ class CaptionGenerator:
         for i, cap in enumerate(captions, 1):
             lines.append(str(i))
             lines.append(f"{self._format_time_srt(cap['start'])} --> {self._format_time_srt(cap['end'])}")
-            lines.append(cap['text'])
+            lines.append(escape(cap['text'], quote=False))
             lines.append("")
         return "\n".join(lines)
 
@@ -694,23 +469,18 @@ class CaptionGenerator:
         lines = ["WEBVTT", ""]
         for cap in captions:
             lines.append(f"{self._format_time_vtt(cap['start'])} --> {self._format_time_vtt(cap['end'])}")
-            lines.append(cap['text'])
+            lines.append(escape(cap['text'], quote=False))
             lines.append("")
         return "\n".join(lines)
 
     def _format_time_srt(self, seconds: float) -> str:
-        hours = int(seconds // 3600)
-        minutes = int((seconds % 3600) // 60)
-        secs = int(seconds % 60)
-        millis = int((seconds % 1) * 1000)
+        minutes, millis = divmod(round(seconds * 1000), 60000)
+        hours, minutes = divmod(minutes, 60)
+        secs, millis = divmod(millis, 1000)
         return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
 
     def _format_time_vtt(self, seconds: float) -> str:
-        hours = int(seconds // 3600)
-        minutes = int((seconds % 3600) // 60)
-        secs = int(seconds % 60)
-        millis = int((seconds % 1) * 1000)
-        return f"{hours:02d}:{minutes:02d}:{secs:02d}.{millis:03d}"
+        return self._format_time_srt(seconds).replace(",", ".")
 
 
 class VideoProcessor:
@@ -720,10 +490,9 @@ class VideoProcessor:
         self._metadata_extractor = VideoMetadataExtractor()
         self._frame_extractor = FrameExtractor()
         self._scene_segmenter = SceneSegmenter()
-        self._summarizer = VideoSummarizer(None, None)  # Will be set in __init__
+        self._summarizer = VideoSummarizer(self._frame_extractor, self._scene_segmenter)
         self._vqa = VideoQAProcessor()
         self._caption_gen = CaptionGenerator()
-        self._lock = asyncio.Lock()
 
     async def extract_metadata(
         self,
@@ -760,12 +529,7 @@ class VideoProcessor:
         max_summary_length: int = 500,
         include_keyframes: bool = True,
     ) -> VideoSummary:
-        # Reinitialize with actual components
-        self._summarizer = VideoSummarizer(
-            self._frame_extractor,
-            self._scene_segmenter,
-        )
-        return await self._summarizer.summarize(video_data, max_summary_length, True)
+        return await self._summarizer.summarize(video_data, max_summary_length, include_keyframes)
 
     async def answer_question(
         self,
@@ -798,18 +562,9 @@ class VideoProcessor:
         model_id: Optional[str] = None,
         language: Optional[str] = None,
     ) -> dict:
-        # Extract audio then transcribe
-        audio_data = await self.extract_audio(video_data)
-        # Would integrate with Whisper/faster-whisper
-        return {
-            "text": "Transcribed speech from video",
-            "segments": [
-                {"start": 0.0, "end": 5.0, "text": "Hello world"},
-                {"start": 5.0, "end": 10.0, "text": "This is a test"},
-            ],
-            "language": "en",
-            "duration": 10.0,
-        }
+        result = asdict(await _transcribe(video_data, model_id, language))
+        result["duration"] = result.pop("duration_seconds")
+        return result
 
     async def process_video(
         self,
@@ -818,35 +573,20 @@ class VideoProcessor:
         output_format: VideoFormat = VideoFormat.mp4,
     ) -> ProcessedVideo:
         """Process video with specified operations."""
-        operations_applied = []
-        content_hash = hashlib.sha256(video_data).hexdigest()
-
-        if "extract_audio" in operations:
-            operations_applied.append("extract_audio")
-        if "extract_frames" in operations:
-            operations_applied.append("extract_frames")
-        if "extract_keyframes" in operations:
-            operations_applied.append("extract_keyframes")
-        if "segment_scenes" in operations:
-            operations_applied.append("segment_scenes")
-        if "summarize" in operations:
-            operations_applied.append("summarize")
-        if "transcribe" in operations:
-            operations_applied.append("transcribe")
-        if "caption" in operations:
-            operations_applied.append("caption")
-
-        return ProcessedVideo(
-            video_id=str(uuid4()),
-            format=output_format.value,
-            width=1920,
-            height=1080,
-            duration_seconds=10.0,
-            size_bytes=len(video_data),
-            content_hash=content_hash,
-            processing_time_ms=1000,
-            operations=operations_applied,
-        )
+        handlers = {"extract_audio": self.extract_audio, "extract_frames": self.extract_frames,
+                    "extract_keyframes": self.extract_keyframes, "segment_scenes": self.segment_scenes,
+                    "summarize": self.summarize, "transcribe": self.transcribe_speech,
+                    "caption": self.generate_captions}
+        if not operations or len(set(operations)) != len(operations) or not set(operations) <= handlers.keys():
+            raise HTTPException(422, "Expected distinct supported video operations")
+        started = monotonic()
+        meta = await self.extract_metadata(video_data)
+        if output_format not in meta.format.split(",") and not (output_format == "mkv" and "matroska" in meta.format):
+            raise HTTPException(422, "Video transcoding is unavailable")
+        results = {name: await handlers[name](video_data) for name in operations}
+        return ProcessedVideo(str(uuid4()), meta.format, meta.width, meta.height, meta.duration_seconds,
+                              len(video_data), hashlib.sha256(video_data).hexdigest(),
+                              int((monotonic() - started) * 1000), list(results), results)
 
 
 _video_processor: VideoProcessor | None = None

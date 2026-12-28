@@ -1754,3 +1754,12 @@ pixel analysis. Tesseract read three words with box coordinates. WebP
 metadata, identical and changed pixels, invalid data and unavailable
 inference checks passed. Other model tasks need approved backends.
 No client or hosted inference route was enabled.
+
+### PR #90 · Measure local video operations
+
+In Progress · S2-03, S8-06 · AAI-03/06/08/09.
+The optional media helper uses FFmpeg, ffprobe and PyAV for local clips
+up to five minutes. A four-second fixture yielded 64,000 audio samples,
+four interval frames and two scenes with a cut at frame 20. Missing audio,
+missing weights and invalid inputs failed closed. Three subtitle formats
+passed with fixture transcripts. Real Whisper and device checks remain open.
