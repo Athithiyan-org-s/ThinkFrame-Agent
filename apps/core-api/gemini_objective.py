@@ -1,6 +1,6 @@
 """Replay an objective from the caller's immutable, independently settled requests."""
 from hashlib import sha256
-import json
+from execution_json import decode_execution_json
 from uuid import uuid5
 from typing import NamedTuple
 from local_agent import (AgentPolicy, Delegation, LocalGraph, Specialist,
@@ -45,7 +45,7 @@ def explicit_tasks(task, maximum):
 
 def context_tasks(task, maximum):
     # Only the user-authored message may supply tasks or dependencies.
-    envelope=json.loads(task)
+    envelope=decode_execution_json(task)
     if not isinstance(envelope,dict) or not isinstance(envelope.get("message"),str):
         raise ValueError("Invalid context")
     if len(encode(task).encode())>1600:
@@ -68,7 +68,7 @@ def expand_hosted(proposal, node, text, maximum_specialists):
     if any(node in task.after for task in proposal.tasks):
         return None
     try:
-        request = Delegation.model_validate_json(text)
+        request = Delegation.model_validate(decode_execution_json(text))
         if not request.evidence.strip() or not request.objective.strip():
             return None
         if any(task.role == request.delegate and
@@ -83,7 +83,7 @@ def expand_hosted(proposal, node, text, maximum_specialists):
         child = Specialist(id=child_id, objective=request.objective,
                            role=request.delegate, after=[node])
         return LocalGraph(tasks=[*proposal.tasks, child])
-    except ValidationError:
+    except ValueError:
         return None
 
 
@@ -152,7 +152,7 @@ def root_request(identifier, task, maximum, *, adaptive="bounded-v8",
     subject = task
     contextual = adaptive in CONTEXTUAL
     if contextual:
-        envelope = json.loads(task)
+        envelope = decode_execution_json(task)
         if not isinstance(envelope, dict) or not isinstance(envelope.get("message"), str):
             raise ValueError("Invalid context")
         subject = envelope["message"]
@@ -241,7 +241,7 @@ def adapt(proposal, assignment, row, manifest):
 
 async def objective_view(root, read, read_plan=None, save_plan=None, parallel_revision=None):
     try:
-        manifest = json.loads(root.prompt)
+        manifest = decode_execution_json(root.prompt)
         if (root.prompt, root.max_output) != root_request(
                 root.id, manifest["task"], manifest["maximum"], adaptive=manifest.get("intake", manifest.get("delegation")),
                 aggregate_input_limit=manifest.get("aggregate_input_limit"),aggregate_total_limit=manifest.get("aggregate_total_limit")):
@@ -304,8 +304,8 @@ async def objective_view(root, read, read_plan=None, save_plan=None, parallel_re
     else:
         try:
             proposal = (Proposal(tasks=[]) if manifest.get("intake") in MEASURED and truncated(manifest, root)
-                        else Proposal.model_validate_json(root.answer))
-        except ValidationError:
+                        else Proposal.model_validate(decode_execution_json(root.answer)))
+        except ValueError:
             # Never dispatch a malformed assignment. Offer one direct answer.
             proposal = Proposal(tasks=[])
         if manifest.get("intake") in SCOPED:

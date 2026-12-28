@@ -7,7 +7,8 @@ from uuid import UUID
 
 import httpx
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from tool_registry import json_object_keys
 from offline_api import Bearer, rpc
 
 
@@ -43,6 +44,13 @@ class RequestToolApproval(Strict):
     tool_input: str = Field(min_length=1, max_length=16384, repr=False)
     payload_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     title: str = Field(min_length=1, max_length=160)
+
+
+    @model_validator(mode="after")
+    def check_json_input(self):
+        if self.tool_name == "json_keys":
+            json_object_keys(self.tool_input)
+        return self
 
 
 class ChangeToolApproval(Strict):

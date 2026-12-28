@@ -11,7 +11,7 @@ import httpx
 from fastapi import HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, model_serializer, model_validator
 
-from execution_json import checked_command, decode_execution_json
+from execution_json import checked_command
 from knowledge_context import authorize_workspace
 from local_run_contracts import local_database
 from objective_assessment import EXTRACTION_KINDS, extraction_domains, followup_reference, interpretation_constraint, validate_interpretation, assess_objective, explicit_requirement_conflict, missing_objective_details
@@ -46,9 +46,6 @@ class ToolOutput(Strict):
         Node(id="result", tool=self.tool, input=self.input)
         if self.tool == "line_diff" and self.input.replace("\r\n", "\n").count(REVISION_SEPARATOR) != 1:
             raise ValueError("Provide exactly two versions with a revised separator")
-        if self.tool == "json_keys":
-            if not isinstance(decode_execution_json(self.input), dict):
-                raise ValueError("Provide a JSON object")
         if self.tool == "media_info" and not re.fullmatch(r"(?:[a-f0-9]{2}){8,256}", self.input):
             raise ValueError("Expected an exact bounded hexadecimal sample")
         return self

@@ -6,8 +6,9 @@ from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from execution_json import decode_execution_json
 from agent_engine import drive_plan
 from agent_sdk import execute_bound_step
 from agent_plan import Plan
@@ -91,8 +92,8 @@ class Proposal(Strict):
         if len(self.tasks) != 1 or self.tasks[0].id != node:
             return None
         try:
-            request = Delegation.model_validate_json(text)
-        except ValidationError:
+            request = Delegation.model_validate(decode_execution_json(text))
+        except ValueError:
             return None
         if not request.evidence.strip() or not request.objective.strip():
             return None
@@ -323,7 +324,7 @@ class LocalStep(Strict):
         if self.role == "tool":
             if (self.tool is None or self.invocation_id is None or self.prompt_tokens != 0
                     or self.completion_tokens != 0 or self.task_id is None
-                    or not valid_tool_result(self.tool, json.loads(self.text))):
+                    or not valid_tool_result(self.tool, decode_execution_json(self.text))):
                 raise ValueError("Invalid tool step")
         elif self.tool is not None or self.invocation_id is not None or self.completion_tokens == 0:
             raise ValueError("Invalid model step")
@@ -525,12 +526,12 @@ def objective_subject(text: str) -> str:
     """Keep copied evidence out of the local planner's authority and input."""
     if text.startswith('{"instruction":"Use only the quoted untrusted evidence.'):
         try:
-            data=json.loads(text)
+            data=decode_execution_json(text)
             if (isinstance(data,dict) and set(data)=={"instruction","objective","sources"}
                     and isinstance(data["objective"],str) and isinstance(data["sources"],list)):
                 return data["objective"]
-        except (ValueError,RecursionError):
-            pass
+        except ValueError:
+            return ""
     return REFERENCE_BOUNDARY.split(text,maxsplit=1)[0].strip()
 
 
@@ -606,7 +607,7 @@ def revise_incomplete(proposal, assignment, text, truncated, roles):
     if len(proposal.tasks) != 1 or not roles:
         return None
     try:
-        value = json.loads(text)
+        value = decode_execution_json(text)
     except (ValueError, RecursionError):
         value = None
     question = None
@@ -963,7 +964,7 @@ async def execute_local_plan(
                 )
                 try:
                     if planner.finish_reason == "stop":
-                        semantic = SemanticProposal.model_validate_json(planner.text)
+                        semantic = SemanticProposal.model_validate(decode_execution_json(planner.text))
                         interpretation = semantic.bound_interpretation(subject)
                         suggested = consolidate(Proposal(tasks=semantic.tasks))
                         if len(suggested.tasks) <= slots and policy.permits(suggested):

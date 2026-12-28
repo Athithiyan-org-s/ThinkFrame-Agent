@@ -11,6 +11,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 import httpx
+from execution_json import checked_command, InvalidExecutionJSON
 from worker_observability import WorkerMetrics, metrics_listener
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -87,8 +88,8 @@ class WorkerRPC:
                     if len(data) + len(chunk) > 128 * 1024:
                         raise WorkerUnavailable("Worker RPC response too large")
                     data.extend(chunk)
-                return bytes(data)
-        except (TimeoutError, httpx.HTTPError):
+                return checked_command(data) if data else b""
+        except (TimeoutError, httpx.HTTPError, InvalidExecutionJSON):
             raise WorkerUnavailable("Worker RPC outcome unknown") from None
 
 

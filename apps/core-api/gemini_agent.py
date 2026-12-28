@@ -7,6 +7,7 @@ through the caller-scoped API. The existing quota reservation is the
 ultimate dispatch idempotency boundary, including after run deletion.
 """
 import json
+from execution_json import decode_execution_json
 from collections.abc import Awaitable, Callable
 from uuid import UUID, uuid5
 
@@ -106,7 +107,7 @@ def agent_prompt(root_id, task, maximum, role, dependencies):
 def root_manifest(row):
     """A prompt marker is not an authorization grant or trusted model output."""
     try:
-        data = json.loads(row.prompt)
+        data = decode_execution_json(row.prompt)
         if not isinstance(data, dict) or set(data) != {
                 "schema", "root_id", "stage", "task", "max_output", "instruction", "sources"}:
             return None

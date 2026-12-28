@@ -7,9 +7,9 @@ import re
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from execution_json import decode_execution_json
-from media_render_contracts import DESIGN, validate_artifact
+from media_render_contracts import parse_design, validate_artifact
 from text_evidence import check_text_receipt
 
 SOCKET = "/run/thinkframe/tools/tool.sock"
@@ -45,6 +45,13 @@ CAPABILITIES = {tool.name: tool for tool in (
 )}
 
 
+def json_object_keys(source: str) -> list[str]:
+    value = decode_execution_json(source)
+    if not isinstance(value, dict) or len(value) > 128 or any(len(key.encode()) > 256 for key in value):
+        raise ValueError("Expected a bounded JSON object")
+    return sorted(value)
+
+
 class ToolRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     invocation_id: UUID
@@ -52,6 +59,15 @@ class ToolRequest(BaseModel):
     name: ToolName
     input: str = Field(max_length=16384, repr=False)
     payload_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+
+    @model_validator(mode="after")
+    def structured_input(self):
+        if self.name == "json_keys":
+            json_object_keys(self.input)
+        elif self.name == "render_media":
+            parse_design(self.input)
+        return self
 
 
 class ToolResult(BaseModel):
@@ -210,13 +226,12 @@ def verify_tool_result(name: ToolName, data: object, source: str) -> list[str]:
         if not isinstance(source, str) or len(source.encode()) > CAPABILITIES[name].input_bytes:
             raise ValueError("Invalid tool input")
     if name == "json_keys":
-        value = decode_execution_json(source)
-        if not isinstance(value, dict) or data["keys"] != sorted(value):
+        if data["keys"] != json_object_keys(source):
             raise ValueError("Unconfirmed JSON fields")
     elif name == "media_info":
         _check_media_sample(source, data)
     elif name == "render_media":
-        design = DESIGN.validate_json(source)
+        design = parse_design(source)
         if design.kind == "graphic":
             palette = b"".join(bytes((b, g, r, 0)) for r, g, b in design.palette)
             if (data["mime"] != "image/bmp" or data["bytes"] != 54 + len(palette) + 16384

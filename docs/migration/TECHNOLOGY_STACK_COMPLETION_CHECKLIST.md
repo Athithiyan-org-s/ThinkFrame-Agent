@@ -2944,3 +2944,11 @@ maintenance service includes receipt recovery. Local checks covered
 isolated imports, HTTP commands, bridge fixtures, Next.js, Go build and
 vet. Live gRPC remains open. One Go test still expects a duplicate
 operation to be forwarded, which the scoped gateway rejects.
+
+## 2026-12-28 · S2-03, S4-01, S5-01/02, S8-06 · Model decisions and worker receipts
+
+In Progress. Shared strict decoding covers planner interpretation, delegation,
+reassessment, embedded workflow commands, media designs and durable worker
+responses. Offline checks covered the direct fallback, valid specialist
+selection, nested duplicates, malformed Unicode and approval bounds.
+All four local Python service import checks passed. Live inference remains open.

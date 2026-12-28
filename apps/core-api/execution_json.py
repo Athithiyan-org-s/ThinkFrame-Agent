@@ -24,7 +24,12 @@ def _finite(token):
 def decode_execution_json(body: bytes | bytearray | str):
     try:
         text = body if isinstance(body, str) else body.decode("utf-8")
-        return json.loads(text, object_pairs_hook=_unique_fields, parse_constant=_finite, parse_float=_finite)
+        value = json.loads(text, object_pairs_hook=_unique_fields, parse_constant=_finite, parse_float=_finite)
+        # Python accepts isolated UTF-16 escapes. Do not pass them to a
+        # UTF-8 sink that might replace them or fail after dispatch.
+        if "\\u" in text or isinstance(body, str) and not text.isascii():
+            json.dumps(value, ensure_ascii=False).encode("utf-8")
+        return value
     except (ValueError, RecursionError):
         # Keep private payloads out of diagnostics, including JSONDecodeError.doc.
         raise InvalidExecutionJSON("Invalid execution message") from None

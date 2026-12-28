@@ -1,6 +1,6 @@
 """Custom provider-neutral bounded plan executor. No tools or model-selected permissions."""
 import asyncio
-import json
+from execution_json import decode_execution_json
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
@@ -140,16 +140,8 @@ def parse_model_plan(text: str, *, step_limit: int, allowed_actions: frozenset[s
     if not isinstance(text, str) or len(text.encode("utf-8")) > 16384:
         raise JobFailure("INVALID_AGENT_PLAN")
 
-    def unique_pairs(items):
-        result = {}
-        for key, value in items:
-            if key in result:
-                raise ValueError("Duplicate plan field")
-            result[key] = value
-        return result
-
     try:
-        plan = Plan.from_proposal(json.loads(text, object_pairs_hook=unique_pairs), step_limit=step_limit)
+        plan = Plan.from_proposal(decode_execution_json(text), step_limit=step_limit)
         if not allowed_actions or any(t.action not in allowed_actions for t in plan.tasks):
             raise ValueError("Unapproved action")
     except (ValueError, TypeError, RecursionError):

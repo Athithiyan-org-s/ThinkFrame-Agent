@@ -7,8 +7,9 @@ from uuid import UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator, StrictInt, StrictStr
 from durable_worker import JobFailure, JobOutcomeUnknown, WorkerUnavailable
-from tool_registry import ToolName, ToolRegistry, ToolRequest, ToolUnavailable, enabled as tools_enabled, valid_tool_result, verify_tool_result
-from media_render_contracts import DESIGN
+from tool_registry import ToolName, ToolRegistry, ToolRequest, ToolUnavailable, enabled as tools_enabled, json_object_keys, valid_tool_result, verify_tool_result
+from execution_json import decode_execution_json
+from media_render_contracts import parse_design
 from operation_resources import observe_operation
 
 
@@ -57,12 +58,14 @@ class Node(BaseModel):
             if self.id != "advance" or self.input is None or self.from_node is not None or self.when is not None:
                 raise ValueError("Invalid internal graph advancement request")
             try:
-                payload = json.loads(self.input)
+                payload = decode_execution_json(self.input)
                 root = payload["root"]
-                if set(payload) != {"root"} or str(UUID(root)) != root:
+                if set(payload) != {"root"} or not isinstance(root, str) or str(UUID(root)) != root:
                     raise ValueError()
             except (ValueError, TypeError, KeyError):
                 raise ValueError("Invalid internal graph root") from None
+        if self.tool == "json_keys" and self.input is not None:
+            json_object_keys(self.input)
         if self.tool == "media_info" and (
             self.input is None or not re.fullmatch(r"(?:[0-9a-f]{2}){8,4096}", self.input)
         ):
@@ -71,7 +74,7 @@ class Node(BaseModel):
             if self.input is None or self.from_node is not None:
                 raise ValueError("Knowledge search requires a fixed query")
             try:
-                payload=json.loads(self.input)
+                payload=decode_execution_json(self.input)
             except (ValueError,TypeError):
                 raise ValueError("Invalid knowledge query") from None
             if (not isinstance(payload,dict) or set(payload)!={"query"}
@@ -81,7 +84,7 @@ class Node(BaseModel):
         if self.tool=="render_media":
             if self.id!="render" or self.input is None or self.when is not None:
                 raise ValueError("Expected dedicated media render")
-            DESIGN.validate_json(self.input)
+            parse_design(self.input)
         return self
 
 
@@ -156,7 +159,7 @@ def make_workflow_handler(rpc,store,worker_id,*,allow_media_render=False):
         if not enabled():
             raise JobFailure("WORKFLOW_DISABLED")
         binding = store.binding(job, worker_id)
-        context = WorkflowContext.model_validate_json(await rpc("read_tool_workflow_context",binding))
+        context = WorkflowContext.model_validate(decode_execution_json(await rpc("read_tool_workflow_context",binding)))
         if (context.id,context.workspace_id,context.actor_id) != (job.resource_id,job.workspace_id,job.actor_id):
             raise JobFailure("INVALID_WORKFLOW_CONTEXT")
 
@@ -170,7 +173,7 @@ def make_workflow_handler(rpc,store,worker_id,*,allow_media_render=False):
                 raise JobFailure("INVALID_WORKFLOW_CONTEXT")
             # This check locks and reauthorizes the same lease, immutable plan,
             # current membership and cancellation before/after each pure tool.
-            current = WorkflowContext.model_validate_json(await rpc("read_tool_workflow_context",binding))
+            current = WorkflowContext.model_validate(decode_execution_json(await rpc("read_tool_workflow_context",binding)))
             if current != context:
                 raise JobFailure("WORKFLOW_CONTEXT_CHANGED")
 
@@ -178,7 +181,7 @@ def make_workflow_handler(rpc,store,worker_id,*,allow_media_render=False):
                    or os.getenv("THINKFRAME_WORKFLOW_CHECKPOINTS") == "true")
 
         async def checkpoint(node=None, output=None):
-            snapshot = json.loads(await rpc("workflow_checkpoint", {
+            snapshot = decode_execution_json(await rpc("workflow_checkpoint", {
                 **binding, "p_node": node, "p_output": output,
             }))
             return restore(context, snapshot)
@@ -197,13 +200,13 @@ def make_workflow_handler(rpc,store,worker_id,*,allow_media_render=False):
                 raise JobFailure("WORKFLOW_INPUT_LIMIT")
             if node.tool=="graph_advance":
                 try:
-                    payload=json.loads(raw)
+                    payload=decode_execution_json(raw)
                     root=UUID(payload["root"])
                 except (ValueError,TypeError,KeyError):
                     raise JobFailure("INVALID_GRAPH_ADVANCE_REQUEST") from None
                 try:
                     await authorize(job.workspace_id)
-                    result=json.loads(await rpc("advance_reviewed_graph",{
+                    result=decode_execution_json(await rpc("advance_reviewed_graph",{
                         **binding,"p_root":str(root),"p_tools_enabled":tools_enabled()}))
                     if (not valid_tool_result("graph_advance", result)
                             or any(item["job_id"] in {str(job.id), str(root)} for item in result["admitted"])):
@@ -233,9 +236,9 @@ def make_workflow_handler(rpc,store,worker_id,*,allow_media_render=False):
                 async with observe_operation(rpc,binding,node,raw) as observation:
                     try:
                         await authorize(job.workspace_id)
-                        payload=json.loads(raw)
+                        payload=decode_execution_json(raw)
                         observation.mark_dispatched()
-                        data=json.loads(await rpc("search_bound_knowledge",{
+                        data=decode_execution_json(await rpc("search_bound_knowledge",{
                             **binding,"p_query":payload["query"]}))
                         if not valid_tool_result(node.tool,data):
                             raise ValueError("Invalid knowledge receipt")

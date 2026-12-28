@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException, Request, Response
 from offline_api import Bearer, rpc
 from knowledge_context import authorize_workspace
+from execution_json import decode_execution_json
 from tool_registry import ToolRegistry, ToolRequest, ToolResult, ToolUnavailable, enabled, CAPABILITIES
 from workspace_entitlements import require_execution_entitlement
 
@@ -101,8 +102,7 @@ def install_tool_routes(app, credentials, authenticated_user, client):
             return {"jsonrpc": "2.0", "id": identity, "error": {"code": code, "message": message}}
 
         try:
-            from local_registry import unique
-            body = json.loads(data, object_pairs_hook=unique)
+            body = decode_execution_json(data)
         except (ValueError, RecursionError):
             return error(-32700, "Parse error")
         if (not isinstance(body, dict) or body.get("jsonrpc") != "2.0"

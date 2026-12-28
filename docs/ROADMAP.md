@@ -1453,3 +1453,11 @@ The Go gateway, Next.js request reader and Core reject duplicate fields,
 including escaped keys in nested records, before dispatch. The gRPC
 bridge accepts read-only tool review for a specific workspace, objective
 and plan version (1–16) under the existing authorization checks.
+
+## 2026-12-28 · PR #90 · Unambiguous plans and receipts
+
+In Progress · AAI-02–09 · Phases 06, 08, 10–14, 16–17, 20–21.
+Local and Gemini planners discard ambiguous assignments. A repeated
+delegation field cannot request an extra specialist. Approval requests,
+workflows and direct tools check JSON key limits before dispatch. The
+worker treats malformed acknowledgements as an unknown outcome.

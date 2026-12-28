@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException, Request, Response
 
 from web_account import CallerAPI
-from media_render_contracts import DESIGN, RenderRow
+from media_render_contracts import parse_design, RenderRow
 from caption_revisions import CaptionEdit, CaptionView
 from longform_media import LongformView
 from streaming_caption_media import StreamingCaptionView
@@ -712,8 +712,8 @@ def install_media(app, *, invoke, access, ui, action, hidden, read_form, redirec
         body={"id":job_id}
         if operation=="submit":
             try:
-                body["design"]=DESIGN.validate_json(text(values["design"],8192)).model_dump(mode="json")
-            except ValidationError:
+                body["design"]=parse_design(text(values["design"],8192)).model_dump(mode="json")
+            except ValueError:
                 invalid()
         if operation in ("submit","erase"):
             body["consent"]=True

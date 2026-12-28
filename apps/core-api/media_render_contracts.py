@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 import re
 
+from execution_json import decode_execution_json
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 class Strict(BaseModel):
@@ -47,6 +48,13 @@ class Melody(Strict):
 
 Design=Annotated[Graphic|Melody,Field(discriminator="kind")]
 DESIGN=TypeAdapter(Design)
+
+
+def parse_design(source: str) -> Design:
+    if len(source.encode()) > 4096:
+        raise ValueError("Design exceeds sandbox byte limit")
+    return DESIGN.validate_python(decode_execution_json(source))
+
 
 def validate_artifact(data):
     if (not isinstance(data,dict) or set(data)!={"mime","bytes","sha256","hex"}
