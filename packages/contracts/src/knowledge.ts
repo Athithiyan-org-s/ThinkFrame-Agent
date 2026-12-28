@@ -11,6 +11,11 @@ const workspace = z.object({ workspace_id: z.string().uuid() });
 const visibility = z.enum(['private', 'workspace']);
 const id = z.string().uuid();
 const timestamp = z.string().datetime({ offset: true });
+const indexTarget = {
+  document_id: id,
+  revision: z.string().regex(/^[a-f0-9]{64}$/),
+  publication_id: id,
+};
 export const knowledgeCommandSchema = z.discriminatedUnion('operation', [
   workspace
     .extend({
@@ -21,6 +26,14 @@ export const knowledgeCommandSchema = z.discriminatedUnion('operation', [
     })
     .strict(),
   workspace.extend({ operation: z.literal('filing') }).strict(),
+  workspace.extend({
+    operation: z.literal('consolidate'),
+    similarity_threshold: z.number().min(0).max(1).optional(),
+    max_results: z.number().int().min(1).max(200).optional(),
+  }).strict(),
+  workspace.extend({
+    operation: z.literal('invalidate_index'), ...indexTarget, confirm: z.literal(true),
+  }).strict(),
   workspace
     .extend({
       operation: z.literal('file'),
@@ -115,7 +128,34 @@ export const memorySchema = z
     expires_at: timestamp,
   })
   .strict();
+const indexReview = z.object({
+  workspace_id: id,
+  actor_id: id,
+  truncated: z.boolean(),
+  documents: z.array(z.object({
+    id, title: z.string().min(1).max(320), revision: indexTarget.revision, publication_id: id.nullable(),
+  }).strict()).max(100),
+  matches: z.array(z.object({
+    kind: z.enum(['document', 'memory']), left_id: id, right_id: id,
+    method: z.enum(['exact', 'cosine']), similarity: z.number().min(0).max(1),
+  }).strict()).max(200),
+}).strict().refine(({ documents, matches }) => {
+  const docs = new Map(documents.map((d) => [d.id, d]));
+  return docs.size === documents.length && matches.every((pair) => {
+    if (pair.left_id >= pair.right_id || (pair.method === 'exact' && pair.similarity !== 1)) return false;
+    if (pair.kind === 'memory') return pair.method === 'exact';
+    const left = docs.get(pair.left_id), right = docs.get(pair.right_id);
+    return left && right && (pair.method === 'exact'
+      ? left.revision === right.revision
+      : left.revision !== right.revision && !!left.publication_id && !!right.publication_id);
+  });
+});
 export const knowledgeResponseSchema = z.discriminatedUnion('operation', [
+  z.object({ operation: z.literal('consolidate'), data: indexReview }).strict(),
+  z.object({
+    operation: z.literal('invalidate_index'),
+    data: z.object({ workspace_id: id, actor_id: id, ...indexTarget, reused: z.boolean() }).strict(),
+  }).strict(),
   z
     .object({
       operation: z.literal('office_preview'),

@@ -90,6 +90,7 @@
 
 !local_run_contracts.py
 !local_prompt_accounting.py
+!knowledge_index_review.py
 !local_run_api.py
 !local_run_worker.py
 !specialist_worker.py

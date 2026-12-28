@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from knowledge_index_review import IndexReceipt, IndexReview
 from local_prompt_accounting import PromptAccounting
 from workflow_evidence import citation_options, workflow_prompt
 from web_stream import RunStreams, panel
@@ -650,6 +651,9 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         if not documents:
             content+='<p>No visible documents.</p>'
         if not offline_available():
+            if row['role'] != 'viewer':
+                content += action(request, path + '/consolidate', hidden('actor', str(session.user_id)),
+                                  'Review duplicates and local indexes')
             content += '<h2>Reindex existing document</h2><p>Re-embed your own unexpired document using the configured local model.</p>'
             rebuild_id = str(uuid4())
             content += '<p>Rebuild request ' + e(rebuild_id) + '. If the reply is lost, check ingestion jobs before starting another request.</p>'
@@ -669,12 +673,63 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
     async def knowledge_action(request: Request, workspace_id: UUID, operation: str):
         if not knowledge_available():
             raise HTTPException(404, 'Knowledge is disabled')
-        if operation not in ('office_preview','file','ingest', 'reindex', 'search', 'remember', 'forget_document', 'forget_memory'):
+        if operation not in ('consolidate','invalidate_index','office_preview','file','ingest', 'reindex', 'search', 'remember', 'forget_document', 'forget_memory'):
             invalid()
         values = await read_form(request, max_bytes=140 * 1024 if operation in ('ingest','office_preview') else 16 * 1024)
         session, row = await access(request, workspace_id)
         workspace = str(workspace_id)
         path = workspace_path(workspace, 'knowledge')
+        if operation in ('consolidate', 'invalidate_index'):
+            if offline_available():
+                invalid()
+            if row['role'] == 'viewer' or values.pop('actor', None) != str(session.user_id):
+                raise HTTPException(403, 'Workspace or account changed')
+            fields = {}
+            if operation == 'invalidate_index':
+                exact(values, 'document_id', 'revision', 'publication_id', 'confirm')
+                if values['confirm'] != 'yes' or not re.fullmatch('[a-f0-9]{64}', values['revision']):
+                    invalid()
+                fields = dict(document_id=uid(values['document_id']), revision=values['revision'],
+                              publication_id=uid(values['publication_id']), confirm=True)
+            else:
+                exact(values)
+            payload = await command(session, '/v1/knowledge', workspace, operation, **fields)
+            try:
+                result = (IndexReceipt if fields else IndexReview).model_validate(payload)
+            except ValueError:
+                bad_core()
+            if str(result.actor_id) != str(session.user_id) or result.workspace_id != workspace_id:
+                bad_core()
+            if fields:
+                if (str(result.document_id), result.revision, str(result.publication_id)) != (
+                    fields['document_id'], fields['revision'], fields['publication_id']
+                ):
+                    bad_core()
+                return ui(request, 'Index change confirmed',
+                          '<p>The reviewed index was cleared. A later rebuild is unaffected.</p>' +
+                          link(path, 'Back to knowledge'), row=row)
+            content = '<p>Exact copies and similar documents at 85% or higher. No sources were changed.</p>'
+            titles = {doc.id: doc.title for doc in result.documents}
+            for pair in result.matches:
+                content += '<article><h3>' + e(pair.kind.title()) + ' · ' + (
+                    'Exact copy' if pair.method == 'exact' else f'{pair.similarity:.1%} similarity') + '</h3>'
+                for key in (pair.left_id, pair.right_id):
+                    content += '<p>' + link(query(path + '/lifecycle', source_kind=pair.kind, source_id=str(key)),
+                                            titles.get(key, 'Memory') + ' · ' + str(key)) + '</p>'
+                content += '</article>'
+            if not result.matches:
+                content += '<p>No matches found in this review.</p>'
+            if result.truncated:
+                content += '<p>Only a subset of sources or matches is shown.</p>'
+            content += '<h2>Local search indexes</h2><p>Clearing an index keeps the document and keyword search. Rebuild it to restore semantic search.</p>'
+            for doc in result.documents:
+                if doc.publication_id:
+                    content += '<article><h3>' + e(doc.title) + '</h3><p>' + str(doc.id) + '</p>'
+                    content += action(request, path + '/invalidate_index',
+                        hidden('actor', str(result.actor_id)) + hidden('document_id', str(doc.id)) +
+                        hidden('revision', doc.revision) + hidden('publication_id', str(doc.publication_id)) +
+                        confirm('Clear this local index only'), 'Clear index') + '</article>'
+            return ui(request, 'Review duplicates and indexes', content + link(path, 'Back to knowledge'), row=row)
         if operation=='office_preview':
             pictures=choice(values.pop('pictures','no'),('yes','no'))
             exact(values,'kind','content')

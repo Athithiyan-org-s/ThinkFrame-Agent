@@ -15,6 +15,7 @@ type Docs = Extract<KnowledgeResponse, { operation: 'documents' }>['data'];
 type Jobs = Extract<KnowledgeResponse, { operation: 'ingests' }>['data'];
 type Memories = Extract<KnowledgeResponse, { operation: 'memories' }>['data'];
 type Citations = Extract<KnowledgeResponse, { operation: 'search' }>['data'];
+type IndexReview = Extract<KnowledgeResponse, { operation: 'consolidate' }>['data'];
 type Operation = KnowledgeCommand['operation'];
 type WorkspaceCommand = KnowledgeCommand extends infer C
   ? C extends KnowledgeCommand
@@ -39,6 +40,7 @@ export default function KnowledgeWorkspace({
   const [filing, setFiling] = useState<Record<string, string>>({});
   const [collection, setCollection] = useState('');
   const collections = Array.from(new Set(Object.values(filing))).sort();
+  const [review, setReview] = useState<IndexReview>();
   const [docs, setDocs] = useState<Docs>([]);
   const [jobs, setJobs] = useState<Jobs>([]);
   const [memories, setMemories] = useState<Memories>([]);
@@ -90,6 +92,7 @@ export default function KnowledgeWorkspace({
     [workspaceId, actorId],
   );
   const refresh = useCallback(async () => {
+    setReview(undefined);
     const operations: Operation[] = ['documents', 'ingests', 'memories'];
     const result = await Promise.all(
       operations.map((operation) => command({ operation } as WorkspaceCommand)),
@@ -133,6 +136,33 @@ export default function KnowledgeWorkspace({
       setBusy(false);
     }
   }
+  async function reviewIndexes() {
+    setReview(undefined);
+    const result = await command({ operation: 'consolidate' });
+    if (result.operation !== 'consolidate' || result.data.actor_id !== actorId ||
+        result.data.workspace_id !== workspaceId) throw new Error('Review unavailable.');
+    setReview(result.data);
+  }
+
+  async function clearIndex(doc: IndexReview['documents'][number]) {
+    if (!doc.publication_id || !window.confirm(
+      'Clear the local search index for “' + doc.title + '” (' + doc.id +
+      ')? The document and keyword search will remain available. Rebuild to restore semantic search.',
+    )) return;
+    setReview(undefined);
+    const result = await command({
+      operation: 'invalidate_index', document_id: doc.id, publication_id: doc.publication_id,
+      revision: doc.revision, confirm: true,
+    });
+    if (result.operation !== 'invalidate_index' || result.data.actor_id !== actorId ||
+        result.data.workspace_id !== workspaceId || result.data.document_id !== doc.id ||
+        result.data.publication_id !== doc.publication_id || result.data.revision !== doc.revision)
+      throw new Error('Index change unconfirmed. Review current indexes.');
+    setCitations([]);
+    setNotice('The reviewed index was cleared. Any later rebuild is unaffected.');
+    await refresh();
+  }
+
   async function reindex(documentId: string) {
     if (!semantic || !canWrite || busy || lifecycleBusy || (rebuild && rebuild.document_id !== documentId)) return;
     if (!rebuild && jobs.some((job) => job.document_id === documentId &&
@@ -237,6 +267,40 @@ export default function KnowledgeWorkspace({
       </p>
       {error && <p role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
+      {semantic && canWrite && (
+        <section>
+          <button type="button" disabled={busy || lifecycleBusy} onClick={() => void perform(reviewIndexes)}>
+            Review duplicates and local indexes
+          </button>
+          {review && <>
+            <p>Exact copies and similar documents at 85% or higher. This review leaves your sources unchanged.</p>
+            {review.truncated && <p>Only a subset of sources or matches is shown.</p>}
+            {!review.matches.length && <p>No matches found in this review.</p>}
+            <ul>{review.matches.map((pair) => (
+              <li key={pair.kind + pair.left_id + pair.right_id}>
+                {pair.method === 'exact' ? 'Exact copy' : (pair.similarity * 100).toFixed(1) + '% similarity'}
+                {[pair.left_id, pair.right_id].map((id) => (
+                  <button type="button" key={id} disabled={busy || lifecycleBusy}
+                    onClick={() => lifecycle.current?.readTarget({ source_kind: pair.kind, source_id: id })}>
+                    Inspect {review.documents.find((d) => d.id === id)?.title ?? pair.kind} · {id}
+                  </button>
+                ))}
+              </li>
+            ))}</ul>
+            <h3>Local search indexes</h3>
+            <p>Clearing an index keeps the document and keyword search. Rebuild to restore semantic search.</p>
+            <ul>{review.documents.map((doc) => (
+              <li key={doc.id}>{doc.title} · {doc.id}{' '}
+                {doc.publication_id ? (
+                  <button type="button" disabled={busy || lifecycleBusy}
+                    onClick={() => void perform(() => clearIndex(doc))}>Clear index…</button>
+                ) : 'No index available to clear'}
+              </li>
+            ))}</ul>
+            <button type="button" onClick={() => setReview(undefined)}>Close review</button>
+          </>}
+        </section>
+      )}
       {semantic && canWrite && rebuild && !busy && (
         <aside>
           <p>Unconfirmed index rebuild {rebuild.id} for document {rebuild.document_id}.

@@ -35,7 +35,7 @@ export async function POST(request: Request) {
     );
     if (!parsed.success) return offlineError(400);
     const command = parsed.data;
-    if (command.operation === 'reindex') {
+    if (['reindex', 'consolidate', 'invalidate_index'].includes(command.operation)) {
       if (mode !== 'semantic') return offlineError(404);
       if (!actor) return offlineError(403);
     }
@@ -75,6 +75,15 @@ export async function POST(request: Request) {
     if (
       !result.success ||
       result.data.operation !== command.operation ||
+      ((result.data.operation === 'consolidate' || result.data.operation === 'invalidate_index') &&
+        (result.data.data.workspace_id !== command.workspace_id || result.data.data.actor_id !== actor)) ||
+      (command.operation === 'consolidate' && result.data.operation === 'consolidate' &&
+        (result.data.data.matches.length > (command.max_results ?? 50) ||
+          result.data.data.matches.some((item) => item.similarity + 1e-7 < (command.similarity_threshold ?? 0.85)))) ||
+      (command.operation === 'invalidate_index' && result.data.operation === 'invalidate_index' &&
+        (result.data.data.document_id !== command.document_id ||
+          result.data.data.revision !== command.revision ||
+          result.data.data.publication_id !== command.publication_id)) ||
       (command.operation === 'ingest' &&
         result.data.operation === 'ingest' &&
         result.data.data.id !== command.id) ||

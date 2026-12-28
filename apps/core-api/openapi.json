@@ -12033,6 +12033,94 @@
         ],
         "title": "Inbox"
       },
+      "IndexReceipt": {
+        "properties": {
+          "workspace_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Workspace Id"
+          },
+          "actor_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Actor Id"
+          },
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "publication_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Publication Id"
+          },
+          "reused": {
+            "type": "boolean",
+            "title": "Reused"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "workspace_id",
+          "actor_id",
+          "document_id",
+          "revision",
+          "publication_id",
+          "reused"
+        ],
+        "title": "IndexReceipt"
+      },
+      "IndexReview": {
+        "properties": {
+          "workspace_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Workspace Id"
+          },
+          "actor_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Actor Id"
+          },
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewedDocument"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Documents"
+          },
+          "matches": {
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeMatch"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Matches"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "workspace_id",
+          "actor_id",
+          "documents",
+          "matches",
+          "truncated"
+        ],
+        "title": "IndexReview"
+      },
       "IngestStatus": {
         "properties": {
           "id": {
@@ -12680,7 +12768,7 @@
           "operation"
         ],
         "title": "KnowledgeConsolidate",
-        "description": "Consolidate similar memories and documents, deduplicating redundant content."
+        "description": "Review duplicate memories and similar documents without modifying sources."
       },
       "KnowledgeCursor": {
         "properties": {
@@ -12816,38 +12904,37 @@
             "title": "Operation"
           },
           "document_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "string",
+            "format": "uuid",
             "title": "Document Id"
           },
           "revision": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[0-9a-f]{64}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
             "title": "Revision"
+          },
+          "publication_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Publication Id"
+          },
+          "confirm": {
+            "type": "boolean",
+            "title": "Confirm"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "workspace_id",
-          "operation"
+          "operation",
+          "document_id",
+          "revision",
+          "publication_id",
+          "confirm"
         ],
         "title": "KnowledgeInvalidate",
-        "description": "Mark stale index entries for invalidation and recovery."
+        "description": "Clear only the reviewed publication, retaining the document and keyword index."
       },
       "KnowledgeLifecycleCommand": {
         "properties": {
@@ -13005,6 +13092,52 @@
           "operation"
         ],
         "title": "KnowledgeList"
+      },
+      "KnowledgeMatch": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "document",
+              "memory"
+            ],
+            "title": "Kind"
+          },
+          "left_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Left Id"
+          },
+          "right_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Right Id"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "cosine"
+            ],
+            "title": "Method"
+          },
+          "similarity": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Similarity"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "left_id",
+          "right_id",
+          "method",
+          "similarity"
+        ],
+        "title": "KnowledgeMatch"
       },
       "KnowledgeRef": {
         "properties": {
@@ -13204,7 +13337,9 @@
               "remember",
               "replace_memory",
               "forget_document",
-              "forget_memory"
+              "forget_memory",
+              "consolidate",
+              "invalidate_index"
             ],
             "title": "Operation"
           },
@@ -13242,6 +13377,12 @@
               },
               {
                 "$ref": "#/components/schemas/IngestStatus"
+              },
+              {
+                "$ref": "#/components/schemas/IndexReview"
+              },
+              {
+                "$ref": "#/components/schemas/IndexReceipt"
               },
               {
                 "type": "string",
@@ -18100,6 +18241,47 @@
           "installation_copies_data_only"
         ],
         "title": "ReviewPolicy"
+      },
+      "ReviewedDocument": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "publication_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publication Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "revision",
+          "publication_id"
+        ],
+        "title": "ReviewedDocument"
       },
       "RoleChange": {
         "properties": {

@@ -31,6 +31,7 @@ fun KnowledgePanel(api:NativeApi,workspace:String,foreground:Boolean,back:()->Un
 
 @Composable
 private fun WorkspaceKnowledge(api:NativeApi,workspace:String,foreground:Boolean,back:()->Unit){
+    var reviewIndexes by remember(workspace){mutableStateOf(false)}
     var lifecycle by remember(workspace){mutableStateOf(false)}
     var lifecycleKind by remember(workspace){mutableStateOf<String?>(null)}
     var lifecycleID by remember(workspace){mutableStateOf<String?>(null)}
@@ -137,6 +138,10 @@ private fun WorkspaceKnowledge(api:NativeApi,workspace:String,foreground:Boolean
             }finally{busy=false}
         }
     }
+    if(reviewIndexes){
+        KnowledgeIndexReview(api,workspace,foreground){reviewIndexes=false}
+        return
+    }
     LaunchedEffect(workspace){run("list")}
     LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)){
         item{
@@ -145,6 +150,7 @@ private fun WorkspaceKnowledge(api:NativeApi,workspace:String,foreground:Boolean
                 OutlinedButton({run("list")},enabled=!busy){Text("Refresh library")}
             }
             OutlinedButton({lifecycleKind=null;lifecycleID=null;lifecycleOrdinal=null;lifecycle=true},enabled=!busy&&foreground){Text("Source retention, exact citations and deletion history")}
+            OutlinedButton({reviewIndexes=true},enabled=!busy && foreground){Text("Review duplicates and local indexes")}
             if(busy)LinearProgressIndicator()
             Text(message)
             OutlinedTextField(collection,{if(it.length<=80){collection=it;hits=emptyList()}},

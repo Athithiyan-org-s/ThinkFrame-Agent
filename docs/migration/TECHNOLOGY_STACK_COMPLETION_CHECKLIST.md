@@ -3091,3 +3091,14 @@ IDs, foreign access, held jobs and unchanged workflow uniqueness. Local
 checks covered the mounted Next.js editor, Python web, Tauri retries and
 the Windows cross-build. SwiftUI and Compose device checks and live local
 semantic model acceptance remain open.
+
+### 2026-12-28 · PR #90 · Reviewed knowledge maintenance
+
+In Progress · S2-03, S4-01, S5-01/02, S7-01–04, S8-06 · AAI-06/08/09.
+The Core command, RPC allowlist, OpenAPI export, compatibility renderer,
+Next.js route, Tauri, Android and SwiftUI use scoped review and publication
+receipts. Local PostgreSQL and PostgREST checks exercised exact and cosine
+matches, authorization, concurrent confirmation, rebuilds and retained
+keyword search using synthetic vectors. Next.js, compatibility and Tauri
+checks covered confirmation and incorrect receipts. Device builds and a
+live semantic model remain unverified. No hosted migrations were applied.

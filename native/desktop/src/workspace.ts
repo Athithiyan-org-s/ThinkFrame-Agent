@@ -1789,6 +1789,72 @@ watch.onchange=()=>{
   timer=window.setInterval(()=>void update(),30000);void update();
 };
 
+function knowledgeIndexReview(current:()=>boolean, inspect:(kind:string,id:string)=>Promise<void>){
+  const panel=document.createElement("section");
+  const notice=text(panel,"");notice.setAttribute("role","status");
+  const results=document.createElement("div");
+  const validID=(id:unknown)=>typeof id==="string"&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id);
+  async function request(payload:Row){
+    const reply=await call("knowledge",payload);
+    if(!current()||reply?.operation!==payload.operation||reply.data?.actor_id!==actor||
+        reply.data.workspace_id!==space.value)throw Error();
+    return reply.data;
+  }
+  button(panel,"Review duplicates and local indexes",async()=>{
+    if(!current())return;
+    results.replaceChildren();
+    notice.textContent="Review unavailable. Check that local semantic knowledge is enabled.";
+    const review=await request({operation:"consolidate"});
+    if(!current())return;
+    if(!Array.isArray(review.documents)||review.documents.length>100||!Array.isArray(review.matches)||
+        review.matches.length>50||typeof review.truncated!=="boolean")throw Error();
+    const docs=new Map<string,Row>();
+    for(const doc of review.documents){
+      if(!validID(doc.id)||docs.has(doc.id)||typeof doc.title!=="string"||[...doc.title].length>160||
+          typeof doc.revision!=="string"||!/^[0-9a-f]{64}$/.test(doc.revision)||
+          (doc.publication_id!==null&&!validID(doc.publication_id)))throw Error();
+      docs.set(doc.id,doc);
+    }
+    const view=document.createElement("div");
+    if(!review.matches.length)text(view,"No matches found in this review.");
+    for(const pair of review.matches){
+      if(!validID(pair.left_id)||!validID(pair.right_id)||pair.left_id>=pair.right_id||
+          !["document","memory"].includes(pair.kind)||!["exact","cosine"].includes(pair.method)||
+          typeof pair.similarity!=="number"||!Number.isFinite(pair.similarity)||pair.similarity<0.85||pair.similarity>1||
+          (pair.method==="exact"&&pair.similarity!==1)||(pair.kind==="memory"&&pair.method!=="exact"))throw Error();
+      text(view,pair.method==="exact"?"Exact copy":(pair.similarity*100).toFixed(1)+"% similarity");
+      for(const id of [pair.left_id,pair.right_id]){
+        const doc=docs.get(id);
+        if(pair.kind==="document"&&!doc)throw Error();
+        button(view,"Inspect "+(pair.kind==="memory"?"memory":doc?.title)+" · "+id,async()=>{
+          if(current()&&view.isConnected)await inspect(pair.kind,id);
+        });
+      }
+    }
+    text(view,"Clearing an index keeps the document and keyword search. Rebuild to restore semantic search.");
+    for(const doc of docs.values()){
+      if(!doc.publication_id)continue;
+      const check=document.createElement("input");check.type="checkbox";check.autocomplete="off";
+      text(view,"Clear the local search index for "+doc.title+" · "+doc.id,"label").prepend(check);
+      button(view,"Clear index",async()=>{
+        if(!current()||!view.isConnected)return;
+        if(!check.checked){notice.textContent="Confirm the document before clearing its index.";return;}
+        results.replaceChildren();
+        notice.textContent="Index change unconfirmed. Review current indexes before another change.";
+        const receipt=await request({operation:"invalidate_index",document_id:doc.id,
+          revision:doc.revision,publication_id:doc.publication_id,confirm:true});
+        if(!current()||receipt.document_id!==doc.id||receipt.revision!==doc.revision||
+            receipt.publication_id!==doc.publication_id||typeof receipt.reused!=="boolean")throw Error();
+        notice.textContent="The reviewed index was cleared. A later rebuild is unaffected.";
+      });
+    }
+    results.append(view);
+    notice.textContent="Exact copies and similar documents at 85% or higher. No sources were changed."+
+      (review.truncated?" Only a subset of matches or sources is shown.":"");
+  });
+  panel.append(results);page.append(panel);
+}
+
 function documentPreview(title:HTMLInputElement|HTMLTextAreaElement,body:HTMLInputElement|HTMLTextAreaElement,media:HTMLSelectElement){
   const formats:Record<string,string>={txt:"text/plain",md:"text/markdown",csv:"text/csv",json:"application/json"};
   const workspace=space.value,owner=actor;
@@ -1890,6 +1956,9 @@ function render(){
       const reviewedWorkspace=space.value,reviewedActor=actor;
       const lifecycle=workspaceKnowledgeLifecycle(lifecycleContainer,reviewedWorkspace,reviewedActor,payload=>call("knowledgeLifecycle",payload),
         ()=>lifecycleContainer.isConnected&&space.value===reviewedWorkspace&&actor===reviewedActor&&tab.value==="Knowledge");
+      knowledgeIndexReview(
+        ()=>lifecycleContainer.isConnected&&space.value===reviewedWorkspace&&actor===reviewedActor&&tab.value==="Knowledge",
+        async(kind,id)=>{await lifecycle.read(kind,id);lifecycleContainer.scrollIntoView({block:"start"});});
       for(const operation of ["documents","ingests","filing","memories"])
         command(operation,"knowledge",()=>({operation}));
       const query=field("Query"),collection=field("Collection filter"),method=select("Search method",["text","vector","hybrid"]);

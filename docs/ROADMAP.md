@@ -1590,3 +1590,17 @@ to request local indexing. Check ingestion jobs before starting a new
 request after an interruption. Next.js and native editors can retry an
 unconfirmed rebuild while the view remains open. The Python compatibility
 view shows the request and job IDs. No hosted change was applied.
+
+## 2026-12-28 · PR #90 · Duplicate review and single-index invalidation
+
+In Progress · AAI-06/08/09 · Phases 11–12, 15, 19–21 · Batch 02 item 18.
+In semantic knowledge mode the five clients can review exact duplicate
+documents and memories plus cosine matches between complete indexes made
+with the same embedding version. Review compares up to 100 live documents
+and 100 memories owned by the caller. It changes no source or visibility.
+
+An author can explicitly clear one reviewed vector index while keeping
+the document and keyword search. Confirmation binds the workspace, actor,
+revision and publication. A prior acknowledgement cannot invalidate a
+later rebuild. Missing or conflicting receipts require a fresh review.
+Requires forward migration 20261216020800. Broad invalidation is disabled.

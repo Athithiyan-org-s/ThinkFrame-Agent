@@ -58,6 +58,7 @@ struct KnowledgeView: View {
             Section("Library") {
                 NavigationLink("Source retention, exact citations and deletion history") {KnowledgeLifecycleView(api:api,workspace:workspace)}
                 Button("Refresh documents and memory") { perform("list") }
+                NavigationLink("Review duplicates and local indexes") { KnowledgeIndexReview(api: api, workspace: workspace) }
                 if busy { ProgressView() }
                 if !message.isEmpty { Text(message) }
                 TextField("Collection name or blank for all",text:$collection)

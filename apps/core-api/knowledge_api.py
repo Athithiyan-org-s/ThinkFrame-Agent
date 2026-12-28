@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from document_intelligence import DocumentProcessor
+from knowledge_index_review import IndexReview, IndexReceipt
 from knowledge_ingestion import structured_text, extract_chunks, offline_embedding, OFFLINE_EMBEDDING_VERSION
 from offline_api import Bearer, rpc
 from offline_contracts import offline_enabled
@@ -81,17 +82,19 @@ class KnowledgeForget(KnowledgeCommand):
 
 
 class KnowledgeConsolidate(KnowledgeCommand):
-    """Consolidate similar memories and documents, deduplicating redundant content."""
+    """Review duplicate memories and similar documents without modifying sources."""
     operation: Literal["consolidate"]
-    similarity_threshold: float = Field(default=0.85, ge=0, le=1)
-    max_results: int = Field(default=50, ge=1, le=200)
+    similarity_threshold: float = Field(default=0.85, strict=True, ge=0, le=1)
+    max_results: int = Field(default=50, strict=True, ge=1, le=200)
 
 
 class KnowledgeInvalidate(KnowledgeCommand):
-    """Mark stale index entries for invalidation and recovery."""
+    """Clear only the reviewed publication, retaining the document and keyword index."""
     operation: Literal["invalidate_index"]
-    document_id: UUID | None = None
-    revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    document_id: UUID
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    publication_id: UUID
+    confirm: bool = Field(strict=True)
 
 
 Command = Annotated[OfficePreview | FileDocument | KnowledgeList | KnowledgeIngest | KnowledgeReindex | KnowledgeSearch | KnowledgeRemember | KnowledgeReplace | KnowledgeForget | KnowledgeConsolidate | KnowledgeInvalidate,
@@ -141,8 +144,8 @@ class Memory(KnowledgeRecord):
 
 
 class KnowledgeResponse(KnowledgeRecord):
-    operation: Literal["office_preview","filing","file","documents","ingests","memories","ingest","reindex","search","remember","replace_memory","forget_document","forget_memory"]
-    data: list[Filing] | list[Document] | list[IngestStatus] | list[Citation] | list[Memory] | IngestStatus | UUID | bool | str
+    operation: Literal["office_preview","filing","file","documents","ingests","memories","ingest","reindex","search","remember","replace_memory","forget_document","forget_memory","consolidate","invalidate_index"]
+    data: list[Filing] | list[Document] | list[IngestStatus] | list[Citation] | list[Memory] | IngestStatus | IndexReview | IndexReceipt | UUID | bool | str
 
 
 async def search_parameters(query,method,collection,*,allow_offline=False):
@@ -242,25 +245,34 @@ def install_knowledge_routes(app,credentials,authenticated_user,client):
                 elif isinstance(body, KnowledgeForget) and op == "forget_memory":
                     name, shape = "forget_preference", bool
                     params["p_memory"] = str(body.id)
-                elif isinstance(body, KnowledgeConsolidate):
+                elif isinstance(body, (KnowledgeConsolidate, KnowledgeInvalidate)):
                     if not semantic_enabled():
-                        raise HTTPException(404,"NOT_FOUND")
+                        raise HTTPException(404, "NOT_FOUND")
+                    if isinstance(body, KnowledgeInvalidate) and not body.confirm:
+                        raise HTTPException(400, "Review and confirm the index change")
                     from knowledge_context import authorize_workspace
                     from workspace_entitlements import require_execution_entitlement
                     await authorize_workspace(upstream, headers, body.workspace_id, actor)
                     await require_execution_entitlement(upstream, headers, body.workspace_id, actor, "knowledge")
-                    name, shape = "consolidate_knowledge", list[Document]
-                    params.update(p_threshold=body.similarity_threshold, p_max_results=body.max_results)
-                elif isinstance(body, KnowledgeInvalidate):
-                    if not semantic_enabled():
-                        raise HTTPException(404,"NOT_FOUND")
-                    from knowledge_context import authorize_workspace
-                    from workspace_entitlements import require_execution_entitlement
-                    await authorize_workspace(upstream, headers, body.workspace_id, actor)
-                    await require_execution_entitlement(upstream, headers, body.workspace_id, actor, "knowledge")
-                    name, shape = "invalidate_knowledge_index", bool
-                    params.update(p_document=str(body.document_id) if body.document_id else None,
-                                  p_revision=body.revision)
+                    params["p_actor"] = str(actor)
+                    if isinstance(body, KnowledgeConsolidate):
+                        params.update(p_threshold=body.similarity_threshold, p_max_results=body.max_results)
+                        data = await rpc(upstream, headers, "consolidate_knowledge", params, IndexReview)
+                        if len(data.matches) > body.max_results or any(
+                            item.similarity + 1e-7 < body.similarity_threshold for item in data.matches
+                        ):
+                            raise HTTPException(502, "Invalid review bounds")
+                    else:
+                        params.update(p_document=str(body.document_id), p_revision=body.revision,
+                                      p_publication=str(body.publication_id), p_confirm=True)
+                        data = await rpc(upstream, headers, "invalidate_reviewed_knowledge_index", params, IndexReceipt)
+                        if (data.document_id, data.revision, data.publication_id) != (
+                            body.document_id, body.revision, body.publication_id
+                        ):
+                            raise HTTPException(502, "Index receipt changed")
+                    if data.workspace_id != body.workspace_id or data.actor_id != actor:
+                        raise HTTPException(502, "Index scope changed")
+                    return KnowledgeResponse(operation=op, data=data)
                 else:
                     raise HTTPException(400, "Unsupported knowledge operation")
                 data=await rpc(upstream,headers,name,params,shape)
