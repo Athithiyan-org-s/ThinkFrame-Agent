@@ -3287,3 +3287,12 @@ verification, vet, read-only offline compilation and five local mutual TLS
 cases passed. The race suite still fails the duplicate-operation expectation
 in TestObjectiveReviewAllowsOnlyScopedLookups. Core passed 1,546 tests and
 34 subtests in the accompanying local run. Container acceptance remains open.
+
+### PR #90 · Resume interrupted offline run reviews
+
+In Progress · S2-07/08, S3-04 · AAI-07/08/09.
+Next.js retries interrupted offline event reads up to three times without
+resending commands. It checks thread identity, rejects duplicate JSON fields
+and incomplete frames, and keeps completed runs from reverting to active.
+TypeScript and 14 local stream/reconnect cases passed. The web suite passed
+402 tests with 16 skipped. The fixture-only environment gate is unchanged.

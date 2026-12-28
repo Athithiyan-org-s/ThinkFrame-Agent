@@ -306,46 +306,56 @@ export async function offlineEvents(request: Request) {
     let pending = '';
     let count = 0;
     let bytes = 0;
+    let ended = false;
     const body = new ReadableStream<Uint8Array>({
       async pull(controller) {
         try {
-          const next = await reader.read();
-          if (next.done) {
-            controller.close();
-            return;
-          }
-          bytes += next.value.byteLength;
-          if (bytes > 4 * 1024 * 1024) throw new Error('Stream limit');
-          pending += decoder.decode(next.value, { stream: true });
-          let split = pending.indexOf('\n\n');
-          while (split >= 0) {
+          // One frame per pull. A network chunk may contain any fraction
+          // of a UTF-8 character, delimiter or group of events.
+          while (!ended) {
+            const split = pending.indexOf('\n\n');
+            if (split < 0) {
+              const next = await reader.read();
+              if (next.done) {
+                pending += decoder.decode();
+                if (pending) throw new Error('Truncated stream');
+                controller.close();
+                return;
+              }
+              bytes += next.value.byteLength;
+              if (bytes > 4 * 1024 * 1024) throw new Error('Stream limit');
+              pending += decoder.decode(next.value, { stream: true });
+              continue;
+            }
             const frame = pending.slice(0, split);
             pending = pending.slice(split + 2);
             if (++count > 150) throw new Error('Frame limit');
             if (frame.startsWith('data: ')) {
-              const run = offlineRunSchema.safeParse(
-                JSON.parse(frame.slice(6)),
-              );
-              if (
-                !run.success ||
-                run.data.workspace_id !== workspace_id ||
-                run.data.id !== id
-              )
+              const raw = frame.slice(6);
+              checkJsonFields(raw);
+              const run = offlineRunSchema.parse(JSON.parse(raw));
+              if (run.workspace_id !== workspace_id || run.id !== id)
                 throw new Error('Stream scope');
+              ended = run.state !== 'queued' && run.state !== 'running';
               controller.enqueue(
-                encoder.encode('data: ' + JSON.stringify(run.data) + '\n\n'),
+                encoder.encode('data: ' + JSON.stringify(run) + '\n\n'),
               );
             } else if (
               frame ===
               'event: unavailable\ndata: {"code": "STREAM_INTERRUPTED"}'
             ) {
+              ended = true;
               controller.enqueue(
                 encoder.encode(
                   'event: unavailable\ndata: {"code":"STREAM_INTERRUPTED"}\n\n',
                 ),
               );
             } else throw new Error('Invalid frame');
-            split = pending.indexOf('\n\n');
+            if (ended) {
+              controller.close();
+              await reader.cancel().catch(() => undefined);
+            }
+            return;
           }
         } catch {
           await reader.cancel().catch(() => undefined);
@@ -353,6 +363,7 @@ export async function offlineEvents(request: Request) {
         }
       },
       async cancel() {
+        ended = true;
         await reader.cancel().catch(() => undefined);
       },
     });

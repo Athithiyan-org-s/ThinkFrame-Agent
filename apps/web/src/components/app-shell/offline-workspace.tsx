@@ -59,12 +59,24 @@ export default function OfflineWorkspace({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState<OfflineCommand | null>(null);
+  const [streamNotice, setStreamNotice] = useState('');
   const [reload, setReload] = useState(0);
   const selected = [...runs].reverse().find(active);
   const selectedId = selected?.id;
   const replaceRun = useCallback(
     (run: OfflineRun) =>
       setRuns((previous) => {
+        const current = previous.find((r) => r.id === run.id);
+        if (
+          current &&
+          (!active(current) ||
+            run.attempt < current.attempt ||
+            (run.attempt === current.attempt &&
+              active(run) &&
+              (current.deltas.length > run.deltas.length ||
+                (current.cancel_requested && !run.cancel_requested))))
+        )
+          return previous;
         const next = previous.filter((r) => r.id !== run.id);
         return [...next, run].sort(
           (a, b) =>
@@ -106,14 +118,20 @@ export default function OfflineWorkspace({
       z.array(offlineRunSchema),
       abort.signal,
     )
-      .then(setRuns)
+      .then((history) => {
+        if (!abort.signal.aborted) setRuns(history);
+      })
       .catch(() => {
         if (!abort.signal.aborted) setError('Run history unavailable.');
       });
     return () => abort.abort();
   }, [workspaceId, compare, threadId, reload]);
   useEffect(() => {
+    setStreamNotice('');
     if (!selectedId) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let failures = 0;
+    class InvalidStream extends Error {}
     const abort = new AbortController();
     async function follow() {
       const q = new URLSearchParams({
@@ -125,9 +143,13 @@ export default function OfflineWorkspace({
         cache: 'no-store',
         signal: abort.signal,
       });
-      if (!response.ok || !response.body) throw new Error('Stream unavailable');
+      if (!response.ok || !response.body) {
+        if (![408, 429, 502, 503, 504].includes(response.status))
+          throw new InvalidStream();
+        throw new Error('Stream unavailable');
+      }
       const reader = response.body.getReader();
-      const decoder = new TextDecoder();
+      const decoder = new TextDecoder('utf-8', { fatal: true });
       let buffer = '';
       let bytes = 0;
       try {
@@ -135,7 +157,7 @@ export default function OfflineWorkspace({
           const next = await reader.read();
           if (next.done) break;
           bytes += next.value.byteLength;
-          if (bytes > 4 * 1024 * 1024) throw new Error('Stream limit');
+          if (bytes > 4 * 1024 * 1024) throw new InvalidStream();
           buffer += decoder.decode(next.value, { stream: true });
           let end = buffer.indexOf('\n\n');
           while (end >= 0) {
@@ -143,9 +165,15 @@ export default function OfflineWorkspace({
             buffer = buffer.slice(end + 2);
             if (frame.startsWith('data: ')) {
               const run = offlineRunSchema.parse(JSON.parse(frame.slice(6)));
-              if (run.workspace_id !== workspaceId || run.id !== selectedId)
-                throw new Error('Invalid stream identity');
-              if (!abort.signal.aborted) replaceRun(run);
+              if (
+                run.workspace_id !== workspaceId ||
+                run.id !== selectedId ||
+                run.thread_id !== (compare ? null : threadId)
+              )
+                throw new InvalidStream();
+              if (abort.signal.aborted) return;
+              setStreamNotice('');
+              replaceRun(run);
               if (!active(run)) return;
             }
             end = buffer.indexOf('\n\n');
@@ -158,12 +186,27 @@ export default function OfflineWorkspace({
         reader.releaseLock();
       }
     }
-    void follow().catch(() => {
-      if (!abort.signal.aborted)
-        setError('Stream interrupted. Reload durable history to reconnect.');
-    });
-    return () => abort.abort();
-  }, [selectedId, workspaceId, replaceRun, reload]);
+    function connect() {
+      if (abort.signal.aborted) return;
+      void follow().catch((cause) => {
+        if (abort.signal.aborted) return;
+        if (cause instanceof InvalidStream || failures >= 3) {
+          setStreamNotice(
+            'Stream interrupted. Reload durable history to reconnect.',
+          );
+          return;
+        }
+        const delay = 1000 * 2 ** failures++;
+        setStreamNotice(`Reconnecting to the saved run (${failures}/3)…`);
+        timer = setTimeout(connect, delay);
+      });
+    }
+    connect();
+    return () => {
+      clearTimeout(timer);
+      abort.abort();
+    };
+  }, [selectedId, workspaceId, compare, threadId, replaceRun, reload]);
 
   async function send(input: OfflineCommand) {
     setBusy(true);
@@ -228,6 +271,7 @@ export default function OfflineWorkspace({
         Disposable synthetic fixture execution only. No real provider,
         credential, inference charge or paid fallback.
       </p>
+      {streamNotice && <p role="status">{streamNotice}</p>}
       {error && (
         <p role="alert" className="feedback feedback-error">
           {error}
