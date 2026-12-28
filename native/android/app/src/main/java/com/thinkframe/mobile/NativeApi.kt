@@ -420,12 +420,18 @@ class NativeApi(context: Context) {
         }
     }
 
-    private fun promptBudget(budget: JSONObject, run: String): List<String> {
+    private fun promptBudget(budget: JSONObject, run: String, runState: String): List<String> {
+        fun JSONObject.count(field: String) = get(field) as? Int ?: error("Invalid token count")
+        var measuredTotal = 0
+        var heldTotal = 0
+        var confirmed = 0
+        var pending = 0
+        var unresolved = false
         fun remaining(kind: String, ceiling: Int): Int {
-            val limit = budget.getInt(kind+"_limit")
-            val reserved = budget.getInt(kind+"_reserved")
+            val limit = budget.count(kind+"_limit")
+            val reserved = budget.count(kind+"_reserved")
             require(limit in 1..ceiling && reserved in 0..limit &&
-                budget.getInt(kind+"_remaining") == limit-reserved)
+                budget.count(kind+"_remaining") == limit-reserved)
             return limit-reserved
         }
         val input = remaining("input",65536)
@@ -438,19 +444,28 @@ class NativeApi(context: Context) {
             val item = nodes.getJSONObject(index)
             val name = item.getString("node")
             val state = item.getString("state")
-            val held = item.getInt("output_tokens")
-            val measured = item.getInt("input_tokens")
+            val held = item.count("output_tokens")
+            val measured = item.count("input_tokens")
             require(item.getString("run_id")==run && names.add(name) && held in 1..512 &&
                 measured in 1..4096 && (state=="settled")==(!item.isNull("actual_output_tokens")))
+            require(name.matches(Regex("[a-z][a-z0-9_-]{0,23}")) &&
+                state in setOf("reserved","published","preflight","dispatched","settled","uncertain"))
+            measuredTotal += measured
+            heldTotal += held
+            if (state=="dispatched" || state=="uncertain") unresolved = true
             var line = "$name · $state · $measured input reserved · $held output reserved"
             if (state=="settled") {
-                val used = item.getInt("actual_output_tokens")
+                val used = item.count("actual_output_tokens")
                 require(used in 1..held)
+                confirmed += used
                 line += " · $used output used"
-            }
+            } else pending += held
             if (!item.isNull("blocked_reason")) line += " · "+item.getString("blocked_reason")
             lines.add(line)
         }
+        require(measuredTotal <= budget.count("input_reserved") && heldTotal <= budget.count("output_reserved"))
+        if (nodes.length()>0) lines.add(1, "This run · $confirmed output tokens confirmed · $pending reserved without a final count")
+        if (unresolved && runState !in setOf("queued","running")) lines.add(2, "Some model calls have no confirmed usage. Review the steps before retrying.")
         return lines
     }
 
@@ -578,7 +593,7 @@ class NativeApi(context: Context) {
                 }
                 alias
             },
-            row.optJSONObject("prompt_accounting")?.let { promptBudget(it,id) }.orEmpty()
+            row.optJSONObject("prompt_accounting")?.let { promptBudget(it,id,state) }.orEmpty()
         )
     }
     suspend fun localRuns(workspace: String): List<LocalRun> = withContext(Dispatchers.IO) {

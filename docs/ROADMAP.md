@@ -1532,3 +1532,15 @@ or coordinator-owned specialist prompt. Finished siblings stay finished.
 Work that reached dispatch cannot use this path. External specialist
 assignments keep their separate claim and receipt protocol. Requires
 20261216020300 after the answer recovery migration.
+
+## 2026-12-28 · PR #90 · Atomic local results and usage
+
+In Progress · AAI-02–05/07–09 · Phases 08, 10, 13–14, 17, 19–21.
+Registered coordinator calls now settle token usage and save their exact
+checkpoint together. A lost acknowledgement triggers a fenced read and
+at most one repeat of the same database write. No inference is retried.
+Replacement workers reproduce the evidence and conflict instructions
+of registered plans with saved grants. All five clients distinguish
+confirmed output from unresolved reservations for the selected run.
+Apply 20261216020400 before starting the new worker in a local environment.
+Distributed specialist ownership and the free-only policy are unchanged.

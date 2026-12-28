@@ -24,8 +24,7 @@ from pydantic import Field
 
 class LocalRPC(WorkerRPC):
     _names = WorkerRPC._names | {"claim_pinned_residency", "record_pinned_residency", "local_objective_route","route_still_current","consume_mixed_tool","consume_bound_local_tool","dispatch_branch","dispatch_answer_tool","dispatch_local_recovery","dispatch_objective", "read_local_ai_context", "purge_expired_local_ai_runs", "local_objective_checkpoint", "local_specialist", "bind_local_model_route","claim_profiled_text_capacity","local_context_binding",
-        "reserve_local_prompt_tokens","dispatch_local_prompt_tokens","settle_local_prompt_tokens",
-        "reconcile_local_prompt_settlement","mark_local_prompt_uncertain","read_local_prompt_budget",
+        "reserve_local_prompt_tokens","dispatch_local_prompt_tokens","settle_local_checkpoint","mark_local_prompt_uncertain","read_local_prompt_budget",
         "read_graph_model_authorization","recover_graph_local_prompt_checkpoint","read_reserved_local_prompt"}
 
 
@@ -267,28 +266,16 @@ def make_handler(rpc,store,worker_id):
                 if reply!={"authorized":True,"prompt_digest":measurement.prompt_digest}:
                     raise JobOutcomeUnknown
 
-            async def settle_prompt(node,prompt,measurement,result):
-                require_exact_prompt(node,prompt,measurement)
-                payload = {
-                    **binding,"p_node":node,"p_prompt_digest":measurement.prompt_digest,
-                    "p_input_tokens":result.prompt_tokens,
-                    "p_actual_output_tokens":result.completion_tokens,
-                    "p_route":measurement.route.model_dump(mode="json"),
-                    "p_profile":measurement.profile.model_dump(mode="json"),
-                }
-                for operation, timeout in (("settle_local_prompt_tokens", None),
-                                           ("reconcile_local_prompt_settlement", 2)):
-                    try:
-                        async with asyncio.timeout(timeout):
-                            reply = json.loads(await rpc(operation, payload))
-                    except (WorkerUnavailable, TimeoutError, ValueError, TypeError, RecursionError):
-                        continue
-                    if (isinstance(reply, dict) and reply.get("state") == "settled"
-                            and reply.get("prompt_digest") == measurement.prompt_digest
-                            and type(reply.get("actual_output_tokens")) is int
-                            and reply["actual_output_tokens"] == result.completion_tokens):
-                        return
-                raise JobOutcomeUnknown
+            # The coordinator writes completed siblings one at a time. Keep
+            # each measurement bound to its reply until that exact snapshot
+            # commits. Delegated specialists have their own settlement RPC.
+            pending_settlements = {}
+
+            async def stage_settlement(node, prompt, measurement, result):
+                require_exact_prompt(node, prompt, measurement)
+                if node in pending_settlements:
+                    raise JobOutcomeUnknown
+                pending_settlements[node] = (measurement, result)
 
             async def uncertain_prompt(node,measurement):
                 reply=json.loads(await rpc("mark_local_prompt_uncertain",{
@@ -428,30 +415,53 @@ def make_handler(rpc,store,worker_id):
                 nonlocal version
                 expected_version = version + 1
                 invalid_receipt = (WorkerUnavailable, TimeoutError, ValueError, TypeError, RecursionError)
-                try:
-                    written = StoredCheckpoint.model_validate_json(await rpc(
-                        operation, {**binding, "p_expected": version, **parameters},
-                    ))
-                except invalid_receipt:
-                    written = None
-                if written is None or written.version != expected_version or written.snapshot != snapshot:
-                    # The same lease and version must prove the exact snapshot.
-                    # A different checkpoint is never authority to rerun a step.
+                request = {**binding, "p_expected": version, **parameters}
+                for attempt in range(2):
                     try:
-                        async with asyncio.timeout(2):
-                            written = StoredCheckpoint.model_validate_json(await rpc(
-                                "local_objective_checkpoint", binding,
-                            ))
+                        async with asyncio.timeout(2 if attempt else None):
+                            written = StoredCheckpoint.model_validate_json(await rpc(operation, request))
                     except invalid_receipt:
-                        raise JobOutcomeUnknown from None
-                    if written.version != expected_version or written.snapshot != snapshot:
-                        raise JobOutcomeUnknown
-                version = written.version
+                        written = None
+                    if written is None or written.version != expected_version or written.snapshot != snapshot:
+                        # Only the current lease can confirm a lost acknowledgement.
+                        try:
+                            async with asyncio.timeout(2):
+                                written = StoredCheckpoint.model_validate_json(await rpc(
+                                    "local_objective_checkpoint", binding,
+                                ))
+                        except invalid_receipt:
+                            raise JobOutcomeUnknown from None
+                        # Retry only the atomic database write with the same version
+                        # and result. Inference must never be repeated here.
+                        if operation == "settle_local_checkpoint" and written.version == version and not attempt:
+                            continue
+                        if written.version != expected_version or written.snapshot != snapshot:
+                            raise JobOutcomeUnknown
+                    version = written.version
+                    return
 
             async def save(snapshot: Checkpoint):
-                await write_checkpoint("local_objective_checkpoint", {
-                    "p_snapshot": snapshot.model_dump(mode="json", exclude_none=True),
+                payload = {"p_snapshot": snapshot.model_dump(mode="json", exclude_none=True)}
+                completed = [node for node in pending_settlements
+                             if (snapshot.planning is not None if node == "planner" else node in snapshot.outputs)]
+                if not completed:
+                    await write_checkpoint("local_objective_checkpoint", payload, snapshot)
+                    return
+                if len(completed) != 1:
+                    raise JobOutcomeUnknown
+                node = completed[0]
+                measurement, result = pending_settlements[node]
+                evidence = snapshot.planning if node == "planner" else snapshot.outputs[node]
+                if (evidence.prompt_tokens != result.prompt_tokens
+                        or evidence.completion_tokens != result.completion_tokens
+                        or node != "planner" and evidence != result):
+                    raise JobOutcomeUnknown
+                await write_checkpoint("settle_local_checkpoint", {
+                    **payload, "p_node": node, "p_prompt_digest": measurement.prompt_digest,
+                    "p_route": measurement.route.model_dump(mode="json"),
+                    "p_profile": measurement.profile.model_dump(mode="json"),
                 }, snapshot)
+                del pending_settlements[node]
 
             async def delegate(node, request, measurement):
                 result=await collect(rpc, binding, node, request, measurement)
@@ -561,12 +571,14 @@ def make_handler(rpc,store,worker_id):
                 delegate=delegate if selected_input is None and distributed() and graph_authorization is None and reviewed_plan is None else None,
                 reserve_prompt=reserve_prompt if saved.mode=="registered" else None,
                 dispatch_prompt=dispatch_prompt if saved.mode=="registered" else None,
-                settle_prompt=settle_prompt if saved.mode=="registered" else None,
+                settle_prompt=stage_settlement if saved.mode=="registered" else None,
                 uncertain_prompt=uncertain_prompt if saved.mode=="registered" else None,
                 explicit_plan=explicit, execute_tool_node=execute_node if explicit else None,
                 exact_prompt_measurement=graph_authorization.prompt_measurement if graph_authorization else None,
                 reviewed_plan=reviewed_plan, resume_answer_digest=resumable.get("answer"))
             if saved.mode=="registered":
+                if pending_settlements:
+                    raise JobOutcomeUnknown
                 if (result.total_prompt_tokens>reserved_input_tokens
                         or result.total_completion_tokens>reserved_output_tokens):
                     raise JobFailure("LOCAL_TOKEN_ACCOUNTING_MISMATCH")

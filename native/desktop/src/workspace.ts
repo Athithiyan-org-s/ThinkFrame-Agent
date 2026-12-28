@@ -115,12 +115,29 @@ function runs(rows:Row[],resource:string){
       const budget=row.prompt_accounting;
       if(budget){
         if(!Array.isArray(budget.nodes)||budget.nodes.length>16||
-           budget.nodes.some((item:Row)=>item.run_id!==row.id)||
+           new Set(budget.nodes.map((item:Row)=>item.node)).size!==budget.nodes.length||
+           budget.nodes.some((item:Row)=>item.run_id!==row.id||
+             typeof item.node!=="string"||!/^[a-z][a-z0-9_-]{0,23}$/.test(item.node)||
+             !["reserved","published","preflight","dispatched","uncertain","settled"].includes(item.state)||
+             !Number.isInteger(item.input_tokens)||item.input_tokens<1||item.input_tokens>4096||
+             !Number.isInteger(item.output_tokens)||item.output_tokens<1||item.output_tokens>512||
+             (item.state==="settled" ? !Number.isInteger(item.actual_output_tokens)||
+               item.actual_output_tokens<1||item.actual_output_tokens>item.output_tokens :
+               item.actual_output_tokens!==null))||
            !["input","output"].every(kind=>{
              const cap=budget[kind+"_limit"], held=budget[kind+"_reserved"], left=budget[kind+"_remaining"];
-             return [cap,held,left].every(n=>Number.isSafeInteger(n)&&n>=0)&&held+left===cap;
+             return [cap,held,left].every(n=>Number.isSafeInteger(n)&&n>=0)&&held+left===cap&&
+               cap>=1&&cap<=(kind==="input"?65536:5120)&&
+               budget.nodes.reduce((sum:number,item:Row)=>sum+item[kind+"_tokens"],0)<=held;
            }))throw Error("Invalid local token budget");
         text(node,`Shared tokens remaining · ${budget.input_remaining} input · ${budget.output_remaining} output`);
+        if(budget.nodes.length){
+          const used=budget.nodes.reduce((sum:number,item:Row)=>sum+(item.actual_output_tokens??0),0);
+          const held=budget.nodes.reduce((sum:number,item:Row)=>sum+(item.state==="settled"?0:item.output_tokens),0);
+          text(node,`This run · ${used} output tokens confirmed · ${held} reserved without a final count`);
+          if(!["queued","running"].includes(row.state)&&
+             budget.nodes.some((item:Row)=>["dispatched","uncertain"].includes(item.state)))text(node,"Some model calls have no confirmed usage. Review the steps before retrying.");
+        }
         for(const item of budget.nodes){
           text(node,`${item.node} · ${item.state} · ${item.input_tokens} input reserved · ${item.output_tokens} output reserved`+
             (item.actual_output_tokens==null?"":` · ${item.actual_output_tokens} output used`)+

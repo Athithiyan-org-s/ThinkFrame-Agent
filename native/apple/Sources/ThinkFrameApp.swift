@@ -302,6 +302,10 @@ struct LocalRunsView: View {
                     Text(run.prompt)
                     if let route=run.model_route { Text("Bound model: "+route.alias).font(.caption).textSelection(.enabled) }
                     if let budget=run.prompt_accounting {
+                        if !budget.nodes.isEmpty { Text(verbatim:budget.summary).font(.caption) }
+                        if !run.active && budget.unresolved {
+                            Text("Some model calls have no confirmed usage. Review the steps before retrying.")
+                        }
                         DisclosureGroup("Shared tokens remaining · \(budget.input_remaining) input · \(budget.output_remaining) output") {
                             ForEach(budget.nodes,id: \.node) { receipt in
                                 Text(verbatim:receipt.label).font(.caption)

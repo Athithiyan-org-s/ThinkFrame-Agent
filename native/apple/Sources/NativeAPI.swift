@@ -203,18 +203,33 @@ struct LocalPromptBudget: Decodable {
     let input_limit, output_limit: Int
     let nodes: [Receipt]
 
+    var summary: String {
+        let used = nodes.reduce(0) { $0 + ($1.actual_output_tokens ?? 0) }
+        let held = nodes.reduce(0) { $0 + ($1.state == "settled" ? 0 : $1.output_tokens) }
+        return "This run · \(used) output tokens confirmed · \(held) reserved without a final count"
+    }
+
+    var unresolved: Bool {
+        nodes.contains { $0.state == "dispatched" || $0.state == "uncertain" }
+    }
+
     func valid(_ run: UUID) -> Bool {
         guard (1...65536).contains(input_limit), (1...5120).contains(output_limit),
               (0...input_limit).contains(input_reserved), (0...output_limit).contains(output_reserved),
               input_remaining == input_limit - input_reserved,
               output_remaining == output_limit - output_reserved,
               nodes.count <= 16, Set(nodes.map(\.node)).count == nodes.count else { return false }
-        return nodes.allSatisfy { item in
+        // Check bounds before adding untrusted integer fields.
+        let validNodes = nodes.allSatisfy { item in
             item.run_id == run && (1...4096).contains(item.input_tokens) &&
+            item.node.range(of:"^[a-z][a-z0-9_-]{0,23}$",options:.regularExpression) != nil &&
+            ["reserved","published","preflight","dispatched","settled","uncertain"].contains(item.state) &&
             (1...512).contains(item.output_tokens) &&
             (item.state == "settled") == (item.actual_output_tokens != nil) &&
             (item.actual_output_tokens.map { (1...item.output_tokens).contains($0) } ?? true)
         }
+        return validNodes && nodes.reduce(0, { $0 + $1.input_tokens }) <= input_reserved &&
+            nodes.reduce(0, { $0 + $1.output_tokens }) <= output_reserved
     }
 }
 

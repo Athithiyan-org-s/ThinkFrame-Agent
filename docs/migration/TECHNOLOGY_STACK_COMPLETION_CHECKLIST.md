@@ -3036,3 +3036,16 @@ work, an interrupted sibling, a sequential assignment and a fan-in.
 All six resumed without new charges for the interrupted step. The same
 six interruptions after dispatch produced no repeated calls. Listener
 responses were synthetic. No deployment or hosted migration was performed.
+
+### 2026-12-28 · PR #90 · Registered local result recovery and token receipts
+
+In Progress · S2-03, S4-01, S5-01/02, S7-01–04, S8-06 · AAI-02–05/07–09.
+A service-only PostgreSQL transaction binds the dispatched reservation,
+lease, route, profile, usage and expected checkpoint revision. Python
+keeps sibling replies separate until that transaction completes. The
+compatibility renderer shares Core's receipt validator. Next.js, Tauri,
+SwiftUI and Android summarize confirmed output separately from pending
+reservations and flag unresolved dispatches after a run ends.
+Local checks used PostgreSQL, PostgREST and synthetic listener output.
+The Windows desktop cross-build and client rendering checks are separate
+from device acceptance. No hosted migration or deployment was performed.

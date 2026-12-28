@@ -89,6 +89,7 @@
 !runtime_metrics.py
 
 !local_run_contracts.py
+!local_prompt_accounting.py
 !local_run_api.py
 !local_run_worker.py
 !specialist_worker.py

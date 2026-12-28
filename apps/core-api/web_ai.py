@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from local_prompt_accounting import PromptAccounting
 from workflow_evidence import citation_options, workflow_prompt
 from web_stream import RunStreams, panel
 
@@ -1456,21 +1457,28 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             content+='<h2>Bound model route</h2><p>'+e(route['alias'])+'</p>'
             if route.get('mode')=='registered':
                 content+='<p>'+e(route['engine'])+' · '+e(route['device_identity'])+' · revision '+e(route['revision'])+'</p>'
-        if result.get('prompt_accounting'):
-            budget = record(result['prompt_accounting'])
+        if result.get('prompt_accounting') is not None:
+            try:
+                budget = PromptAccounting.model_validate_json(json.dumps(result['prompt_accounting']))
+            except (TypeError, ValueError):
+                bad_core()
+            if len(budget.nodes) > 16 or any(str(item.run_id) != identifier for item in budget.nodes):
+                bad_core()
             content += '<h2>Shared token budget</h2>'
-            for kind in ('input', 'output'):
-                content += '<p>' + kind.capitalize() + ' · ' + e(budget[kind+'_reserved']) + ' of ' + e(
-                    budget[kind+'_limit']) + ' reserved · ' + e(budget[kind+'_remaining']) + ' remaining</p>'
-            for item in rows(budget['nodes'], 16):
-                if item.get('run_id') != identifier:
-                    bad_core()
-                content += '<p>' + e(item['node']) + ' · ' + e(item['state']) + ' · ' + e(
-                    item['input_tokens']) + ' input reserved · ' + e(item['output_tokens']) + ' output reserved'
-                if item.get('actual_output_tokens') is not None:
-                    content += ' · ' + e(item['actual_output_tokens']) + ' output used'
-                if item.get('blocked_reason'):
-                    content += ' · ' + e(item['blocked_reason'])
+            content += f'<p>Input · {budget.input_reserved} of {budget.input_limit} reserved · {budget.input_remaining} remaining</p>'
+            content += f'<p>Output · {budget.output_reserved} of {budget.output_limit} reserved · {budget.output_remaining} remaining</p>'
+            if budget.nodes:
+                used = sum(item.actual_output_tokens or 0 for item in budget.nodes)
+                held = sum(item.output_tokens for item in budget.nodes if item.state != 'settled')
+                content += f'<p>This run · {used} output tokens confirmed · {held} reserved without a final count</p>'
+                if result['state'] in TERMINAL and any(item.state in ('dispatched', 'uncertain') for item in budget.nodes):
+                    content += '<p role="status">Some model calls have no confirmed usage. Review the steps before retrying.</p>'
+            for item in budget.nodes:
+                content += f'<p>{e(item.node)} · {item.state} · {item.input_tokens} input reserved · {item.output_tokens} output reserved'
+                if item.actual_output_tokens is not None:
+                    content += f' · {item.actual_output_tokens} output used'
+                if item.blocked_reason:
+                    content += ' · ' + e(item.blocked_reason)
                 content += '</p>'
         if result.get('knowledge_refs'):
             content+='<h2>Knowledge references</h2>'+listing([

@@ -14,6 +14,7 @@ from agent_sdk import execute_bound_step
 from agent_plan import Plan
 from durable_worker import JobFailure
 from local_inference import BoundLocalInference, LocalChatRequest, LocalChatResult, LocalInference, LocalUnavailable, PromptMeasurement, build_prompt_measurement
+from local_prompt_accounting import TaskId
 from objective_assessment import assess_objective
 from provider_contracts import Message
 from tool_registry import valid_tool_result
@@ -23,7 +24,6 @@ Role = Literal["chat", "draft", "review", "finalize", "analyze", "outline", "cri
 PureTool = Literal["text_stats", "sha256", "line_diff"]
 ToolAgent = Literal["answer", "analyze", "outline", "critique", "compose"]
 Mode = Literal["chat", "team"]
-TaskId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,23}$")]
 MAX_CONTEXT_BYTES = 8192
 MAX_RESULT_BYTES = 12000
 MAX_STEP_EXCERPT_BYTES = 1800
@@ -783,6 +783,13 @@ async def execute_local_plan(
             raise LocalUnavailable("LOCAL_PROMPT_CHANGED")
         return measurement
 
+    # Registered checkpoints with positional grants reproduce the original
+    # evidence packing and conflict instructions on every replacement lease.
+    # The worker still verifies the exact reserved digest before dispatch.
+    current_evidence = (initial is None or resuming or (
+        route.mode == "registered" and reserve_prompt is not None and initial.reservations is not None
+    ))
+
     async def prepare_evidence(directive, payload, limit, *, final):
         # Preserve the historical packing when it fits, including existing
         # checkpoint-derived prompt identities. If a required objective does
@@ -790,10 +797,8 @@ async def execute_local_plan(
         # Only an exact tokenizer result can admit any candidate for inference.
         hard_budget = MAX_CONTEXT_BYTES - len(directive.encode("utf-8"))
         preferred = min(hard_budget, context - limit - 96 - len(directive.encode("utf-8")))
-        # For a new operation, try the intact evidence envelope before
-        # cutting it to a byte estimate. Preserve replay packing for retained
-        # checkpoints and the original four bounded fallback measurements.
-        if (initial is None or resuming) and preferred < hard_budget:
+        # Preserve legacy packing for older checkpoints without grants.
+        if current_evidence and preferred < hard_budget:
             full = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
             if preferred < len(full.encode("utf-8")) <= hard_budget:
                 intact = [Message(role="system", content=directive), Message(role="user", content=full)]
@@ -1091,7 +1096,7 @@ async def execute_local_plan(
                 missing = sorted(task.dependencies.intersection(checkpoint.missed))
                 partial = sorted(key for key in task.dependencies if key in checkpoint.outputs
                                  and checkpoint.outputs[key].finish_reason == "length")
-                if (initial is None or resuming) and len(evidence) > 1:
+                if current_evidence and len(evidence) > 1:
                     directive += (" Compare findings by task ID. Distinguish agreement from contradictions. "
                                   "Resolve conflicts using cited evidence or identify the unresolved claims.")
                 if partial:

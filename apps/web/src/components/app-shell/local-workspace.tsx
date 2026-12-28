@@ -31,6 +31,22 @@ const defaultPolicy: AgentPolicy = {
 const active = (row: LocalRun) =>
   row.state === 'queued' || row.state === 'running';
 
+function RunUsage({ row }: { row: LocalRun }) {
+  const nodes = row.prompt_accounting?.nodes;
+  if (!nodes?.length) return null;
+  const used = nodes.reduce((total, item) => total + (item.actual_output_tokens ?? 0), 0);
+  const held = nodes.reduce((total, item) =>
+    total + (item.state === 'settled' ? 0 : item.output_tokens), 0);
+  const unresolved = !active(row) && nodes.some(item =>
+    item.state === 'dispatched' || item.state === 'uncertain');
+  return (
+    <>
+      <p>This run · {used} output tokens confirmed · {held} reserved without a final count</p>
+      {unresolved && <p role="status">Some model calls have no confirmed usage. Review the steps before retrying.</p>}
+    </>
+  );
+}
+
 async function command(input: LocalCommand, signal?: AbortSignal) {
   const response = await fetch('/api/ai/local', {
     method: 'POST',
@@ -861,6 +877,7 @@ export default function LocalWorkspace({
               <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
                 {row.prompt}
               </pre>
+              <RunUsage row={row} />
               {row.prompt_accounting && (
                 <details>
                   <summary>
