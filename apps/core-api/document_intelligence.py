@@ -13,7 +13,7 @@ Implements:
 - Artifact replacement, artifact ownership, artifact sharing controls
 - Publication evidence
 
-All operations are caller-authenticated, workspace-scoped, and PostgreSQL-authoritative.
+Local draft helpers are process-local. Published records belong to the PostgreSQL ledger.
 No Ollama dependency. No production inference transport.
 """
 import asyncio
@@ -24,7 +24,9 @@ import io
 import json
 import os
 import re
-from dataclasses import dataclass, field
+from copy import deepcopy
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Literal
@@ -316,12 +318,30 @@ class DocumentProcessor:
 
 
 class ArtifactManager:
-    """Manages artifact lifecycle: creation, versioning, ownership, sharing, publication."""
+    """Local document drafts. Shared workspace reads require a live membership check."""
 
-    def __init__(self):
+    def __init__(self, is_member: Callable[[str, str], Awaitable[bool]] | None = None):
+        self._is_member = is_member
         self._artifacts: dict[str, Artifact] = {}
         self._versions: dict[str, list[ArtifactVersion]] = {}
+        self._deleted: set[str] = set()
         self._lock = asyncio.Lock()
+
+    def _lookup(self, artifact_id, workspace_id, actor_id, *, member=False, owner_only=True):
+        artifact = self._artifacts.get(artifact_id)
+        if not artifact or artifact_id in self._deleted:
+            raise HTTPException(404, "Artifact not found")
+        if not actor_id or artifact.workspace_id != workspace_id:
+            raise HTTPException(403, "Artifact access denied")
+        if actor_id == artifact.owner_id:
+            return artifact
+        if not owner_only:
+            if artifact.visibility == "public":
+                return artifact
+            recipients = artifact.provenance.get("shared_with", [])
+            if member and artifact.visibility == "workspace" and (not recipients or actor_id in recipients):
+                return replace(artifact, provenance={k: v for k, v in artifact.provenance.items() if k != "shared_with"})
+        raise HTTPException(403, "Artifact access denied")
 
     async def create_artifact(
         self,
@@ -337,6 +357,10 @@ class ArtifactManager:
         tags: list[str] | None = None,
     ) -> Artifact:
         """Create a new artifact."""
+        if not workspace_id or not owner_id or visibility not in ("private", "workspace", "public"):
+            raise HTTPException(422, "Invalid artifact scope")
+        if visibility == "workspace" and self._is_member is None:
+            raise HTTPException(409, "Workspace membership verification unavailable")
         content_bytes = content.encode("utf-8") if isinstance(content, str) else content
         size_bytes = len(content_bytes)
         content_hash = hashlib.sha256(content_bytes).hexdigest()
@@ -346,37 +370,39 @@ class ArtifactManager:
             artifact_type=artifact_type,
             format=format,
             title=title,
-            content=content_bytes if isinstance(content, bytes) else content,
+            content=content,
             size_bytes=size_bytes,
             content_hash=content_hash,
             workspace_id=workspace_id,
             owner_id=owner_id,
             parent_artifact_id=parent_artifact_id,
-            metadata=metadata or {},
+            metadata=deepcopy(metadata or {}),
             provenance={
                 "source": "creation",
                 "created_at": datetime.now(timezone.utc).isoformat(),
             },
             visibility=visibility,
-            tags=tags or [],
+            tags=list(tags or []),
         )
 
         async with self._lock:
+            if parent_artifact_id is not None:
+                self._lookup(parent_artifact_id, workspace_id, owner_id)
             self._artifacts[artifact.artifact_id] = artifact
             self._versions[artifact.artifact_id] = [
                 ArtifactVersion(
                     artifact_id=artifact.artifact_id,
                     version=1,
                     content_hash=content_hash,
-                    content=content_bytes if isinstance(content, bytes) else content,
+                    content=content,
                     size_bytes=size_bytes,
                     created_at=datetime.now(timezone.utc),
-                    created_by="owner",
+                    created_by=owner_id,
                     change_description="Initial creation",
                 )
             ]
 
-        return artifact
+        return deepcopy(artifact)
 
     async def get_artifact(
         self,
@@ -386,18 +412,14 @@ class ArtifactManager:
     ) -> Artifact:
         """Get an artifact by ID."""
         async with self._lock:
-            artifact = self._artifacts.get(artifact_id)
-            if not artifact:
-                raise HTTPException(404, "Artifact not found")
-            if artifact.workspace_id != workspace_id:
-                raise HTTPException(403, "Artifact workspace mismatch")
-            # Check visibility
-            if artifact.visibility == "private" and artifact.owner_id != "actor_id":
-                raise HTTPException(403, "Artifact access denied")
-            if artifact.visibility == "workspace":
-                # Check workspace membership - placeholder
-                pass
-            return artifact
+            current = self._artifacts.get(artifact_id)
+            needs_check = (current and current.workspace_id == workspace_id and actor_id
+                           and current.owner_id != actor_id and current.visibility == "workspace")
+            if not needs_check or not self._is_member:
+                return deepcopy(self._lookup(artifact_id, workspace_id, actor_id, owner_only=False))
+        member = await self._is_member(workspace_id, actor_id)
+        async with self._lock:
+            return deepcopy(self._lookup(artifact_id, workspace_id, actor_id, member=member is True, owner_only=False))
 
     async def update_artifact(
         self,
@@ -413,49 +435,26 @@ class ArtifactManager:
     ) -> Artifact:
         """Update an artifact with new version."""
         async with self._lock:
-            artifact = self._artifacts.get(artifact_id)
-            if not artifact:
-                raise HTTPException(404, "Artifact not found")
-            if artifact.workspace_id != workspace_id:
-                raise HTTPException(403, "Artifact workspace mismatch")
-            if artifact.owner_id != "actor_id":  # Placeholder
-                raise HTTPException(403, "Only owner can update artifact")
+            artifact = self._lookup(artifact_id, workspace_id, actor_id)
+            if visibility is not None and visibility != artifact.visibility:
+                raise HTTPException(422, "Change visibility through explicit sharing")
+            return self._revise(artifact, actor_id, artifact.content if content is None else content,
+                                change_description, title=artifact.title if title is None else title,
+                                metadata=artifact.metadata if metadata is None else deepcopy(metadata),
+                                tags=artifact.tags if tags is None else list(tags))
 
-            new_version = artifact.version + 1
-            content_bytes = content.encode("utf-8") if isinstance(content, str) else content if content else artifact.content
-            content_hash = hashlib.sha256(content_bytes).hexdigest() if isinstance(content_bytes, bytes) else hashlib.sha256(artifact.content).hexdigest()
-
-            # Store new version
-            version = ArtifactVersion(
-                artifact_id=artifact_id,
-                version=artifact.version + 1,
-                content_hash=content_hash,
-                content=content_bytes,
-                size_bytes=len(content_bytes),
-                created_at=datetime.now(timezone.utc),
-                created_by="actor_id",
-                change_description=change_description,
-            )
-            if artifact_id not in self._versions:
-                self._versions[artifact_id] = []
-            self._versions[artifact_id].append(version)
-
-            # Update artifact
-            artifact = Artifact(
-                **artifact.__dict__,
-                content=content_bytes,
-                size_bytes=len(content_bytes),
-                content_hash=content_hash,
-                version=new_version,
-                title=title or artifact.title,
-                metadata=metadata or artifact.metadata,
-                visibility=visibility or artifact.visibility,
-                tags=tags if tags is not None else artifact.tags,
-                updated_at=datetime.now(timezone.utc),
-            )
-            self._artifacts[artifact_id] = artifact
-
-            return artifact
+    def _revise(self, artifact, actor_id, content, description, **changes):
+        data = content.encode() if isinstance(content, str) else content
+        now = datetime.now(timezone.utc)
+        # Sharing a previous version does not authorize disclosure of new or restored content.
+        updated = replace(artifact, content=content, size_bytes=len(data), updated_at=now, visibility="private",
+                          content_hash=hashlib.sha256(data).hexdigest(), version=artifact.version + 1, **changes)
+        self._versions[artifact.artifact_id].append(ArtifactVersion(
+            artifact_id=artifact.artifact_id, version=updated.version, content_hash=updated.content_hash,
+            content=content, size_bytes=len(data), created_at=now, created_by=actor_id,
+            change_description=description))
+        self._artifacts[artifact.artifact_id] = updated
+        return deepcopy(updated)
 
     async def delete_artifact(
         self,
@@ -465,20 +464,8 @@ class ArtifactManager:
     ) -> bool:
         """Delete an artifact (soft delete - mark as deleted)."""
         async with self._lock:
-            artifact = self._artifacts.get(artifact_id)
-            if not artifact:
-                raise HTTPException(404, "Artifact not found")
-            if artifact.workspace_id != workspace_id:
-                raise HTTPException(403, "Artifact workspace mismatch")
-            if artifact.owner_id != "actor_id":
-                raise HTTPException(403, "Only owner can delete artifact")
-
-            # Soft delete - mark as deleted
-            artifact = Artifact(
-                **artifact.__dict__,
-                metadata={**artifact.metadata, "deleted": True, "deleted_at": datetime.now(timezone.utc).isoformat()},
-            )
-            self._artifacts[artifact_id] = artifact
+            self._lookup(artifact_id, workspace_id, actor_id)
+            self._deleted.add(artifact_id)
             return True
 
     async def get_version_history(
@@ -489,13 +476,8 @@ class ArtifactManager:
     ) -> list[ArtifactVersion]:
         """Get version history for an artifact."""
         async with self._lock:
-            artifact = self._artifacts.get(artifact_id)
-            if not artifact:
-                raise HTTPException(404, "Artifact not found")
-            if artifact.workspace_id != workspace_id:
-                raise HTTPException(403, "Artifact workspace mismatch")
-
-            return self._versions.get(artifact_id, [])
+            self._lookup(artifact_id, workspace_id, actor_id)
+            return list(self._versions[artifact_id])
 
     async def restore_version(
         self,
@@ -506,41 +488,9 @@ class ArtifactManager:
     ) -> Artifact:
         """Restore an artifact to a previous version."""
         async with self._lock:
-            artifact = self._artifacts.get(artifact_id)
-            if not artifact:
-                raise HTTPException(404, "Artifact not found")
-            if artifact.workspace_id != workspace_id:
-                raise HTTPException(403, "Artifact workspace mismatch")
-
-            versions = self._versions.get(artifact_id, [])
-            target_version = next((v for v in self._versions.get(artifact_id, []) if v.version == version), None)
-            if not target_version:
-                raise HTTPException(404, f"Version {version} not found")
-
-            # Create new version with target content
-            new_version = ArtifactVersion(
-                artifact_id=artifact_id,
-                version=artifact.version + 1,
-                content_hash=target_version.content_hash,
-                content=target_version.content,
-                size_bytes=target_version.size_bytes,
-                created_at=datetime.now(timezone.utc),
-                created_by="actor_id",
-                change_description=f"Restored from version {version}",
-            )
-            self._versions[artifact_id].append(new_version)
-
-            artifact = Artifact(
-                **artifact.__dict__,
-                content=target_version.content,
-                size_bytes=target_version.size_bytes,
-                content_hash=target_version.content_hash,
-                version=artifact.version + 1,
-                updated_at=datetime.now(timezone.utc),
-            )
-            self._artifacts[artifact_id] = artifact
-
-            return artifact
+            artifact = self._lookup(artifact_id, workspace_id, actor_id)
+            target = self._version(artifact_id, version)
+            return self._revise(artifact, actor_id, target.content, f"Restored from version {version}")
 
     async def share_artifact(
         self,
@@ -552,28 +502,18 @@ class ArtifactManager:
     ) -> Artifact:
         """Share an artifact with updated visibility."""
         async with self._lock:
-            artifact = self._artifacts.get(artifact_id)
-            if not artifact:
-                raise HTTPException(404, "Artifact not found")
-            if artifact.workspace_id != workspace_id:
-                raise HTTPException(403, "Artifact workspace mismatch")
-            if artifact.owner_id != "actor_id":
-                raise HTTPException(403, "Only owner can share artifact")
-
-            artifact = Artifact(
-                **artifact.__dict__,
-                visibility=visibility,
-                updated_at=datetime.now(timezone.utc),
-                provenance={
-                    **artifact.provenance,
-                    "shared_at": datetime.now(timezone.utc).isoformat(),
-                    "shared_by": "actor_id",
-                    "shared_with": shared_with or [],
-                },
-            )
-            self._artifacts[artifact_id] = artifact
-
-            return artifact
+            artifact = self._lookup(artifact_id, workspace_id, actor_id)
+            if visibility not in ("private", "workspace", "public") or (shared_with and visibility != "workspace"):
+                raise HTTPException(422, "Invalid sharing scope")
+            if visibility == "workspace" and self._is_member is None:
+                raise HTTPException(409, "Workspace membership verification unavailable")
+            now = datetime.now(timezone.utc)
+            updated = replace(artifact, visibility=visibility, updated_at=now, provenance={
+                **artifact.provenance, "shared_at": now.isoformat(), "shared_by": actor_id,
+                "shared_with": list(shared_with or []),
+            })
+            self._artifacts[artifact_id] = updated
+            return deepcopy(updated)
 
     async def download_artifact(
         self,
@@ -582,16 +522,9 @@ class ArtifactManager:
         actor_id: str,
     ) -> tuple[bytes, str, str]:
         """Download artifact content."""
-        async with self._lock:
-            artifact = self._artifacts.get(artifact_id)
-            if not artifact:
-                raise HTTPException(404, "Artifact not found")
-            if artifact.workspace_id != workspace_id:
-                raise HTTPException(403, "Artifact workspace mismatch")
-            if artifact.visibility == "private" and artifact.owner_id != "actor_id":
-                raise HTTPException(403, "Artifact access denied")
-
-            return artifact.content, artifact.content_hash, artifact.format.value
+        artifact = await self.get_artifact(artifact_id, workspace_id, actor_id)
+        data = artifact.content.encode() if isinstance(artifact.content, str) else artifact.content
+        return data, artifact.content_hash, artifact.format.value
 
     async def get_version(
         self,
@@ -602,11 +535,14 @@ class ArtifactManager:
     ) -> ArtifactVersion:
         """Get a specific version of an artifact."""
         async with self._lock:
-            versions = self._versions.get(artifact_id, [])
-            target = next((v for v in versions if v.version == version), None)
-            if not target:
-                raise HTTPException(404, f"Version {version} not found")
-            return target
+            self._lookup(artifact_id, workspace_id, actor_id)
+            return self._version(artifact_id, version)
+
+    def _version(self, artifact_id, version):
+        versions = self._versions[artifact_id]
+        if type(version) is not int or not 1 <= version <= len(versions):
+            raise HTTPException(404, "Version not found")
+        return versions[version - 1]
 
 
 class DocumentGenerator:

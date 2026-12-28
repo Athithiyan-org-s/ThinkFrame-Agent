@@ -3226,3 +3226,12 @@ and publication receipt. The unmounted executor now observes that evidence,
 bounds polling and reads only saved source references. It cannot dispatch
 or publish. Local checks passed 112 targeted tests and four observer cases.
 Three report variants covered stale revisions and disputed outcomes.
+
+### PR #90 · Local artifact access and version history
+
+In Progress · S2-03, S4-01, S8-06 · AAI-03/06/08/09.
+The process-local draft helper restricts history and changes to the owner.
+Workspace reads require an injected membership verifier. Edits and restores
+return drafts to private visibility. Local checks exercised revocation,
+deletion and 23 versions including concurrent updates. Six ingestion tests
+and five subtests passed. The durable publication ledger remains separate.
