@@ -3014,3 +3014,14 @@ Eighteen registered-profile worker runs with a synthetic listener completed
 through local PostgREST, including parallel fan-in, checkpoint replay,
 history and Next.js decoding. Swift syntax and edited Kotlin fragments
 were parsed. Native device builds and real model performance remain open.
+
+### 2026-12-28 · PR #90 · Recover an undispatched answer
+
+In Progress · S2-03, S4-01, S5-01/02, S8-06 · AAI-04/05/07/09.
+The service-role proof checks the superseded fence, checkpoint version,
+reserved node, current lease, route and loaded profile. Python checks the
+reconstructed prompt digest before the existing atomic reservation and
+dispatch. Local PostgreSQL and PostgREST rehearsals used lease reaping
+and replacement workers for direct, semantic and fan-in answers. Stale
+fences, cancellation, a changed digest and prior dispatch denied recovery.
+The listener was synthetic. Live inference and rollout remain open.

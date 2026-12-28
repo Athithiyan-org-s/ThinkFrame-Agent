@@ -1514,3 +1514,12 @@ accounting projection. All clients distinguish shared token limits from
 the current run's settled output. Uncertain work retains its reservation.
 The coordinator orders database calls for one lease to avoid a route
 check deadlocking with a sibling reservation during parallel execution.
+
+## 2026-12-28 · PR #90 · Interrupted local answer recovery
+
+In Progress · AAI-04/05/07/09 · Phases 08, 10, 13–14, 17, 19–21.
+A replacement worker can finish a registered answer when the previous
+lease reserved the exact prompt and stopped before dispatch. Recovery
+keeps finished specialists and the original charge. It excludes tool grants,
+unconfirmed dispatches and changed prompts. Graph-authorized work continues
+to use its separate existing recovery rules. Requires 20261216020200.

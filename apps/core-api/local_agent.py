@@ -701,10 +701,19 @@ async def execute_local_plan(
     execute_tool_node: Callable[[ToolAssignment], Awaitable[PureToolResult]] | None = None,
     exact_prompt_measurement: PromptMeasurement | None = None,
     reviewed_plan: LocalGraph | None = None,
+    resume_answer_digest: str | None = None,
 ) -> LocalPlanResult:
     if (mode not in ("chat", "team") or request.messages[-1].role != "user"
             or sum(len(msg.content.encode()) for msg in request.messages) > MAX_CONTEXT_BYTES):
         raise JobFailure("INVALID_LOCAL_CONTEXT")
+
+    resuming = resume_answer_digest is not None
+    if resuming and (
+            initial is None or initial.started != ["answer"] or exact_prompt_measurement is not None
+            or explicit_plan is not None or tool_for is not None or bound_tool_for is not None
+            or reserve_prompt is None or dispatch_prompt is None or settle_prompt is None
+            or uncertain_prompt is None or answer_reference is not None):
+        raise JobFailure("LOCAL_FINALIZATION_INTERRUPTED")
 
     if reviewed_plan is not None and (
             exact_prompt_measurement is not None or explicit_plan is not None or mode != "team" or policy is None
@@ -784,7 +793,7 @@ async def execute_local_plan(
         # For a new operation, try the intact evidence envelope before
         # cutting it to a byte estimate. Preserve replay packing for retained
         # checkpoints and the original four bounded fallback measurements.
-        if initial is None and preferred < hard_budget:
+        if (initial is None or resuming) and preferred < hard_budget:
             full = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
             if preferred < len(full.encode("utf-8")) <= hard_budget:
                 intact = [Message(role="system", content=directive), Message(role="user", content=full)]
@@ -848,6 +857,9 @@ async def execute_local_plan(
                 raise JobFailure("LOCAL_GRAPH_PROMPT_CHANGED")
             if measurement.input_tokens+limit>context:
                 raise LocalUnavailable("LOCAL_CONTEXT_EXCEEDED")
+            if resuming and (reservation_id != "answer" or measurement.route.mode != "registered"
+                             or measurement.prompt_digest != resume_answer_digest):
+                raise JobFailure("LOCAL_PROMPT_CHANGED")
             if reserve_prompt is not None:
                 if reservation_id is None:
                     raise JobFailure("LOCAL_PROMPT_RESERVATION_ID_REQUIRED")
@@ -1019,7 +1031,11 @@ async def execute_local_plan(
         if (len(grants) != slots or sum(grants) > capacity
                 or max(grants) > request.max_output_tokens):
             raise JobFailure("INVALID_AGENT_RESERVATIONS")
-    if "answer" in checkpoint.started:
+    if resuming:
+        # The database keeps the original start marker. The normal reserve
+        # and single-dispatch RPCs still have to adopt the identical prompt.
+        checkpoint = checkpoint.update(started=[])
+    elif "answer" in checkpoint.started:
         raise JobFailure("LOCAL_FINALIZATION_INTERRUPTED")
     if checkpoint.started:
         checkpoint = checkpoint.update(missed=checkpoint.missed + checkpoint.started, started=[])
@@ -1041,7 +1057,7 @@ async def execute_local_plan(
         checkpoint = checkpoint.update(
             missed=checkpoint.missed + blocked, started=[task.task_id for task in active],
         )
-        if save:
+        if save and not resuming:
             await save(checkpoint)
 
         async def execute_task(task):
@@ -1075,7 +1091,7 @@ async def execute_local_plan(
                 missing = sorted(task.dependencies.intersection(checkpoint.missed))
                 partial = sorted(key for key in task.dependencies if key in checkpoint.outputs
                                  and checkpoint.outputs[key].finish_reason == "length")
-                if initial is None and len(evidence) > 1:
+                if (initial is None or resuming) and len(evidence) > 1:
                     directive += (" Compare findings by task ID. Distinguish agreement from contradictions. "
                                   "Resolve conflicts using cited evidence or identify the unresolved claims.")
                 if partial:
@@ -1165,9 +1181,9 @@ async def execute_local_plan(
             execute_batch=execute, concurrency=policy.parallelism, completed=observed & known,
         )
 
-    if assignments:
+    if assignments and not resuming:
         await run_graph(Plan(plan.tasks[:-1]))
-    if not explicit_plan and not reviewed_plan and checkpoint.structured and "answer" not in checkpoint.outputs:
+    if not resuming and not explicit_plan and not reviewed_plan and checkpoint.structured and "answer" not in checkpoint.outputs:
         revision = expand_structured(checkpoint,policy)
         if revision:
             checkpoint = checkpoint.update(proposal=revision.model_dump(),
@@ -1177,7 +1193,7 @@ async def execute_local_plan(
             child = revision.tasks[-1]
             assignments[child.id] = child
             plan = revision.graph()
-    if (not explicit_plan and slots > 1 and len(assignments) == 1 and checkpoint.previous_proposal is None
+    if (not resuming and not explicit_plan and slots > 1 and len(assignments) == 1 and checkpoint.previous_proposal is None
             and "answer" not in checkpoint.outputs):
         lead = checkpoint.proposal.tasks[0]
         result = checkpoint.outputs.get(lead.id)
@@ -1198,7 +1214,7 @@ async def execute_local_plan(
                 assignments[child.id] = child
                 plan = revision.graph()
 
-    if (not explicit_plan and slots > 1 and len(assignments) == 1 and checkpoint.unusable
+    if (not resuming and not explicit_plan and slots > 1 and len(assignments) == 1 and checkpoint.unusable
             and checkpoint.previous_proposal is None and "answer" not in checkpoint.outputs):
         original = checkpoint.proposal.tasks[0]
         recovery = recovery_task(original,policy)
