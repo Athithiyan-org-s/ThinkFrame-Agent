@@ -104,6 +104,7 @@ class WorkflowObjective(Strict):
     workspace_id: UUID
     id: UUID
     workflow_id: UUID
+    citation_ranks: list[Annotated[int, Field(strict=True, ge=1, le=3)]] | None = Field(default=None, min_length=1, max_length=2)
     node: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,39}$")
     objective: str = Field(min_length=1, max_length=600, repr=False)
     consent: bool = Field(strict=True)
@@ -112,6 +113,9 @@ class WorkflowObjective(Strict):
     def authorized(self):
         if not self.consent or not self.objective.strip() or self.id == self.workflow_id:
             raise ValueError("Explicit workflow consent required")
+        if "citation_ranks" in self.model_fields_set and (
+                not self.citation_ranks or self.citation_ranks != sorted(set(self.citation_ranks))):
+            raise ValueError("Select distinct citations in search order")
         return self
 
 

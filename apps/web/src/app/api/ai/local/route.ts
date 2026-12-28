@@ -219,6 +219,15 @@ export async function POST(request: Request) {
             reference.node !== command.node || Object.keys(reference).length !== 3 ||
             !reference.data || typeof reference.data !== 'object' ||
             Array.isArray(reference.data) || 'skipped' in reference.data) return error(502);
+        const ranks = command.citation_ranks;
+        const data = reference.data;
+        if (ranks) {
+          if (Object.keys(data).length !== 3 || ![2, 3].includes(data.total_hits) ||
+              ranks.length >= data.total_hits || ranks.some(rank => rank > data.total_hits) ||
+              JSON.stringify(data.selected_ranks) !== JSON.stringify(ranks) ||
+              !Array.isArray(data.citations) || data.citations.length !== ranks.length)
+            return error(502);
+        } else if ('selected_ranks' in data || 'total_hits' in data) return error(502);
       }
       if (
         command.operation === 'submit' &&

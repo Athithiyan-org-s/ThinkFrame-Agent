@@ -188,6 +188,8 @@ export const localCommand = z.discriminatedUnion('operation', [
     .object({
       ...scope,
       operation: z.literal('workflow_objective'),
+      citation_ranks: z.array(z.number().int().min(1).max(3)).min(1).max(2)
+        .refine((v) => v.length === 1 || v[0] < v[1]).optional(),
       id,
       workflow_id: id,
       node: z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/),

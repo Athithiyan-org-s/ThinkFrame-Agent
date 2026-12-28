@@ -2984,3 +2984,14 @@ Python form, Next.js type check and web tests, desktop identity and
 uncertain receipt handling, a Windows cross-build and mobile syntax.
 The source check requires 20261216020000. Mobile builds and live local
 inference still require the corresponding SDKs and a registered model.
+
+### 2026-12-28 · PR #90 · Reviewed workflow citations
+
+In Progress · S2-03, S4-01, S5-01/02, S7-01–04, S8-06 · AAI-04/06–09.
+The five clients submit ranks only. Core reconstructs the selection and
+submit_workflow_citations verifies it against current authorized results.
+Local PostgreSQL and PostgREST checks with the Rust worker covered large
+Tamil excerpts, stale omitted hits, changed ranks, concurrent retries and
+caller isolation. Web and desktop checks covered preview and retry identity.
+Mobile syntax was checked. Device builds and real inference remain open.
+No hosted migration was applied.

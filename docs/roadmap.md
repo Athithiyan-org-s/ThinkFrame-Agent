@@ -1487,3 +1487,12 @@ local team run. Use the workflow details on web, Read results in Tauri,
 or Read results under workflow templates on mobile. Skipped steps are
 excluded. The combined prompt is limited to 2,000 bytes. If confirmation
 is interrupted, check local activity before starting another request.
+
+## 2026-12-28 · PR #90 · Select workflow citations for local agents
+
+In Progress · AAI-04, AAI-06–09 · Phases 08, 11–15, 17, 20–21.
+All five clients can pass one or two complete hits from a multi-hit
+knowledge search into a new local team run. The prompt records the original
+ranks and hit count. Users can still choose the whole step. Core and SQL
+enforce the 2,000-byte limit and recheck every dependency, including sources
+omitted from the copy. The new selection requires migration 20261216020100.
