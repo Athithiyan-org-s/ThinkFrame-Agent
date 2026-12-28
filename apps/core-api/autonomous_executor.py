@@ -37,8 +37,9 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import HTTPException
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from durable_worker import JobState
 from offline_api import Bearer
 
 # Import infrastructure modules for real integration
@@ -1639,6 +1640,69 @@ class ReleaseQuery(BaseModel):
     id: UUID
 
 
+class ModelDispatchReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: UUID
+    state: JobState
+
+    @field_validator("id")
+    @classmethod
+    def assigned_id(cls, value):
+        if not value.int:
+            raise ValueError("Missing run identity")
+        return value
+
+
+class LocalReleaseReceipt(BaseModel):
+    """A closed logical reservation cannot attest native process or device state."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+    job_id: UUID
+    objective_id: UUID | None
+    objective_version: int | None = Field(ge=1, le=16)
+    allocation_id: UUID
+    attempt: int = Field(ge=1, le=5)
+    fence: int = Field(ge=1, le=2**53 - 1)
+    runtime: Literal["llama.cpp", "transformers"] | None
+    device: Literal["cpu", "cuda"]
+    reserved_at: AwareDatetime
+    lease_until: AwareDatetime
+    released_at: AwareDatetime
+    recorded_at: AwareDatetime
+    cancellation_requested_at: AwareDatetime | None
+    release_reason: Literal["cancellation_requested", "deadline", "lease_expired", "owner_replaced",
+                            "retry", "authority_or_job_cancelled", "succeeded", "failed", "reconciliation_required"]
+    job_state: JobState
+    reservation_released: bool
+    generation_stopped: None
+    native_terminated: None
+    context_released: None
+    physical_memory_reclaimed: None
+
+    @model_validator(mode="after")
+    def closed_reservation(self):
+        if (not self.reservation_released or not self.allocation_id.int or not self.job_id.int
+                or (self.objective_id is None) != (self.objective_version is None)
+                or (self.release_reason in ("succeeded", "failed", "reconciliation_required")
+                    and self.release_reason != self.job_state)
+                or (self.release_reason == "retry" and self.job_state != "queued")
+                or (self.release_reason == "authority_or_job_cancelled" and self.job_state != "cancelled")
+                or self.lease_until < self.reserved_at
+                or not self.reserved_at <= self.released_at <= self.recorded_at
+                or (self.cancellation_requested_at is not None) != (self.release_reason == "cancellation_requested")):
+            raise ValueError("Invalid reservation release")
+        return self
+
+
+def scoped_releases(run_id, receipts):
+    fences = [item.fence for item in receipts]
+    if (any(item.job_id != run_id for item in receipts)
+            or fences != sorted(set(fences), reverse=True)
+            or len({item.allocation_id for item in receipts}) != len(receipts)
+            or len({(item.objective_id, item.objective_version) for item in receipts}) > 1):
+        raise ValueError("Release history changed")
+    return receipts
+
+
 class SwitchAttempt(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     attempt: int = Field(ge=1, le=3)
@@ -1794,9 +1858,10 @@ def install_autonomous_executor_routes(app, credentials, authenticated_user, cli
         try:
             async with asyncio.timeout(10), client(origin) as upstream:
                 await authenticated_user(upstream, headers)
-                return await rpc(upstream, headers, "read_local_release_receipts", {
+                receipts = await rpc(upstream, headers, "read_local_release_receipts", {
                     "p_workspace": str(command.workspace_id), "p_id": str(command.id),
-                }, list[dict])
+                }, list[LocalReleaseReceipt])
+                return scoped_releases(command.id, receipts)
         except (TimeoutError, httpx.HTTPError, ValueError):
             raise HTTPException(503, "Release evidence unavailable") from None
 
@@ -1836,8 +1901,8 @@ def install_autonomous_executor_routes(app, credentials, authenticated_user, cli
                     "p_workspace": str(command.workspace_id), "p_objective": str(command.objective_id),
                     "p_version": objective.version, "p_route": review.route,
                     "p_input": preview["input_tokens"], "p_output": preview["output_reserved"],
-                }, dict)
-                return {"id": str(UUID(result["id"])), "state": result["state"]}
+                }, ModelDispatchReceipt)
+                return result
         except PermissionError:
             raise HTTPException(403, "Local catalog permission required") from None
         except (ValueError, OSError, KeyError, LocalUnavailable, httpx.HTTPError, TimeoutError):

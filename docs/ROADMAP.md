@@ -1634,3 +1634,13 @@ dispatch gate. Review still grants no execution authority. The durable worker
 retains its separate execution path. Local AAI checks passed 268 cases and
 a direct planner handoff exercise with simulated receipts. Live deployment
 reservation and full client acceptance remain outstanding.
+
+### PR #90 · Local model dispatch and release receipts
+
+In Progress · S2-03, S4-01, S8-06 · AAI-06–09.
+Core checks dispatch IDs and states, rejects ambiguous JSON and binds ordered
+reservation receipts to the requested run. Physical cleanup remains unknown.
+Local model review and history passed 19 cases plus 10 release API exercises
+with simulated PostgREST. The eight previously skipped AAI cases passed with
+the Rust 1.92 sandbox on a temporary socket. Four Rust unit tests also passed.
+Live GPU reclamation and device acceptance remain open.
