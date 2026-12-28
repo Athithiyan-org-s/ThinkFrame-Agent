@@ -1523,3 +1523,12 @@ lease reserved the exact prompt and stopped before dispatch. Recovery
 keeps finished specialists and the original charge. It excludes tool grants,
 unconfirmed dispatches and changed prompts. Graph-authorized work continues
 to use its separate existing recovery rules. Requires 20261216020200.
+
+## 2026-12-28 · PR #90 · Interrupted local planning and specialist work
+
+In Progress · AAI-02–05, AAI-07/09 · Phases 08, 10, 13–14, 17, 19–21.
+A replacement worker can reclaim an undispatched registered planner
+or coordinator-owned specialist prompt. Finished siblings stay finished.
+Work that reached dispatch cannot use this path. External specialist
+assignments keep their separate claim and receipt protocol. Requires
+20261216020300 after the answer recovery migration.

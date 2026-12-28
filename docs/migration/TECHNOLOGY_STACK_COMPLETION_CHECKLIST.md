@@ -3025,3 +3025,14 @@ dispatch. Local PostgreSQL and PostgREST rehearsals used lease reaping
 and replacement workers for direct, semantic and fan-in answers. Stale
 fences, cancellation, a changed digest and prior dispatch denied recovery.
 The listener was synthetic. Live inference and rollout remain open.
+
+### 2026-12-28 · PR #90 · Planner and specialist recovery
+
+In Progress · S2-03, S4-01, S5-01/02, S8-06 · AAI-02–05/07/09.
+The service-only proof and worker match a registered reservation to its
+prior fence, exact prompt and expected checkpoint before reusing it.
+Local lease replacement covered a planner, a first specialist, delegated
+work, an interrupted sibling, a sequential assignment and a fan-in.
+All six resumed without new charges for the interrupted step. The same
+six interruptions after dispatch produced no repeated calls. Listener
+responses were synthetic. No deployment or hosted migration was performed.

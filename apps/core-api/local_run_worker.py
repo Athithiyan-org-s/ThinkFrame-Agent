@@ -26,7 +26,7 @@ class LocalRPC(WorkerRPC):
     _names = WorkerRPC._names | {"claim_pinned_residency", "record_pinned_residency", "local_objective_route","route_still_current","consume_mixed_tool","consume_bound_local_tool","dispatch_branch","dispatch_answer_tool","dispatch_local_recovery","dispatch_objective", "read_local_ai_context", "purge_expired_local_ai_runs", "local_objective_checkpoint", "local_specialist", "bind_local_model_route","claim_profiled_text_capacity","local_context_binding",
         "reserve_local_prompt_tokens","dispatch_local_prompt_tokens","settle_local_prompt_tokens",
         "reconcile_local_prompt_settlement","mark_local_prompt_uncertain","read_local_prompt_budget",
-        "read_graph_model_authorization","recover_graph_local_prompt_checkpoint","read_reserved_local_answer"}
+        "read_graph_model_authorization","recover_graph_local_prompt_checkpoint","read_reserved_local_prompt"}
 
 
 class LocalWorkerStore(WorkerStore):
@@ -185,6 +185,7 @@ def make_handler(rpc,store,worker_id):
             reserved_input_tokens=0
             reserved_output_tokens=0
             prompt_reservations={}
+            resumable = {}
             if saved.mode=="registered":
                 budget=json.loads(await rpc("read_local_prompt_budget",binding))
                 if not isinstance(budget,dict) or budget.get("available") not in (True,False):
@@ -227,6 +228,10 @@ def make_handler(rpc,store,worker_id):
                     await authorize()
                 if saved.mode!="registered":
                     return
+                if node in resumable and (
+                        measurement.prompt_digest != resumable[node]
+                        or (measurement.input_tokens, measurement.output_reserved) != prompt_reservations[node]):
+                    raise JobFailure("LOCAL_PROMPT_CHANGED")
                 reply=json.loads(await rpc("reserve_local_prompt_tokens",{
                     **binding,"p_node":node,"p_prompt_digest":measurement.prompt_digest,
                     "p_input_tokens":measurement.input_tokens,"p_output_tokens":measurement.output_reserved,
@@ -455,21 +460,46 @@ def make_handler(rpc,store,worker_id):
                 return result
 
             initial = stored.snapshot
-            resume_digest = None
-            if (initial is not None and initial.started == ["answer"] and job.attempt > 1
-                    and saved.mode == "registered" and graph_authorization is None
-                    and grant is None and explicit is None and "answer" in prompt_reservations):
-                proof = json.loads(await rpc("read_reserved_local_answer", {
-                    **binding, "p_expected": version,
+            async def pending_digest(node):
+                proof = json.loads(await rpc("read_reserved_local_prompt", {
+                    **binding, "p_expected": version, "p_node": node,
                 }))
+                if proof == {}:
+                    return None
                 if (not isinstance(proof, dict)
                         or set(proof) != {"version", "prompt_digest", "input_tokens", "output_tokens"}
                         or any(type(proof[key]) is not int for key in ("version", "input_tokens", "output_tokens"))
                         or proof["version"] != version or not isinstance(proof["prompt_digest"], str)
                         or not re.fullmatch("[0-9a-f]{64}", proof["prompt_digest"])
-                        or (proof.get("input_tokens"), proof.get("output_tokens")) != prompt_reservations["answer"]):
-                    raise JobFailure("LOCAL_FINALIZATION_INTERRUPTED")
-                resume_digest = proof["prompt_digest"]
+                        or (proof["input_tokens"], proof["output_tokens"]) != prompt_reservations[node]):
+                    raise JobFailure("INVALID_OBJECTIVE_CHECKPOINT")
+                return proof["prompt_digest"]
+
+            if (initial is not None and job.attempt > 1 and saved.mode == "registered"
+                    and graph_authorization is None and grant is None and explicit is None):
+                # The single empty pre-planner snapshot is distinct from a
+                # completed plan selecting the direct answer. A prior dispatch
+                # never qualifies, even if the worker lost its response.
+                if (version == 1 and set(prompt_reservations) == {"planner"}
+                        and initial == Checkpoint(proposal={"tasks": []})):
+                    digest = await pending_digest("planner")
+                    if digest:
+                        resumable["planner"] = digest
+                        initial = None
+                elif initial.started == ["answer"] and "answer" in prompt_reservations:
+                    digest = await pending_digest("answer")
+                    if digest:
+                        resumable["answer"] = digest
+                elif not distributed() and "answer" not in initial.started:
+                    for node in initial.started:
+                        if node in prompt_reservations and node != "planner":
+                            digest = await pending_digest(node)
+                            if digest:
+                                resumable[node] = digest
+                    if resumable:
+                        # Preserve completed siblings. Ambiguous starts still
+                        # follow the ordinary missing-evidence path.
+                        initial = initial.update(started=[n for n in initial.started if n not in resumable])
             if graph_authorization is not None and initial is not None and initial.started == ["answer"]:
                 # Only PostgreSQL can distinguish a saved start marker from
                 # an actual dispatch. A reserved, never-dispatched prompt may
@@ -535,7 +565,7 @@ def make_handler(rpc,store,worker_id):
                 uncertain_prompt=uncertain_prompt if saved.mode=="registered" else None,
                 explicit_plan=explicit, execute_tool_node=execute_node if explicit else None,
                 exact_prompt_measurement=graph_authorization.prompt_measurement if graph_authorization else None,
-                reviewed_plan=reviewed_plan, resume_answer_digest=resume_digest)
+                reviewed_plan=reviewed_plan, resume_answer_digest=resumable.get("answer"))
             if saved.mode=="registered":
                 if (result.total_prompt_tokens>reserved_input_tokens
                         or result.total_completion_tokens>reserved_output_tokens):
