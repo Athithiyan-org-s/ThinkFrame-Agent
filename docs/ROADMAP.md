@@ -1736,3 +1736,12 @@ Workspace reads require an injected membership verifier. Edits and restores
 return drafts to private visibility. Local checks exercised revocation,
 deletion and 23 versions including concurrent updates. Six ingestion tests
 and five subtests passed. The durable publication ledger remains separate.
+
+### PR #90 · Phase 15 local audio processing
+
+In Progress · S2-03, S8-06 · AAI-06/08/09 · Batch 02 item 28.
+The offline helper accepts up to five minutes of mono 16 kHz PCM16 WAV.
+Flite synthesis, Silero VAD, silence, normalization and invalid input checks
+passed locally. Whisper uses THINKFRAME_FASTER_WHISPER_DIR with local-only
+loading. Weights, language recognition, diarization and client integration
+remain unverified. The authenticated speech worker keeps its existing socket.

@@ -1,39 +1,24 @@
-"""Audio and real-time voice intelligence for Phase 15/28.
+"""Offline audio processing for bounded PCM WAV clips.
 
-Supports:
-- Microphone input and audio recording
-- Speech recognition (STT)
-- Text-to-speech (TTS)
-- Voice activity detection (VAD)
-- Streaming transcription
-- Audio upload and segmentation
-- Audio enhancement and noise reduction
-- Audio summarization
-- Language identification
-- Timestamp generation
-- Speaker separation (where supported)
-- Playback controls
-- Streaming audio output
-- Interruption handling
-- Voice conversation state
-
-Uses actual compatible local Hugging Face models or authorized providers.
-No mandatory Ollama dependency.
+Install requirements-audio.txt for Silero VAD and CPU Whisper inference.
+Only an operator-provisioned local CTranslate2 directory is accepted.
+Speech synthesis uses the optional FFmpeg Flite filter.
 """
 import asyncio
-import base64
+import math
+import subprocess
+import tempfile
+from pathlib import Path
+from importlib.util import find_spec
 import hashlib
 import io
 import os
 import wave
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Literal, Optional
-from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field
 
 
 class AudioFormat(StrEnum):
@@ -43,7 +28,6 @@ class AudioFormat(StrEnum):
     ogg = "ogg"
     m4a = "m4a"
     opus = "opus"
-    flac = "flac"
     pcm = "pcm"
 
 
@@ -69,6 +53,8 @@ class VoiceTask(StrEnum):
 
 
 class AudioBackend(StrEnum):
+    flite = "flite"
+    numpy = "numpy"
     transformers = "transformers"
     whisper = "whisper"
     faster_whisper = "faster_whisper"
@@ -145,7 +131,7 @@ class TTSResult:
 
 @dataclass(frozen=True)
 class VADResult:
-    speech_segments: list[dict]  # {"start": float, "end": float, "confidence": float}
+    speech_segments: list[dict]
     total_speech_duration: float
     total_silence_duration: float
 
@@ -172,95 +158,77 @@ class EnhancedAudioResult:
     improvements: list[str] = field(default_factory=list)
 
 
+RATE = 16000
+MAX_SECONDS = 300
+
+
+def _samples(data):
+    """Bound decoded input before allocating a model tensor."""
+    if not data or len(data) > RATE * MAX_SECONDS * 2 + 65536:
+        raise HTTPException(413, "Expected up to five minutes of PCM WAV")
+    try:
+        with wave.open(io.BytesIO(data)) as wav:
+            count = wav.getnframes()
+            if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, RATE) or not 0 < count <= RATE * MAX_SECONDS:
+                raise HTTPException(422, "Expected mono 16-bit 16 kHz PCM WAV")
+            raw = wav.readframes(count)
+            if len(raw) != count * 2:
+                raise HTTPException(422, "Incomplete PCM WAV")
+    except (EOFError, wave.Error, ValueError) as exc:
+        raise HTTPException(422, "Invalid PCM WAV") from exc
+    import numpy as np
+    return np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768
+
+
+def _wav(raw):
+    output = io.BytesIO()
+    with wave.open(output, "wb") as wav:
+        wav.setparams((1, 2, RATE, 0, "NONE", "NONE"))
+        wav.writeframes(raw)
+    return output.getvalue()
+
+
+def _flite_available():
+    try:
+        result = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, timeout=4)
+        return result.returncode == 0 and b" flite " in result.stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _whisper_path():
+    value = os.getenv("THINKFRAME_FASTER_WHISPER_DIR")
+    if value and Path(value).is_absolute() and all((Path(value) / f).is_file()
+                                                for f in ("model.bin", "config.json", "tokenizer.json")):
+        return value
+    return None
+
+
 class AudioModelRegistry:
-    """Registry of available audio models with capabilities and hardware requirements."""
+    """Expose only local backends. Never resolve remote model identifiers."""
 
     def __init__(self):
-        self._models: dict[str, AudioModelInfo] = {}
-        self._lock = asyncio.Lock()
+        self._models = {}
 
-    async def discover_models(self) -> list[AudioModelInfo]:
-        """Discover available audio models from configured paths and HF cache."""
-        models = []
+    async def discover_models(self):
+        models = {}
 
-        # Whisper models
-        models.append(AudioModelInfo(
-            model_id="whisper-large-v3",
-            alias="Whisper Large v3",
-            backend="whisper",
-            capabilities=["speech_to_text", "language_identification", "timestamp_generation"],
-            languages=["en", "zh", "es", "fr", "de", "ja", "ko", "ar", "hi", "pt", "ru", "it", "nl", "pl", "tr", "vi", "th", "id", "ms", "ta", "te", "kn", "ml", "bn", "gu", "mr", "pa", "ur", "fa"],
-            sample_rate=16000,
-            requires_gpu=True,
-            vram_required_mb=2048,
-            max_duration_seconds=3600,
-        ))
+        def add(name, label, backend, capabilities):
+            models[name] = AudioModelInfo(name, label, backend, capabilities, max_duration_seconds=MAX_SECONDS)
 
-        models.append(AudioModelInfo(
-            model_id="whisper-medium",
-            alias="Whisper Medium",
-            backend="faster_whisper",
-            capabilities=["speech_to_text", "language_identification", "timestamp_generation"],
-            languages=["en", "zh", "es", "fr", "de", "ja", "ko", "ar", "hi", "pt", "ru", "it", "nl", "pl", "tr", "vi", "th", "id", "ms"],
-            sample_rate=16000,
-            requires_gpu=True,
-            vram_required_mb=1024,
-            max_duration_seconds=3600,
-        ))
-
-        models.append(AudioModelInfo(
-            model_id="whisper-base",
-            alias="Whisper Base",
-            backend="faster_whisper",
-            capabilities=["speech_to_text", "language_identification", "timestamp_generation"],
-            languages=["en", "zh", "es", "fr", "de", "ja", "ko", "ar", "hi", "pt", "ru", "it", "nl", "pl", "tr", "vi", "th", "id", "ms"],
-            sample_rate=16000,
-            requires_gpu=False,
-            vram_required_mb=512,
-            max_duration_seconds=3600,
-        ))
-
-        # Silero VAD
-        models.append(AudioModelInfo(
-            model_id="silero-vad",
-            alias="Silero VAD",
-            backend="silero_vad",
-            capabilities=["voice_activity_detection"],
-            languages=["en"],
-            sample_rate=16000,
-            requires_gpu=False,
-            vram_required_mb=128,
-            max_duration_seconds=3600,
-        ))
-
-        # Coqui TTS
-        models.append(AudioModelInfo(
-            model_id="coqui-tts-multilingual",
-            alias="Coqui TTS Multilingual",
-            backend="coqui_tts",
-            capabilities=["text_to_speech"],
-            languages=["en", "es", "fr", "de", "it", "pt", "pl", "tr", "ru", "nl", "cs", "ar", "zh", "ja", "ko", "hu", "fi"],
-            sample_rate=22050,
-            requires_gpu=True,
-            vram_required_mb=1024,
-        ))
-
-        # Pyannote for diarization
-        models.append(AudioModelInfo(
-            model_id="pyannote-segmentation",
-            alias="Pyannote Segmentation",
-            backend="pyannote",
-            capabilities=["speaker_diarization"],
-            languages=["en"],
-            sample_rate=16000,
-            requires_gpu=True,
-            vram_required_mb=1024,
-        ))
-
-        for model in models:
-            self._models[model.model_id] = model
-
-        return list(self._models.values())
+        if find_spec("numpy"):
+            add("pcm-normalize", "PCM peak normalization", "numpy", ["audio_enhancement"])
+        package = find_spec("faster_whisper")
+        if (package and package.origin and find_spec("onnxruntime")
+                and (Path(package.origin).parent / "assets/silero_vad_v6.onnx").is_file()):
+            add("silero-vad", "Silero VAD", "silero_vad", ["voice_activity_detection"])
+            if _whisper_path():
+                add("local-whisper", "Local Whisper", "faster_whisper",
+                    ["speech_to_text", "language_identification", "timestamp_generation"])
+        if await asyncio.to_thread(_flite_available):
+            add("flite", "Flite English", "flite", ["text_to_speech"])
+        self._models = models
+        return self.list_models()
 
     def get_model(self, model_id: str) -> Optional[AudioModelInfo]:
         return self._models.get(model_id)
@@ -313,71 +281,39 @@ class SpeechToTextProcessor:
         if not model or "speech_to_text" not in model.capabilities:
             raise HTTPException(400, f"Model {model_id} does not support speech-to-text")
 
-        # Validate audio
-        await self._validate_audio(audio_data)
+        if task not in ("transcribe", "translate") or not 0 <= temperature <= 1:
+            raise HTTPException(422, "Invalid transcription parameters")
+        async with self._lock:
+            return await asyncio.to_thread(_recognize, audio_data, language=language, task=task,
+                                           word_timestamps=word_timestamps, vad_filter=vad_filter,
+                                           temperature=temperature, initial_prompt=initial_prompt)
 
-        start_time = datetime.now(timezone.utc)
 
-        # Dispatch to appropriate backend
-        if model.backend in ("whisper", "faster_whisper"):
-            result = await self._transcribe_whisper(audio_data, model, language, task, word_timestamps, vad_filter, temperature, initial_prompt)
-        else:
-            result = await self._transcribe_generic(audio_data, model, language, task)
-
-        processing_time = int((datetime.now(timezone.utc) - start_time).total_seconds() * 1000)
-
-        return TranscriptionResult(
-            text=result["text"],
-            confidence=result.get("confidence", 0.9),
-            language=result.get("language", language or "auto"),
-            segments=result.get("segments", []),
-            duration_seconds=result.get("duration", 0.0),
-            word_timestamps=result.get("word_timestamps", []),
-        )
-
-    async def _validate_audio(self, audio_data: bytes) -> None:
-        if not audio_data:
-            raise HTTPException(400, "Empty audio data")
-        if len(audio_data) > 100 * 1024 * 1024:  # 100MB limit
-            raise HTTPException(413, "Audio too large (max 100MB)")
-
-    async def _transcribe_whisper(
-        self,
-        audio_data: bytes,
-        model: AudioModelInfo,
-        language: Optional[str],
-        task: str,
-        word_timestamps: bool,
-        vad_filter: bool,
-        temperature: float,
-        initial_prompt: Optional[str],
-    ) -> dict:
-        # Placeholder for actual Whisper inference
-        # In production, would use faster-whisper or whisper.cpp
-        return {
-            "text": "Transcribed text from audio",
-            "confidence": 0.92,
-            "language": "en",
-            "segments": [
-                {"start": 0.0, "end": 5.0, "text": "Hello world", "confidence": 0.95},
-                {"start": 5.0, "end": 10.0, "text": "This is a test", "confidence": 0.90},
-            ],
-            "duration": 10.0,
-            "word_timestamps": [
-                {"word": "Hello", "start": 0.0, "end": 0.5, "confidence": 0.98},
-                {"word": "world", "start": 0.5, "end": 1.0, "confidence": 0.95},
-            ],
-        }
-
-    async def _transcribe_generic(self, audio_data: bytes, model: AudioModelInfo, language: Optional[str], task: str) -> dict:
-        # Fallback for other backends
-        return {
-            "text": "Transcribed text",
-            "confidence": 0.85,
-            "language": language or "en",
-            "segments": [],
-            "duration": 0.0,
-        }
+def _recognize(data, *, identify=False, **options):
+    path = _whisper_path()
+    if not path:
+        raise HTTPException(503, "Local Whisper weights unavailable")
+    from faster_whisper import WhisperModel
+    samples = _samples(data)
+    engine = WhisperModel(path, device="cpu", compute_type="int8", cpu_threads=2, local_files_only=True)
+    if identify:
+        from faster_whisper.vad import get_speech_timestamps
+        spans = get_speech_timestamps(samples)
+        if not spans or not engine.model.is_multilingual:
+            raise HTTPException(422, "Language detection requires speech and a multilingual model")
+        language, probability, scores = engine.detect_language(audio=samples[spans[0]["start"]:])
+        return LanguageIdResult(language, probability, [{"language": code, "confidence": score}
+                                                      for code, score in scores if code != language][:5])
+    stream, info = engine.transcribe(samples, **options)
+    segments, words = [], []
+    for segment in stream:
+        segments.append(dict(start=segment.start, end=segment.end, text=segment.text,
+                             confidence=math.exp(min(0, segment.avg_logprob))))
+        words.extend(dict(word=w.word, start=w.start, end=w.end, confidence=w.probability)
+                     for w in segment.words or [])
+    confidence = sum(s["confidence"] for s in segments) / max(1, len(segments))
+    return TranscriptionResult("".join(s["text"] for s in segments).strip(), confidence,
+                               info.language, segments, len(samples) / RATE, words)
 
 
 class TextToSpeechProcessor:
@@ -410,35 +346,28 @@ class TextToSpeechProcessor:
         if not text or len(text) > 5000:
             raise HTTPException(400, "Text too long (max 5000 characters)")
 
-        start_time = datetime.now(timezone.utc)
+        if (language != "en" or speaker not in (None, "slt", "kal", "rms", "awb")
+                or not 0.5 <= speed <= 2 or pitch != 1 or not text.strip() or "\x00" in text):
+            raise HTTPException(422, "Unsupported Flite speech settings")
+        return await asyncio.to_thread(_synthesize, text, speaker or "slt", float(speed))
 
-        # Dispatch to appropriate backend
-        if model.backend in ("coqui_tts", "bark", "tortoise_tts"):
-            audio_data = await self._synthesize_tts(text, model, speaker, language, speed, pitch)
-        else:
-            raise HTTPException(400, f"Unsupported TTS backend: {model.backend}")
 
-        duration = (datetime.now(timezone.utc) - start_time).total_seconds()
-
-        return TTSResult(
-            audio_data=b"synthesized_audio_data",
-            format="wav",
-            sample_rate=model.sample_rate,
-            duration_seconds=duration,
-            content_hash=hashlib.sha256(b"synthesized_audio").hexdigest(),
-        )
-
-    async def _synthesize_tts(
-        self,
-        text: str,
-        model: AudioModelInfo,
-        speaker: Optional[str],
-        language: str,
-        speed: float,
-        pitch: float,
-    ) -> bytes:
-        # Placeholder for actual TTS synthesis
-        return b"synthesized_audio_wav_data"
+def _synthesize(text, speaker, speed):
+    # Text stays outside the filter expression and process arguments.
+    with tempfile.TemporaryDirectory() as folder:
+        Path(folder, "speech.txt").write_text(text, encoding="utf-8")
+        try:
+            result = subprocess.run([
+                "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
+                f"flite=textfile=speech.txt:voice={speaker}", "-af", f"atempo={speed}",
+                "-t", str(MAX_SECONDS + 1), "-ar", str(RATE), "-ac", "1", "-f", "s16le", "pipe:1",
+            ], cwd=folder, capture_output=True, timeout=30, check=True)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise HTTPException(503, "Local speech synthesis unavailable") from exc
+    if not result.stdout or len(result.stdout) > RATE * 2 * MAX_SECONDS:
+        raise HTTPException(422, "Empty or overlong speech output")
+    data = _wav(result.stdout)
+    return TTSResult(data, "wav", RATE, len(result.stdout) / (2 * RATE), hashlib.sha256(data).hexdigest())
 
 
 class VoiceActivityDetector:
@@ -466,15 +395,21 @@ class VoiceActivityDetector:
         if not model or "voice_activity_detection" not in model.capabilities:
             raise HTTPException(400, f"Model {model_id} does not support VAD")
 
-        # Placeholder for actual VAD inference
-        return VADResult(
-            speech_segments=[
-                {"start": 0.0, "end": 5.0, "confidence": 0.95},
-                {"start": 6.0, "end": 10.0, "confidence": 0.92},
-            ],
-            total_speech_duration=9.0,
-            total_silence_duration=1.0,
-        )
+        if not (0 < threshold < 1 and 0 <= min_speech_duration <= MAX_SECONDS
+                and 0 <= min_silence_duration <= MAX_SECONDS):
+            raise HTTPException(422, "Invalid voice detection thresholds")
+
+        def detect_segments():
+            from faster_whisper.vad import VadOptions, get_speech_timestamps
+            samples = _samples(audio_data)
+            options = VadOptions(threshold=threshold, min_speech_duration_ms=round(min_speech_duration * 1000),
+                                 min_silence_duration_ms=round(min_silence_duration * 1000))
+            spans = get_speech_timestamps(samples, options, sampling_rate=RATE)
+            total = sum(span["end"] - span["start"] for span in spans)
+            return VADResult([dict(start=s["start"] / RATE, end=s["end"] / RATE) for s in spans],
+                             total / RATE, (len(samples) - total) / RATE)
+
+        return await asyncio.to_thread(detect_segments)
 
 
 class SpeakerDiarizer:
@@ -502,18 +437,7 @@ class SpeakerDiarizer:
         if not model or "speaker_diarization" not in model.capabilities:
             raise HTTPException(400, f"Model {model_id} does not support diarization")
 
-        # Placeholder for actual diarization
-        return DiarizationResult(
-            speakers=[
-                {"speaker_id": "speaker_0", "start": 0.0, "end": 30.0},
-                {"speaker_id": "speaker_1", "start": 30.0, "end": 60.0},
-            ],
-            num_speakers=2,
-            segments=[
-                {"speaker_id": "speaker_0", "start": 0.0, "end": 30.0, "text": "Hello"},
-                {"speaker_id": "speaker_1", "start": 30.0, "end": 60.0, "text": "Hi there"},
-            ],
-        )
+        raise HTTPException(503, "No local diarization backend configured")
 
 
 class LanguageIdentifier:
@@ -539,15 +463,7 @@ class LanguageIdentifier:
         if not model or "language_identification" not in model.capabilities:
             raise HTTPException(400, f"Model {model_id} does not support language identification")
 
-        # Placeholder for actual language ID
-        return LanguageIdResult(
-            language="en",
-            confidence=0.98,
-            alternatives=[
-                {"language": "es", "confidence": 0.01},
-                {"language": "fr", "confidence": 0.005},
-            ],
-        )
+        return await asyncio.to_thread(_recognize, audio_data, identify=True)
 
 
 class AudioEnhancer:
@@ -573,21 +489,19 @@ class AudioEnhancer:
         if not model or "audio_enhancement" not in model.capabilities:
             raise HTTPException(400, f"Model {model_id} does not support enhancement")
 
-        # Placeholder for actual enhancement
-        improvements = []
-        if "noise_reduction" in (operations or []):
-            improvements.append("noise_reduction")
-        if "dereverberation" in (operations or []):
-            improvements.append("dereverberation")
-        if "normalization" in (operations or []):
-            improvements.append("normalization")
+        if operations is not None and operations != ["normalization"]:
+            raise HTTPException(422, "Only PCM peak normalization is available")
 
-        return EnhancedAudioResult(
-            enhanced_audio=b"enhanced_audio_data",
-            format="wav",
-            sample_rate=16000,
-            improvements=improvements,
-        )
+        def normalize():
+            import numpy as np
+            samples = _samples(audio_data)
+            peak = float(np.abs(samples).max())
+            if not peak:
+                return EnhancedAudioResult(audio_data, "wav", RATE, [])
+            raw = np.rint(samples / peak * 32767).astype("<i2").tobytes()
+            return EnhancedAudioResult(_wav(raw), "wav", RATE, ["normalization"])
+
+        return await asyncio.to_thread(normalize)
 
 
 class AudioProcessor:
@@ -609,7 +523,7 @@ class AudioProcessor:
         language: Optional[str] = None,
         **kwargs,
     ) -> TranscriptionResult:
-        return await self._stt.transcribe(audio_data, model_id, **kwargs)
+        return await self._stt.transcribe(audio_data, model_id, language=language, **kwargs)
 
     async def synthesize(
         self,
@@ -659,8 +573,9 @@ _audio_processor: AudioProcessor | None = None
 async def get_audio_model_registry() -> AudioModelRegistry:
     global _audio_model_registry
     if _audio_model_registry is None:
-        _audio_model_registry = AudioModelRegistry()
-        await _audio_model_registry.discover_models()
+        registry = AudioModelRegistry()
+        await registry.discover_models()
+        _audio_model_registry = registry
     return _audio_model_registry
 
 
@@ -689,10 +604,10 @@ async def transcribe_audio(
         model_id=model_id,
         language=language,
         task=task,
-        word_timestamps=True,
-        vad_filter=True,
-        temperature=0.0,
-        initial_prompt=None,
+        word_timestamps=word_timestamps,
+        vad_filter=vad_filter,
+        temperature=temperature,
+        initial_prompt=initial_prompt,
     )
 
 
@@ -705,7 +620,7 @@ async def synthesize_speech(
     pitch: float = 1.0,
 ) -> TTSResult:
     processor = await get_audio_processor()
-    return await processor.synthesize(text, model_id, speaker, language, speed, pitch)
+    return await processor.synthesize(text, model_id, speaker=speaker, language=language, speed=speed, pitch=pitch)
 
 
 async def detect_voice_activity(
@@ -716,7 +631,8 @@ async def detect_voice_activity(
     min_silence_duration: float = 0.5,
 ) -> VADResult:
     processor = await get_audio_processor()
-    return await processor.detect_voice_activity(audio_data, model_id, threshold, min_speech_duration, min_silence_duration)
+    return await processor.detect_voice_activity(audio_data, model_id, threshold=threshold,
+                                                 min_speech_duration=min_speech_duration, min_silence_duration=min_silence_duration)
 
 
 async def diarize_audio(
@@ -727,7 +643,7 @@ async def diarize_audio(
     max_speakers: int = 10,
 ) -> DiarizationResult:
     processor = await get_audio_processor()
-    return await processor.diarize(audio_data, model_id, num_speakers, min_speakers, max_speakers)
+    return await processor.diarize(audio_data, model_id, num_speakers=num_speakers, min_speakers=min_speakers, max_speakers=max_speakers)
 
 
 async def identify_audio_language(
@@ -744,7 +660,7 @@ async def enhance_audio(
     operations: Optional[list[str]] = None,
 ) -> EnhancedAudioResult:
     processor = await get_audio_processor()
-    return await processor.enhance_audio(audio_data, model_id, operations)
+    return await processor.enhance_audio(audio_data, model_id, operations=operations)
 
 
 async def discover_audio_models() -> list[AudioModelInfo]:
