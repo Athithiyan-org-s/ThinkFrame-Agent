@@ -10,15 +10,12 @@ context overflow recovery, compaction provenance.
 All operations are observable history only; does not grant execution authority.
 PostgreSQL admission remains authoritative. No Ollama dependency.
 """
-import asyncio
-import json
+from hashlib import sha256
 import re
-import tiktoken
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from tiktoken.registry import ENCODINGS
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Literal
-from uuid import UUID, uuid4
 
 
 class ContextComponent(StrEnum):
@@ -50,7 +47,7 @@ class TokenBudget:
 
     @property
     def remaining_context(self) -> int:
-        return max(0, self.available_context_tokens - self.reserved_input_tokens - self.reserved_output_tokens)
+        return max(0, self.available_context_tokens)
 
 
 @dataclass(frozen=True)
@@ -86,6 +83,7 @@ class CompressionResult:
     preserved_sections: list[str]
     dropped_sections: list[str]
     provenance: dict
+    content: str = ""
 
 
 class TokenCounter:
@@ -101,22 +99,39 @@ class TokenCounter:
         "default": "cl100k_base",
     }
 
-    def __init__(self):
-        self._encoders: dict[str, object] = {}
-        self._lock = asyncio.Lock()
-
     async def count_tokens(self, text: str, model: str = "default") -> int:
-        """Count tokens for a given text using model-specific encoding."""
-        async with self._lock:
-            encoding_name = self.ENCODINGS.get(model, self.ENCODINGS["default"])
-            if encoding_name not in self._encoders:
-                try:
-                    self._encoders[encoding_name] = tiktoken.get_encoding(encoding_name)
-                except Exception:
-                    # Fallback: rough estimate (1 token ≈ 4 chars)
-                    return len(text) // 4
-            encoder = self._encoders[encoding_name]
-            return len(encoder.encode(text))
+        """Use resident BPE tables only. UTF-8 byte length bounds byte-level BPE offline."""
+        name = self.ENCODINGS.get(model)
+        encoder = ENCODINGS.get(name) if name and not model.startswith("llama-") else None
+        if encoder is None:
+            return len(text.encode("utf-8"))
+        return len(encoder.encode_ordinary(text))
+
+    async def fit(self, text, budget, strategy="tail"):
+        if budget <= 0:
+            return ""
+        if await self.count_tokens(text) <= budget:
+            return text
+        if strategy == "drop":
+            return ""
+
+        def candidate(n):
+            if not n:
+                return ""
+            if strategy == "head":
+                return text[-n:]
+            if strategy == "middle":
+                return text[:(n + 1) // 2] + "…" + (text[-(n // 2):] if n > 1 else "")
+            return text[:n]
+
+        low, high = 0, len(text)
+        while low < high:
+            mid = (low + high + 1) // 2
+            if await self.count_tokens(candidate(mid)) <= budget:
+                low = mid
+            else:
+                high = mid - 1
+        return candidate(low)
 
     async def count_messages(self, messages: list[dict], model: str = "default") -> int:
         """Count tokens for a list of chat messages."""
@@ -144,7 +159,12 @@ class ContextBudgetAllocator:
         safety_margin: int = 128,
     ) -> ContextBudgetResult:
         """Allocate context budget across components with priority-based truncation."""
+        if any(type(n) is not int or n < 0 for n in
+               (model_max_context, reserved_output_tokens, reserved_input_tokens, safety_margin)):
+            raise ValueError("Expected non-negative integer token budgets")
         available = model_max_context - reserved_output_tokens - reserved_input_tokens - safety_margin
+        if available < 0:
+            raise ValueError("Reservations exceed model context")
 
         budget = TokenBudget(
             total_context_tokens=model_max_context,
@@ -173,59 +193,21 @@ class ContextBudgetAllocator:
         for comp in sorted_components:
             actual_tokens = await self._counter.count_tokens(comp.content, "default")
 
-            if comp.allocated_tokens <= 0:
-                # No allocation requested, estimate based on content
-                comp_allocated = min(actual_tokens, remaining)
-            else:
-                comp_allocated = min(comp.allocated_tokens, remaining, actual_tokens)
-
-            if comp_allocated <= 0:
-                # Cannot fit this component
-                if comp.priority == ContextPriority.critical:
-                    # Critical components must fit - truncate aggressively
-                    comp_allocated = max(1, remaining)
-                    truncated_components.append(comp.component.value)
-                else:
-                    dropped_components.append(comp.component.value)
-                    comp_allocated = 0
-
-            if comp_allocated < actual_tokens:
+            cap = min(remaining, comp.allocated_tokens if comp.allocated_tokens > 0 else remaining)
+            text = comp.content
+            if actual_tokens > cap:
                 overflow_components.append(comp.component.value)
-                if comp.can_truncate and comp_allocated > 0:
-                    truncated_components.append(comp.component.value)
-                    # Truncate content
-                    truncated_content = self._truncate_content(comp.content, comp_allocated)
-                    allocations.append(ContextAllocation(
-                        component=comp.component,
-                        priority=comp.priority,
-                        allocated_tokens=comp_allocated,
-                        actual_tokens=actual_tokens,
-                        content=truncated_content,
-                        can_truncate=comp.can_truncate,
-                        truncation_strategy=comp.truncation_strategy,
-                    ))
-                else:
-                    allocations.append(ContextAllocation(
-                        component=comp.component,
-                        priority=comp.priority,
-                        allocated_tokens=0,
-                        actual_tokens=actual_tokens,
-                        content="",
-                        can_truncate=comp.can_truncate,
-                        truncation_strategy="drop",
-                    ))
-            else:
-                allocations.append(ContextAllocation(
-                    component=comp.component,
-                    priority=comp.priority,
-                    allocated_tokens=comp_allocated,
-                    actual_tokens=actual_tokens,
-                    content=comp.content,
-                    can_truncate=comp.can_truncate,
-                    truncation_strategy=comp.truncation_strategy,
-                ))
-
-            remaining -= comp_allocated
+                text = ""
+                if comp.can_truncate and comp.priority != ContextPriority.critical and cap > 0:
+                    if comp.truncation_strategy == "summarize":
+                        text = (await ContextCompressor(self._counter).compress(comp.content, cap, "extractive")).content
+                    else:
+                        text = await self._counter.fit(comp.content, cap, comp.truncation_strategy)
+                (truncated_components if text else dropped_components).append(comp.component.value)
+            used = await self._counter.count_tokens(text)
+            allocations.append(replace(comp, content=text, actual_tokens=used, allocated_tokens=used,
+                                       truncation_strategy=comp.truncation_strategy if text else "drop"))
+            remaining -= used
 
         total_allocated = sum(a.allocated_tokens for a in allocations)
         total_actual = sum(a.actual_tokens for a in allocations)
@@ -242,200 +224,94 @@ class ContextBudgetAllocator:
             can_fit=len(dropped_components) == 0 and len(overflow_components) == 0,
         )
 
-    def _truncate_content(self, content: str, max_tokens: int) -> str:
-        """Truncate content to fit within token budget."""
-        # Rough estimate: 1 token ≈ 0.75 words ≈ 4 chars
-        max_chars = max_tokens * 4
-        if len(content) <= max_chars:
-            return content
-
-        # Try to truncate at sentence boundary
-        truncated = content[:max_chars]
-        last_period = truncated.rfind(". ")
-        last_newline = truncated.rfind("\n")
-        cut_point = max(last_period, last_newline)
-        if cut_point > max_chars * 0.5:
-            truncated = truncated[: cut_point + 1]
-        else:
-            truncated = truncated[:max_chars] + "..."
-
-        return truncated
-
-
 class ContextCompressor:
-    """Hierarchical summarization and semantic compression for context overflow."""
+    """Select source text within a measured budget without generating new claims."""
 
-    def __init__(self, token_counter: TokenCounter):
+    def __init__(self, token_counter: TokenCounter, summarizer=None):
         self._counter = token_counter
+        self._summarizer = summarizer
 
-    async def compress(
-        self,
-        content: str,
-        target_tokens: int,
-        method: Literal["hierarchical", "semantic", "extractive", "abstractive"] = "hierarchical",
-        preserve_sections: list[str] | None = None,
-    ) -> CompressionResult:
-        """Compress content to fit within target token budget."""
-        original_tokens = await self._counter.count_tokens(content, "default")
-
-        if original_tokens <= target_tokens:
-            return CompressionResult(
-                original_tokens=original_tokens,
-                compressed_tokens=original_tokens,
-                compression_ratio=1.0,
-                method=method,
-                preserved_sections=[],
-                dropped_sections=[],
-                provenance={"method": "none_needed", "original_tokens": original_tokens},
-            )
-
-        preserve_sections = preserve_sections or []
-
-        if method == "hierarchical":
-            compressed, preserved, dropped = await self._hierarchical_compress(
-                content, target_tokens, preserve_sections
-            )
-        elif method == "semantic":
-            compressed, preserved, dropped = await self._semantic_compress(
-                content, target_tokens, preserve_sections
-            )
-        elif method == "extractive":
-            compressed, preserved, dropped = await self._extractive_compress(
-                content, target_tokens, preserve_sections
-            )
-        else:  # abstractive
-            compressed, preserved, dropped = await self._abstractive_compress(
-                content, target_tokens, preserve_sections
-            )
-
-        compressed_tokens = await self._counter.count_tokens(compressed, "default")
-        compression_ratio = compressed_tokens / max(1, original_tokens)
-
-        return CompressionResult(
-            original_tokens=original_tokens,
-            compressed_tokens=compressed_tokens,
-            compression_ratio=round(compression_ratio, 3),
-            method=method,
-            preserved_sections=preserved,
-            dropped_sections=dropped,
-            provenance={
-                "method": method,
-                "original_tokens": original_tokens,
-                "target_tokens": target_tokens,
-                "compression_ratio": round(compression_ratio, 3),
-            },
-        )
-
-    async def _hierarchical_compress(
-        self, content: str, target_tokens: int, preserve_sections: list[str]
-    ) -> tuple[str, list[str], list[str]]:
-        """Hierarchical compression: split by sections, compress each, recombine."""
-        sections = self._split_into_sections(content)
-        preserved = []
+    async def compress(self, content: str, target_tokens: int, method="hierarchical",
+                       preserve_sections: list[str] | None = None) -> CompressionResult:
+        if type(target_tokens) is not int or target_tokens < 0:
+            raise ValueError("Invalid compression budget")
+        if method not in ("hierarchical", "semantic", "extractive", "abstractive"):
+            raise ValueError("Unknown compression method")
+        original = await self._counter.count_tokens(content)
+        sections = re.split(r"(?m)(?=^#{1,6} +)", content)
+        sections = [section for section in sections if section]
+        names = [re.sub(r"^#{1,6} +", "", section.splitlines()[0]).strip()
+                 if section.startswith("#") else "introduction" for section in sections]
+        required = set(preserve_sections or [])
+        if required.difference(names):
+            raise ValueError("Missing required section")
+        selected = {i: part for i, part in enumerate(sections) if names[i] in required}
+        preserved = [names[i] for i in selected]
         dropped = []
-        compressed_parts = []
+        partial = []
 
-        remaining = target_tokens
-        for section_name, section_content in sections:
-            section_tokens = await self._counter.count_tokens(section_content, "default")
+        def render():
+            parts = []
+            for i in sorted(selected):
+                if parts and not parts[-1].endswith("\n"):
+                    parts.append("\n")
+                parts.append(selected[i])
+            return "".join(parts)
 
-            if section_name in preserve_sections:
-                # Preserve this section entirely
-                preserved.append(section_name)
-                compressed_parts.append(f"## {section_name}\n{section_content}")
-                remaining -= section_tokens
-            elif remaining <= 0:
-                dropped.append(section_name)
-                continue
-            elif section_tokens <= remaining:
-                compressed_parts.append(f"## {section_name}\n{section_content}")
-                remaining -= section_tokens
-            else:
-                # Compress this section
-                section_target = max(50, remaining)
-                compressed_section, _, _ = await self._hierarchical_compress(
-                    section_content, section_target, []
-                )
-                compressed_parts.append(f"## {section_name}\n{compressed_section}")
-                remaining -= await self._counter.count_tokens(compressed_section, "default")
+        if original <= target_tokens:
+            compressed = content
+        elif await self._counter.count_tokens(render()) > target_tokens:
+            raise ValueError("Required sections exceed compression budget")
+        elif method == "abstractive":
+            if not self._summarizer or required:
+                raise ValueError("Abstractive summaries require an authorized summarizer and no protected sections")
+            compressed = await self._summarizer(content, target_tokens)
+            if not isinstance(compressed, str) or not compressed.strip():
+                raise ValueError("No summary returned")
+        else:
+            for i, part in enumerate(sections):
+                if i in selected:
+                    continue
+                space = target_tokens - await self._counter.count_tokens(render())
+                if selected and max(selected) > i and await self._counter.count_tokens(part) > space:
+                    space -= 1
+                if space <= 0:
+                    dropped.append(names[i])
+                    continue
+                if method != "hierarchical" and await self._counter.count_tokens(part) > space:
+                    part = await self._extract(part, space, method == "semantic")
+                selected[i] = await self._counter.fit(part, space)
+                if not selected[i] or await self._counter.count_tokens(render()) > target_tokens:
+                    selected.pop(i)
+                    dropped.append(names[i])
+                elif selected[i] != sections[i]:
+                    partial.append(names[i])
+            compressed = render()
 
-        compressed = "\n\n".join(compressed_parts)
-        return compressed, preserved, dropped
+        count = await self._counter.count_tokens(compressed)
+        if count > target_tokens:
+            raise ValueError("Summary exceeds compression budget")
+        ratio = round(count / original, 3) if original else 1.0
+        provenance = dict(method="none_needed" if original <= target_tokens else method,
+                          original_tokens=original, target_tokens=target_tokens, compression_ratio=ratio,
+                          preserved_sections=preserved, dropped_sections=dropped, partial_sections=partial,
+                          original_digest=sha256(content.encode()).hexdigest(),
+                          compressed_digest=sha256(compressed.encode()).hexdigest())
+        return CompressionResult(original, count, ratio, method, preserved, dropped, provenance, compressed)
 
-    async def _semantic_compress(
-        self, content: str, target_tokens: int, preserve_sections: list[str]
-    ) -> tuple[str, list[str], list[str]]:
-        """Semantic compression: keep most relevant sentences."""
-        sentences = re.split(r"(?<=[.!?])\s+", content)
-        sentence_scores = []
-
-        for sent in sentences:
-            tokens = await self._counter.count_tokens(sent, "default")
-            # Score by information density (unique words / total words)
-            words = set(re.findall(r"\b[a-z]{4,}\b", sent.lower()))
-            density = len(words) / max(1, len(sent.split()))
-            sentence_scores.append((sent, tokens, density))
-
-        # Sort by density (information value)
-        sentence_scores.sort(key=lambda x: -x[2])
-
-        selected = []
-        remaining = target_tokens
-        for sent, tokens, _ in sentence_scores:
-            if tokens <= remaining:
-                selected.append(sent)
-                remaining -= tokens
-
-        selected.sort(key=lambda s: content.find(s))
-        compressed = " ".join(selected)
-
-        all_sentences = set(sentences)
-        selected_set = set(selected)
-        dropped = list(all_sentences - selected_set)
-
-        return compressed, [], dropped
-
-    async def _extractive_compress(
-        self, content: str, target_tokens: int, preserve_sections: list[str]
-    ) -> tuple[str, list[str], list[str]]:
-        """Extractive compression: keep key sentences with metadata."""
-        # Similar to semantic but preserves section headers
-        return await self._semantic_compress(content, target_tokens, preserve_sections)
-
-    async def _abstractive_compress(
-        self, content: str, target_tokens: int, preserve_sections: list[str]
-    ) -> tuple[str, list[str], list[str]]:
-        """Abstractive compression: summarize content (simulated)."""
-        # Without an actual model, we do extractive summarization
-        compressed, preserved, dropped = await self._semantic_compress(
-            content, target_tokens, preserve_sections
-        )
-        return compressed, preserved, dropped
-
-    def _split_into_sections(self, content: str) -> list[tuple[str, str]]:
-        """Split content into sections by headers."""
-        sections = []
-        current_name = "introduction"
-        current_content = []
-
-        for line in content.split("\n"):
-            if line.startswith("# "):
-                if current_content:
-                    sections.append((current_name, "\n".join(current_content)))
-                current_name = line[2:].strip()
-                current_content = []
-            elif line.startswith("## "):
-                if current_content:
-                    sections.append((current_name, "\n".join(current_content)))
-                current_name = line[3:].strip()
-                current_content = []
-            else:
-                current_content.append(line)
-
-        if current_content:
-            sections.append((current_name, "\n".join(current_content)))
-
-        return sections if sections else [("content", content)]
+    async def _extract(self, part, budget, rank):
+        sentences = list(enumerate(re.split(r"(?<=[.!?])(?=\s)", part)))
+        if rank:
+            sentences.sort(key=lambda item: -len(set(item[1].casefold().split())) / max(1, len(item[1])))
+        chosen = []
+        for index, sentence in sentences:
+            size = await self._counter.count_tokens(sentence)
+            if size <= budget:
+                chosen.append((index, sentence))
+                budget -= size
+                if not budget:
+                    break
+        return "".join(sentence for _, sentence in sorted(chosen)) or part
 
 
 class ContextReconstructor:
@@ -453,33 +329,22 @@ class ContextReconstructor:
         """Reconstruct original context from compressed observations."""
         compressed_tokens = await self._counter.count_tokens(compressed_content, "default")
 
-        reconstruction = {
-            "reconstructed": False,
-            "original_sections": len(original_sections),
-            "compressed_tokens": compressed_tokens,
-            "reconstruction_possible": provenance.get("compression_ratio", 1.0) > 0.5,
-            "method": provenance.get("method", "unknown"),
-            "missing_sections": [],
-            "preserved_sections": provenance.get("preserved_sections", []),
-            "dropped_sections": provenance.get("dropped_sections", []),
-            "reason": "Full reconstruction requires original sources",
-        }
-
-        # Check if we can reconstruct
-        if provenance.get("method") == "none_needed":
-            reconstruction["reconstructed"] = True
-            reconstruction["reconstruction_possible"] = True
-            reconstruction["reason"] = "No compression was needed"
-        elif provenance.get("compression_ratio", 1.0) > 0.8:
-            reconstruction["reconstructed"] = True
-            reconstruction["reconstruction_possible"] = True
-            reconstruction["reason"] = "Light compression, reconstruction feasible"
-        else:
-            reconstruction["reconstructed"] = False
-            reconstruction["reconstruction_possible"] = False
-            reconstruction["reason"] = "Heavy compression, original sources required for full reconstruction"
-
-        return reconstruction
+        if sha256(compressed_content.encode()).hexdigest() != provenance.get("compressed_digest"):
+            raise ValueError("Compressed context does not match provenance")
+        source = compressed_content
+        if provenance.get("method") != "none_needed":
+            if not all(isinstance(section, dict) and isinstance(section.get("content"), str)
+                       for section in original_sections):
+                raise ValueError("Expected ordered source sections with text content")
+            source = "".join(section["content"] for section in original_sections)
+        verified = sha256(source.encode()).hexdigest() == provenance.get("original_digest")
+        return {"reconstructed": verified, "reconstruction_possible": verified,
+                "content": source if verified else None, "original_sections": len(original_sections),
+                "compressed_tokens": compressed_tokens, "method": provenance.get("method"),
+                "missing_sections": [] if verified else provenance.get("dropped_sections", []),
+                "preserved_sections": provenance.get("preserved_sections", []),
+                "dropped_sections": provenance.get("dropped_sections", []),
+                "reason": "Source digest verified" if verified else "Exact original sources required"}
 
 
 class ContextEngineer:

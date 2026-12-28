@@ -1763,3 +1763,12 @@ up to five minutes. A four-second fixture yielded 64,000 audio samples,
 four interval frames and two scenes with a cut at frame 20. Missing audio,
 missing weights and invalid inputs failed closed. Three subtitle formats
 passed with fixture transcripts. Real Whisper and device checks remain open.
+
+### PR #90 · Bounded context compression and source verification
+
+In Progress · S2-03, S8-06 · AAI-02/03/05/08.
+Context previews count the returned text, preserve required sections and
+verify original sources by digest before reporting reconstruction.
+Resident tokenizer tables are used when available. Offline byte bounds
+remain estimates. Local checks covered 138 compression and 175 allocation
+cases. Abstractive compression requires an authorized summarizer.
