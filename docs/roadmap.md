@@ -1772,3 +1772,10 @@ verify original sources by digest before reporting reconstruction.
 Resident tokenizer tables are used when available. Offline byte bounds
 remain estimates. Local checks covered 138 compression and 175 allocation
 cases. Abstractive compression requires an authorized summarizer.
+
+### PR #90 · Explain confirmed delivery in all five run reviews
+
+In Progress · S2-03, S7-01–04, S8-06 · AAI-06/08/09.
+The shared run summary distinguishes optional gaps, unmet requirements,
+disputed outcomes and verified final publication. Local checks passed 144
+cases plus receipt probes. Native presentation still needs device review.

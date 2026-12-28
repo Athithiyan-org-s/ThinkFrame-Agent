@@ -609,6 +609,21 @@ def delivery_evidence(snapshot, results, version):
             "published": published, "publication_receipt": final.publication_receipt_digest if published else None}
 
 
+def delivery_summary(delivery):
+    """Separate optional gaps from unmet requirements and publication status."""
+    if not delivery["required_complete"]:
+        outcome = "required work incomplete"
+    elif not delivery["all_complete"]:
+        missing = delivery["recorded"] - delivery["completed"]
+        outcome = f"required work complete · {missing} optional result{'s' if missing != 1 else ''} unavailable"
+    else:
+        outcome = "all requested work complete"
+    publication = ("publication receipt verified" if delivery["published"] else
+                   "review the final draft before publishing" if delivery["required_complete"] else
+                   "final publication unavailable")
+    return f"Autonomous run · revision {delivery['objective_version']} · {outcome} · {publication}"
+
+
 async def tool_controls(upstream, headers, actor, command):
     from objective_intake import Intake, project, tool_run_blocker
 
@@ -762,23 +777,18 @@ async def tool_controls(upstream, headers, actor, command):
             controls["remaining"] = remaining
         if snapshot.timeline:
             controls["timeline"] = [item.label() for item in snapshot.timeline]
-        if snapshot.dispatch_markers:
-            controls["summary"] += (f" · {snapshot.dispatch_markers} dispatch markers"
-                                    f" · {snapshot.recorded_steps} recorded step outcomes")
-            if snapshot.recorded_steps < snapshot.dispatch_markers:
-                # Older clients still rely on the summary.
-                controls["summary"] += " · missing outcomes cannot be assumed successful"
-                controls["dispatch_notice"] = snapshot.dispatch_notice()
         results = recovery_final = None
         if snapshot.activity:
             controls["activity"] = activity
             if reason := publication_blocker(snapshot):
-                controls["summary"] += " · " + reason
+                controls["summary"] = (f"Autonomous run · revision {snapshot.activity.version} · "
+                                       f"outcome disputed · {reason}")
             try:
                 results = await reviewed_results(upstream, headers, actor, command, snapshot, steps)
                 controls["results"] = results.outputs
                 if delivery := delivery_evidence(snapshot, results, command.version):
                     controls["delivery"] = delivery
+                    controls["summary"] = delivery_summary(delivery)
                 if command.operation in ("review_tools", "save_tool_result") and remaining and remaining.get("draft"):
                     try:
                         async with asyncio.timeout(4):
@@ -793,6 +803,13 @@ async def tool_controls(upstream, headers, actor, command):
                 for item in controls.get("results", [])
             ):
                 raise HTTPException(409, "Refresh to confirm publication")
+        if snapshot.dispatch_markers:
+            controls["summary"] += (f" · {snapshot.dispatch_markers} dispatch markers"
+                                    f" · {snapshot.recorded_steps} recorded step outcomes")
+            if snapshot.recorded_steps < snapshot.dispatch_markers:
+                # Older clients still rely on the summary.
+                controls["summary"] += " · missing outcomes cannot be assumed successful"
+                controls["dispatch_notice"] = snapshot.dispatch_notice()
         if remaining and not remaining.get("draft") and (not results or not results.linked):
             controls.pop("remaining", None)
             controls["summary"] += " · recovery draft unavailable until the original results can be confirmed"
