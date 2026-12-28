@@ -2935,3 +2935,12 @@ fontconfig and fonts covering the requested scripts. The five clients
 explain the DOCX fallback. Local PostgREST export, Tamil and Telugu
 text extraction, Arabic layout, long-line and page bounds, absent glyphs,
 Core, web and desktop checks passed. No Docker image or mobile device run.
+
+## 2026-12-28 · S2-03, S3-02/04/06, S5-01/02, S8-06 · Unambiguous commands
+
+In Progress. Core checks JSON field uniqueness before typed validation.
+The maintenance and bridge image manifests include the decoder and the
+maintenance service includes receipt recovery. Local checks covered
+isolated imports, HTTP commands, bridge fixtures, Next.js, Go build and
+vet. Live gRPC remains open. One Go test still expects a duplicate
+operation to be forwarded, which the scoped gateway rejects.

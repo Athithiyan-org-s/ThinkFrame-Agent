@@ -13,6 +13,7 @@ from typing import Literal
 from urllib.parse import urlencode, urlsplit
 from uuid import UUID, uuid4
 
+from execution_json import InvalidExecutionJSON, checked_command
 from fastapi import HTTPException, Request
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
@@ -364,7 +365,7 @@ def install_orcid(app, credentials, authenticated_user, client):
                     if len(raw) + len(part) > 2048:
                         raise HTTPException(413, "Invalid input")
                     raw.extend(part)
-                body = Command.model_validate_json(bytes(raw))
+                body = Command.model_validate_json(checked_command(raw))
                 if (body.operation not in ("status", "disconnect")
                         and os.getenv("THINKFRAME_ORCID_ENABLED") != "true"):
                     raise HTTPException(404, "Unavailable")
@@ -377,6 +378,8 @@ def install_orcid(app, credentials, authenticated_user, client):
                     result = await manage(body, actor, authorize)
                     await authorize()
                     return result
+        except InvalidExecutionJSON:
+            raise HTTPException(400, "Invalid JSON command") from None
         except HTTPException:
             raise
         except Exception:

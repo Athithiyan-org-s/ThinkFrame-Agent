@@ -11,7 +11,7 @@ import httpx
 from fastapi import HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, model_serializer, model_validator
 
-from execution_json import decode_execution_json
+from execution_json import checked_command, decode_execution_json
 from knowledge_context import authorize_workspace
 from local_run_contracts import local_database
 from objective_assessment import EXTRACTION_KINDS, extraction_domains, followup_reference, interpretation_constraint, validate_interpretation, assess_objective, explicit_requirement_conflict, missing_objective_details
@@ -1828,7 +1828,7 @@ def install_objective_intake(app, credentials, authenticated_user, client):
                     if len(raw) + len(chunk) > 32768:
                         raise HTTPException(413, "Objective request too large")
                     raw.extend(chunk)
-            body = OBJECTIVE_COMMAND.validate_json(bytes(raw))
+            body = OBJECTIVE_COMMAND.validate_json(checked_command(raw))
             if isinstance(body, SaveToolDraft):
                 body = body.submission()
         except (ValueError, TimeoutError):

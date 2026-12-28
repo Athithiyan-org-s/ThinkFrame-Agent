@@ -11,6 +11,7 @@ from time import monotonic
 from uuid import UUID
 
 import httpx
+from execution_json import checked_command
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import ConfigDict, Field, StrictBool
@@ -324,7 +325,7 @@ def install_local_stream(app, runtime, credentials, authenticated_user, client):
                     if len(raw)+len(chunk)>735000:
                         raise HTTPException(413,"Request too large")
                     raw.extend(chunk)
-            body=StreamRequest.model_validate_json(bytes(raw))
+            body=StreamRequest.model_validate_json(checked_command(raw))
             if not body.image and len(raw)>32768:
                 raise HTTPException(413,"Request too large")
             if body.image and (len(body.messages)!=1 or body.messages[0].role!="user"

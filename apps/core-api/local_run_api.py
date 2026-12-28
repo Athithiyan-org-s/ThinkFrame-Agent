@@ -12,6 +12,7 @@ from uuid import UUID
 from typing import Literal, Annotated
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
+from execution_json import checked_command
 from fastapi import HTTPException, Request
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
@@ -47,7 +48,7 @@ def install_local_run_routes(app,credentials,authenticated_user,client,execute_d
                     if len(raw)+len(chunk)>16384:
                         raise HTTPException(413,"Request too large")
                     raw.extend(chunk)
-            body=COMMAND.validate_json(bytes(raw))
+            body=COMMAND.validate_json(checked_command(raw))
         except (ValidationError,ValueError,TimeoutError):
             raise HTTPException(400,"Invalid local run command") from None
         return await execute(body, authorization)
@@ -65,7 +66,7 @@ def install_local_run_routes(app,credentials,authenticated_user,client,execute_d
                     if len(raw) + len(chunk) > 65536:
                         raise HTTPException(413, "Request too large")
                     raw.extend(chunk)
-            body = CLIENT_COMMAND.validate_json(bytes(raw))
+            body = CLIENT_COMMAND.validate_json(checked_command(raw))
         except (ValidationError, ValueError, TimeoutError):
             raise HTTPException(400, "Invalid local command") from None
         if isinstance(body, ToolHistory):

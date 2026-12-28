@@ -1,6 +1,5 @@
 """Private mTLS gRPC transport over the existing caller-scoped FastAPI service."""
 import asyncio
-import json
 import os
 import re
 import signal
@@ -9,6 +8,7 @@ from urllib.parse import parse_qsl
 
 import grpc
 import httpx
+from execution_json import decode_execution_json
 import core_pb2 as pb
 import core_pb2_grpc as rpc
 
@@ -54,10 +54,14 @@ def route_allowed(method: str, path: str, command: dict | None = None) -> bool:
                     and isinstance(command["workspace_id"], str)
                     and re.fullmatch(_UUID, command["workspace_id"]) is not None)
         if path == "/v1/intelligence/objectives":
-            return (os.getenv("THINKFRAME_GRPC_LOCAL_AI_ENABLED") == "true"
-                    and isinstance(command, dict) and set(command) == {"workspace_id", "id", "operation"}
-                    and command.get("operation") in ("read", "plans")
-                    and all(isinstance(value, str) and value for value in command.values()))
+            keys = {"workspace_id", "id", "operation"}
+            if (os.getenv("THINKFRAME_GRPC_LOCAL_AI_ENABLED") != "true" or not isinstance(command, dict)
+                    or any(not isinstance(command.get(k), str) or not command[k] for k in keys)):
+                return False
+            if command["operation"] == "review_tools":
+                version = command.get("version")
+                return set(command) == keys | {"version"} and type(version) is int and 1 <= version <= 16
+            return set(command) == keys and command["operation"] in ("read", "plans")
         if path == "/v1/intelligence/routes":
             return all(os.getenv(key) == "true" for key in ("THINKFRAME_GRPC_LOCAL_AI_ENABLED","THINKFRAME_GRPC_GEMINI_CHAT_ENABLED"))
         if path in {"/v1/gemini/chats","/v1/gemini/routes"}:
@@ -108,7 +112,7 @@ class CoreBridge(rpc.CoreTransportServicer):
                 if request.json_body:
                     raise ValueError
             else:
-                command = json.loads(request.json_body)
+                command = decode_execution_json(request.json_body)
                 if request.query or not isinstance(command, dict):
                     raise ValueError
                 if (len(request.json_body) > 128 * 1024 and not

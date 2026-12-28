@@ -28,3 +28,9 @@ def decode_execution_json(body: bytes | bytearray | str):
     except (ValueError, RecursionError):
         # Keep private payloads out of diagnostics, including JSONDecodeError.doc.
         raise InvalidExecutionJSON("Invalid execution message") from None
+
+
+def checked_command(body: bytes | bytearray) -> bytes:
+    """Keep JSON-mode validation (including strict UUIDs) after checking field uniqueness."""
+    decode_execution_json(body)
+    return bytes(body)

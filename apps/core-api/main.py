@@ -16,8 +16,10 @@ import httpx
 from fastapi import FastAPI, HTTPException, Query, Request, Security
 from fastapi.security import APIKeyHeader
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, JsonValue, ValidationError
 
+from execution_json import decode_execution_json
 from account_data import AccountData, AvatarFailure, Caller, detach_avatar, publish_avatar, read_avatar_bytes
 from invitation_service import InvitationFailure, invitation_command
 from dashboard import DashboardSummary, read_dashboard_summary
@@ -134,9 +136,35 @@ async def authenticated_user(upstream: httpx.AsyncClient, headers: dict[str, str
     return UUID(identity["id"])
 
 
+class CommandRequest(Request):
+    async def json(self):
+        try:
+            value = decode_execution_json(await self.body())
+            # An escaped, unpaired surrogate cannot enter the UTF-8 service contract.
+            json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            return value
+        except (ValueError, RecursionError):
+            raise HTTPException(400, "Invalid JSON command") from None
+
+
+class CommandRoute(APIRoute):
+    """Validate FastAPI JSON bodies before normal model binding can discard duplicate keys."""
+
+    def get_route_handler(self):
+        handle = super().get_route_handler()
+        if not self.body_field:
+            return handle
+
+        async def checked(request: Request):
+            return await handle(CommandRequest(request.scope, request.receive))
+
+        return checked
+
+
 def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     app = FastAPI(title="AI Agent Core API", version="1", docs_url=None, redoc_url=None, openapi_url=None)
 
+    app.router.route_class = CommandRoute
     app.include_router(catalog_router(transport))
     install_metrics(app)
 

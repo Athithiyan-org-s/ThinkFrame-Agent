@@ -9,6 +9,7 @@ import re
 from typing import Literal
 from uuid import UUID
 
+from execution_json import checked_command
 from fastapi import HTTPException, Request, Response
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
@@ -510,7 +511,7 @@ def install_hybrid(app, credentials, authenticated_user, client):
                     if len(raw) + len(chunk) > 65536:
                         raise HTTPException(413, "Request too large")
                     raw.extend(chunk)
-            body = RouteCommand.model_validate_json(bytes(raw))
+            body = RouteCommand.model_validate_json(checked_command(raw))
             if body.operation != "propose_revision" and len(raw) > 16384:
                 raise ValueError()
             if body.operation in ("preview", "submit") and not body.graph_node and (

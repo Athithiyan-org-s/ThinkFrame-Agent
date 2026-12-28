@@ -1445,3 +1445,11 @@ Studio uses the local Pango and Cairo font stack when a report needs
 glyphs beyond the built-in PDF fonts. Tamil and other supported scripts
 remain selectable text. No fonts or document data are sent to a service.
 Choose DOCX when the installed fonts cannot display the full text.
+
+## 2026-12-28 · PR #90 · Consistent command review across transports
+
+In Progress · AAI-01–09 · Phases 04, 06, 08, 10–21.
+The Go gateway, Next.js request reader and Core reject duplicate fields,
+including escaped keys in nested records, before dispatch. The gRPC
+bridge accepts read-only tool review for a specific workspace, objective
+and plan version (1–16) under the existing authorization checks.

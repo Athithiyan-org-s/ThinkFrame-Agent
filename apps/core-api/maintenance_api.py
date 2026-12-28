@@ -20,6 +20,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 import httpx
+from execution_json import checked_command
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
@@ -293,7 +294,7 @@ def create_app() -> FastAPI:
                     raw.extend(chunk)
                 if len(raw)!=length:
                     raise ValueError()
-                choice=NeuralReleaseDecision.model_validate_json(raw)
+                choice=NeuralReleaseDecision.model_validate_json(checked_command(raw))
                 if (choice.decision == "unverifiable") != (choice.evidence_limitation is not None):
                     raise ValueError("Exact historical evidence limitation required")
                 dispatch=choice.dispatch_id

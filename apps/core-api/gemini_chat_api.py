@@ -8,6 +8,7 @@ from hashlib import sha256
 from gemini_chat_contracts import ReviewedTurn, Routes, Reroute, RouteOption, ComparableRoute, profile_for
 from uuid import UUID
 import httpx
+from execution_json import checked_command
 from fastapi import HTTPException, Request
 from pydantic import TypeAdapter, ValidationError
 from offline_api import Bearer,rpc
@@ -49,7 +50,7 @@ def install_gemini_chat_routes(app,credentials,authenticated_user,client):
                     if len(raw)+len(chunk)>16384:
                         raise HTTPException(413,"Request too large")
                     raw.extend(chunk)
-            body=COMMAND.validate_json(bytes(raw))
+            body=COMMAND.validate_json(checked_command(raw))
         except (ValidationError,ValueError,TimeoutError):
             raise HTTPException(400,"Invalid Gemini chat command") from None
         return await execute(body, authorization)

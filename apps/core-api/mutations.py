@@ -9,6 +9,7 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel, JsonValue, TypeAdapter
 from typing_extensions import TypedDict
 
+from execution_json import decode_execution_json
 from workspaces import ScopedMemberSummary, single_row, workspace_uuid
 
 MAX_BODY = 65536
@@ -50,10 +51,6 @@ class WorkspaceCreated(BaseModel):
     workspaceId: UUID
 
 
-def reject_constant(value: str):
-    raise ValueError("Invalid JSON constant")
-
-
 async def read_object(request: Request) -> dict:
     body = bytearray()
     async for chunk in request.stream():
@@ -61,7 +58,7 @@ async def read_object(request: Request) -> dict:
             raise HTTPException(413, "Request body too large")
         body.extend(chunk)
     try:
-        data = json.loads(body, parse_constant=reject_constant)
+        data = decode_execution_json(body)
         # Reject lone surrogates and non-finite numbers before forwarding JSON.
         json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
     except (ValueError, UnicodeError, RecursionError):

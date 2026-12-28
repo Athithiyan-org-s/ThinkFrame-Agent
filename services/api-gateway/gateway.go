@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const maxResponse = 2 * 1024 * 1024
@@ -249,6 +250,45 @@ func extendedBody(method, path string, raw []byte) bool {
 	return captionAppendBody(method, path, raw)
 }
 
+// Consume one JSON value without collapsing repeated object members. This
+// also catches equivalent escaped keys before request-specific size checks.
+func uniqueValue(d *json.Decoder, depth int) bool {
+	if depth > 128 {
+		return false
+	}
+	token, err := d.Token()
+	if err != nil {
+		return false
+	}
+	start, container := token.(json.Delim)
+	if !container {
+		return true
+	}
+	var seen map[string]bool
+	end := json.Delim(']')
+	if start == '{' {
+		seen = make(map[string]bool)
+		end = '}'
+	} else if start != '[' {
+		return false
+	}
+	for d.More() {
+		if seen != nil {
+			member, err := d.Token()
+			key, ok := member.(string)
+			if err != nil || !ok || seen[key] {
+				return false
+			}
+			seen[key] = true
+		}
+		if !uniqueValue(d, depth+1) {
+			return false
+		}
+	}
+	token, err = d.Token()
+	return err == nil && token == end
+}
+
 func boundedBody(r *http.Request) ([]byte, error) {
 	max := bodyLimit(r.Method, r.URL.Path)
 	if r.Body == nil || r.ContentLength < 1 || r.ContentLength > int64(max) ||
@@ -263,8 +303,13 @@ func boundedBody(r *http.Request) ([]byte, error) {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, int64(max)+1))
 	trimmed := bytes.TrimSpace(raw)
 	if err != nil || len(raw) > max || int64(len(raw)) != r.ContentLength ||
-		len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(raw) {
+		len(trimmed) == 0 || trimmed[0] != '{' || !utf8.Valid(raw) || !json.Valid(raw) {
 		return nil, errors.New("invalid request body")
+	}
+	// Objective lookups already enforce unique keys and scalar values
+	// while rebuilding the allowlisted request in objectiveLookup.
+	if r.URL.Path != "/v1/intelligence/objectives" && !uniqueValue(json.NewDecoder(bytes.NewReader(raw)), 0) {
+		return nil, errors.New("ambiguous request body")
 	}
 	if len(raw) > 128*1024 && !extendedBody(r.Method, r.URL.Path, raw) {
 		return nil, errors.New("invalid request body")

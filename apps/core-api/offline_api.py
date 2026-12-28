@@ -11,7 +11,7 @@ from fastapi.security import APIKeyHeader
 from fastapi.responses import StreamingResponse
 from pydantic import TypeAdapter, ValidationError
 
-from execution_json import decode_execution_json
+from execution_json import checked_command, decode_execution_json
 from offline_contracts import (
     CancelRequest, CancelResult, CancelRunCommand, CreateThreadCommand,
     ListRunsCommand, ListThreadsCommand, OfflineCommand, ReadRunCommand,
@@ -145,7 +145,7 @@ async def read_command(request: Request):
                 if len(body) + len(chunk) > MAX_COMMAND_BYTES:
                     raise HTTPException(413, "Offline command too large")
                 body.extend(chunk)
-        return COMMAND.validate_json(bytes(body))
+        return COMMAND.validate_json(checked_command(body))
     except (ValidationError, TimeoutError, UnicodeError, ValueError):
         # Do not reflect prompts or validation inputs.
         raise HTTPException(400, "Invalid offline command") from None

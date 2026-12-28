@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 import httpx
+from execution_json import checked_command
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 from durable_worker import DurableJob
@@ -202,7 +203,7 @@ def install_workflow_schedule_routes(app,credentials,authenticated_user,client):
                     if len(data)+len(chunk)>65536:
                         raise HTTPException(413,"Request too large")
                     data.extend(chunk)
-            body=COMMAND.validate_json(bytes(data))
+            body=COMMAND.validate_json(checked_command(data))
         except (TimeoutError,ValueError,ValidationError):
             raise HTTPException(400,"Invalid schedule command") from None
         origin,headers=credentials(authorization)

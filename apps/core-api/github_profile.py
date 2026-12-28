@@ -11,6 +11,7 @@ from urllib.parse import unquote, urlencode, urlsplit
 from uuid import UUID
 
 import asyncpg
+from execution_json import InvalidExecutionJSON, checked_command
 from fastapi import HTTPException, Request
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
@@ -292,7 +293,7 @@ def install_github(app, credentials, authenticated_user, client):
                     if len(data) + len(chunk) > 2048:
                         raise HTTPException(413, "Invalid input")
                     data.extend(chunk)
-                body = Action.model_validate_json(bytes(data))
+                body = Action.model_validate_json(checked_command(data))
                 if (body.operation not in ("status", "disconnect", "disable_sync")
                         and os.getenv("THINKFRAME_GITHUB_PROFILE_ENABLED") != "true"):
                     raise HTTPException(404, "Unavailable")
@@ -315,6 +316,8 @@ def install_github(app, credentials, authenticated_user, client):
                     await db.close(timeout=1)
                 await authorize_workspace(upstream, headers, body.workspace_id, actor)
                 return result
+        except InvalidExecutionJSON:
+            raise HTTPException(400, "Invalid JSON command") from None
         except HTTPException:
             raise
         except Exception:
