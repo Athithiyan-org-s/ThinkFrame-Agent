@@ -10,7 +10,28 @@ export const toolNames = [
   'json_keys',
   'media_info',
   'line_diff',
+  'knowledge_search',
 ] as const;
+
+// Only a single fixed query is editable. Never collapse duplicate members
+// when opening a stored plan or silently turn an upstream result into a query.
+export function workflowQuery(input: string): string | null {
+  if (
+    new TextEncoder().encode(input).length > 512 ||
+    !/^\s*\{\s*"query"\s*:\s*"(?:[^"\\]|\\.)*"\s*\}\s*$/.test(input)
+  )
+    return null;
+  try {
+    const { query } = JSON.parse(input);
+    return query.trim() &&
+      Array.from(query).length <= 256 &&
+      !query.includes('\0')
+      ? query
+      : null;
+  } catch {
+    return null;
+  }
+}
 const id = z.string().uuid();
 const nodeName = z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/);
 export const workflowNode = z
@@ -39,6 +60,11 @@ export const workflowNode = z
   .strict()
   .refine(
     (n) => (typeof n.input === 'string') !== (typeof n.from_node === 'string'),
+  )
+  .refine(
+    (n) =>
+      n.tool !== 'knowledge_search' ||
+      (typeof n.input === 'string' && workflowQuery(n.input) !== null),
   )
   .refine(
     (n) =>

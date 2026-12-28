@@ -1461,3 +1461,12 @@ Local and Gemini planners discard ambiguous assignments. A repeated
 delegation field cannot request an extra specialist. Approval requests,
 workflows and direct tools check JSON key limits before dispatch. The
 worker treats malformed acknowledgements as an unknown outcome.
+
+## 2026-12-28 · PR #90 · Conditional knowledge searches
+
+In Progress · AAI-04, 06–09 · Phases 08, 11–15, 20–21.
+In the workflow builder, add a fallback query for a search that finds no
+matches. Python web offers an editable plan. Tauri, SwiftUI and Compose
+can prepare a private template draft. Review both queries before saving
+or running. A skipped or inaccessible search cannot trigger a fallback.
+Excerpts use the existing 240-character limit for all supported scripts.

@@ -51,6 +51,8 @@ private struct TemplateLibrary: View {
     @State private var title=""
     @State private var project=""
     @State private var source=""
+    @State private var firstQuery=""
+    @State private var fallbackQuery=""
     @State private var base:TemplateRow?
     @State private var decision:Decision?
     @State private var runs:[Run]=[]
@@ -90,6 +92,15 @@ private struct TemplateLibrary: View {
                 TextField("Template JSON",text:$source,axis:.vertical)
                     .lineLimit(4...16).autocorrectionDisabled().textInputAutocapitalization(.never)
                 Text(kind=="agent" ? "Include objective and max_output (1–512). Optional policy limits roles, parallelism and support tokens." : "Provide a plan of up to eight ordered tool nodes. Review every input and condition.")
+                if kind=="workflow" {
+                    DisclosureGroup("Search workspace documents") {
+                        Text("The second query runs only when the first finds no matches. Start with empty template JSON.")
+                        TextField("First knowledge query",text:$firstQuery)
+                        TextField("Fallback knowledge query",text:$fallbackQuery)
+                        Button("Prepare search draft"){ prepareSearch() }
+                            .disabled(!source.isEmpty)
+                    }
+                }
                 Button("Save private copy"){ fetch("save") }.disabled(!canSave)
                 if let base {
                     Button("Revise \(base.title) v\(base.revision)"){ fetch("save",base) }.disabled(!canSave || base.revision>=100)
@@ -148,6 +159,29 @@ private struct TemplateLibrary: View {
             Alert(title:Text("Confirm template action"),message:Text(d.text),
                   primaryButton:.default(Text("Confirm")){d.apply()},secondaryButton:.cancel())
         }
+    }
+
+    private func prepareSearch() {
+        guard !busy, source.isEmpty else { return }
+        do {
+            var plan:[[String:Any]]=[]
+            for query in [firstQuery,fallbackQuery] {
+                let input = try JSONSerialization.data(withJSONObject:["query":query],options:[.withoutEscapingSlashes])
+                guard !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                      query.unicodeScalars.count <= 256, input.count <= 512 else {
+                    message="Enter two queries of 1–256 characters and at most 512 encoded bytes each."
+                    return
+                }
+                var node:[String:Any]=["id":plan.isEmpty ? "search" : "fallback",
+                    "tool":"knowledge_search","input":String(decoding:input,as:UTF8.self)]
+                if !plan.isEmpty { node["when"]=["node":"search","field":"count","matches":0] as [String:Any] }
+                plan.append(node)
+            }
+            let content = try JSONSerialization.data(withJSONObject:["plan":plan],options:[.prettyPrinted,.sortedKeys])
+            base=nil
+            source=String(decoding:content,as:UTF8.self)
+            message="Review both queries. Nothing has been saved or run."
+        } catch { message="Could not prepare the search draft." }
     }
 
     private var canSave:Bool {

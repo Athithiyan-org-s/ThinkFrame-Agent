@@ -271,7 +271,8 @@ def valid_tool_result(name: ToolName, data: object) -> bool:
                 and isinstance(item["revision"],str) and re.fullmatch(r"[a-f0-9]{64}",item["revision"])
                 and type(item["ordinal"]) is int and 0<=item["ordinal"]<=511
                 and type(item["start_character"]) is int and 0<=item["start_character"]<=262143
-                and isinstance(item["excerpt"],str) and 1<=len(item["excerpt"].encode())<=240
+                and isinstance(item["excerpt"],str) and 1<=len(item["excerpt"])<=240
+                and "\x00" not in item["excerpt"]
                 for item in citations))
     elif name == "graph_advance":
         admitted=data.get("admitted")

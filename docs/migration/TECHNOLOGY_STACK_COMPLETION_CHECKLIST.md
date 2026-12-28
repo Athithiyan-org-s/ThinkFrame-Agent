@@ -2952,3 +2952,16 @@ reassessment, embedded workflow commands, media designs and durable worker
 responses. Offline checks covered the direct fallback, valid specialist
 selection, nested duplicates, malformed Unicode and approval bounds.
 All four local Python service import checks passed. Live inference remains open.
+
+## 2026-12-28 · S2-03, S4-01, S5-01/02, S7-01–04, S8-06 · Conditional knowledge searches
+
+In Progress. Migration 20261216019900 checks fixed queries against the
+fenced workflow and its saved conditions. Counts and excerpts come from
+one snapshot. Five clients can prepare a fallback search. Next.js reads
+the full workflow catalog and prevents silently removing prerequisites.
+
+A disposable PostgreSQL 17 and PostgREST run exercised seven steps through
+Core, the worker and Rust, including both fallback outcomes, Tamil text,
+checkpoint replay, expiry and stale lease denial. The released result
+matched the saved output. All 384 staged migrations replayed locally.
+Mobile syntax checks passed. Device acceptance and hosted rollout remain open.

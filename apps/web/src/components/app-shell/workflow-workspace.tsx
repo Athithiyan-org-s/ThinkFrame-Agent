@@ -14,6 +14,7 @@ import {
   workflowProgress,
   planSchema,
   toolNames,
+  workflowQuery,
   workflowRun,
   workflowSchedule,
   cancelStatus,
@@ -32,10 +33,17 @@ type Draft = {
   source: string;
   input: string;
   filename?: string;
+  query?: string;
   conditionNode?: string;
   conditionField?: string;
   matches?: string | number | null;
 };
+function fixedInput(node: Draft) {
+  return node.tool === 'knowledge_search' && node.query !== undefined
+    ? JSON.stringify({ query: node.query })
+    : node.input;
+}
+
 async function call(
   command: WorkflowCommand | ScheduleCommand,
   schedule = false,
@@ -60,7 +68,18 @@ const terminal = new Set([
   'cancelled',
   'reconciliation_required',
 ]);
-export default function WorkflowWorkspace({
+export default function WorkflowWorkspace(
+  props: Parameters<typeof WorkflowEditor>[0],
+) {
+  return (
+    <WorkflowEditor
+      key={props.workspaceId + (props.mediaOnly ? ':media' : ':workflow')}
+      {...props}
+    />
+  );
+}
+
+function WorkflowEditor({
   speech = false,
   workspaceId,
   schedules,
@@ -106,6 +125,11 @@ export default function WorkflowWorkspace({
   const [maxRuns, setMaxRuns] = useState(10);
   const [consent, setConsent] = useState(false);
   const counter = useRef(1);
+  function nextStepKey() {
+    let key = 'draft' + counter.current++;
+    while (nodes.some((n) => n.key === key)) key = 'draft' + counter.current++;
+    return key;
+  }
   const mutation = useRef(false);
   const pending = useRef<{
     command: WorkflowCommand | ScheduleCommand;
@@ -205,7 +229,7 @@ export default function WorkflowWorkspace({
           tool: node.tool,
           ...(node.source
             ? { from_node: 'node_' + (source + 1) }
-            : { input: node.input }),
+            : { input: fixedInput(node) }),
           ...(node.conditionNode
             ? {
                 when: {
@@ -221,6 +245,19 @@ export default function WorkflowWorkspace({
   const submit = (scheduled: boolean) => {
     if (unconfirmed) return;
     try {
+      const invalid = nodes.findIndex(
+        (node) =>
+          node.tool === 'knowledge_search' &&
+          workflowQuery(fixedInput(node)) === null,
+      );
+      if (invalid >= 0) {
+        setNotice(
+          'Step ' +
+            (invalid + 1) +
+            ' needs a fixed search query of 1–256 characters within 512 encoded bytes.',
+        );
+        return;
+      }
       const parsed = plan();
       if (scheduled) {
         if (!consent || !title.trim()) throw Error();
@@ -351,8 +388,12 @@ export default function WorkflowWorkspace({
   return (
     <section aria-label={mediaOnly ? 'Media inspection' : 'Workflow builder'}>
       <h2>{mediaOnly ? 'Media inspection' : 'Workflow builder'}</h2>
-      <ObjectiveIntakePanel key={workspaceId + (mediaOnly ? 'media' : 'workflow')} workspace={workspaceId}
-        origin={mediaOnly ? 'media' : 'workflow'} draft={goal} />
+      <ObjectiveIntakePanel
+        key={workspaceId + (mediaOnly ? 'media' : 'workflow')}
+        workspace={workspaceId}
+        origin={mediaOnly ? 'media' : 'workflow'}
+        draft={goal}
+      />
       {mediaOnly && (
         <MediaEditor
           transcription={speech}
@@ -438,14 +479,14 @@ export default function WorkflowWorkspace({
           <summary>
             Built-in templates and local specialist capabilities
           </summary>
-          <h4>Sandbox tools</h4>
+          <h4>Workflow tools</h4>
           <dl>
             {catalog.tools.map((tool) => (
               <div key={tool.name}>
                 <dt>{tool.name}</dt>
                 <dd>
                   {tool.description} Returns {tool.fields.join(', ')}. Up to{' '}
-                  {tool.input_bytes} input bytes at the sandbox.
+                  {tool.input_bytes} input bytes.
                   {tool.agent_grant
                     ? ' A selected local role can receive one invocation.'
                     : ' No agent grant available.'}
@@ -518,6 +559,7 @@ export default function WorkflowWorkspace({
                   onChange={(e) =>
                     edit(node.key, {
                       tool: e.target.value as Draft['tool'],
+                      query: undefined,
                       source: '',
                       input: '',
                       filename: undefined,
@@ -536,7 +578,45 @@ export default function WorkflowWorkspace({
                 <code>--- revised ---</code>.
               </p>
             )}
-            {node.tool === 'media_info' ? (
+            {node.tool === 'knowledge_search' ? (
+              <>
+                <label>
+                  Fixed knowledge query
+                  <textarea
+                    value={node.query ?? workflowQuery(node.input) ?? ''}
+                    onChange={(e) => edit(node.key, { query: e.target.value })}
+                  />
+                  Searches accessible documents in this workspace. Returns count
+                  and up to three citations. Query text and excerpts can appear
+                  in workflow results and downstream steps.
+                </label>
+                <button
+                  type="button"
+                  disabled={nodes.length >= 8}
+                  onClick={() => {
+                    const key = nextStepKey();
+                    setConsent(false);
+                    setNodes((old) => [
+                      ...old,
+                      {
+                        key,
+                        tool: 'knowledge_search',
+                        source: '',
+                        input: '',
+                        conditionNode: node.key,
+                        conditionField: 'count',
+                        matches: 0,
+                      },
+                    ]);
+                    setNotice(
+                      'Enter a fallback query in the last step. It runs only if this search finds no matches.',
+                    );
+                  }}
+                >
+                  Add fallback search
+                </button>
+              </>
+            ) : node.tool === 'media_info' ? (
               <>
                 <label>
                   Media sample, up to 4 KiB{' '}
@@ -588,7 +668,15 @@ export default function WorkflowWorkspace({
                   <select
                     value={node.conditionNode ?? ''}
                     onChange={(e) =>
-                      edit(node.key, { conditionNode: e.target.value })
+                      edit(node.key, {
+                        conditionNode: e.target.value,
+                        conditionField:
+                          nodes.find((n) => n.key === e.target.value)?.tool ===
+                          'knowledge_search'
+                            ? 'count'
+                            : '',
+                        matches: null,
+                      })
                     }
                   >
                     <option value="">Always run</option>
@@ -666,21 +754,27 @@ export default function WorkflowWorkspace({
                 disabled={nodes.length === 1}
                 onClick={() => {
                   setConsent(false);
+                  const dependent = nodes.findIndex(
+                    (n) =>
+                      n.source === node.key || n.conditionNode === node.key,
+                  );
+                  if (dependent >= 0) {
+                    setNotice(
+                      'Change the input or condition on step ' +
+                        (dependent + 1) +
+                        ' before removing step ' +
+                        (i + 1) +
+                        '.',
+                    );
+                    return;
+                  }
                   if (objectiveKey === node.key) {
                     setObjectiveKey('');
                     setBranches([]);
                     setAnswerTool('');
                   }
-                  setNodes((old) =>
-                    old
-                      .filter((n) => n.key !== node.key)
-                      .map((n) => ({
-                        ...n,
-                        source: n.source === node.key ? '' : n.source,
-                        conditionNode:
-                          n.conditionNode === node.key ? '' : n.conditionNode,
-                      })),
-                  );
+                  setNodes((old) => old.filter((n) => n.key !== node.key));
+                  setNotice('');
                 }}
               >
                 Remove step {i + 1}
@@ -692,9 +786,7 @@ export default function WorkflowWorkspace({
           <button
             disabled={nodes.length >= 8}
             onClick={() => {
-              let key = 'draft' + counter.current++;
-              while (nodes.some((n) => n.key === key))
-                key = 'draft' + counter.current++;
+              const key = nextStepKey();
               setConsent(false);
               setNodes((old) => [
                 ...old,

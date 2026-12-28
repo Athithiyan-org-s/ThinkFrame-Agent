@@ -6,6 +6,7 @@ restricted to the existing disposable GitHub-hosted environment.
 """
 
 import json
+from execution_json import decode_execution_json
 import os
 import re
 from datetime import UTC, datetime, timedelta
@@ -958,6 +959,39 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                   read_form=read_form,redirect=redirect,csrf_value=csrf_value,
                   workflows_enabled=workflows_enabled,transport=storage_transport)
 
+    def search_plan(first, fallback):
+        plan = []
+        for query in (first, fallback):
+            raw = json.dumps({"query": query}, ensure_ascii=False, separators=(",", ":"))
+            if not query.strip() or len(query) > 256 or len(raw.encode()) > 512:
+                raise HTTPException(422, "Enter two queries of 1–256 characters and at most 512 encoded bytes each.")
+            node = dict(id="fallback" if plan else "search", tool="knowledge_search", input=raw)
+            if plan:
+                node["when"] = dict(node="search", field="count", matches=0)
+            plan.append(node)
+        return json.dumps(plan, indent=2, ensure_ascii=False)
+
+    def knowledge_workflow_help():
+        return ("<details><summary>Search workspace knowledge</summary><p>Each step returns a count and up to "
+                "three excerpts you can access. The second query runs only when the first finds no matches.</p><pre>"
+                + escape(search_plan("meeting notes", "minutes")) + "</pre></details>")
+
+    @app.post('/app/workspaces/{workspace_id}/workflows/search-draft')
+    async def workflow_search_draft(request: Request, workspace_id: UUID):
+        if not workflows_enabled():
+            raise HTTPException(404, 'Workflows disabled')
+        values = await read_form(request)
+        exact(values, 'first', 'fallback')
+        _, row = await access(request, workspace_id)
+        if row['role'] == 'viewer':
+            raise HTTPException(403, 'Workflow execution not permitted')
+        plan = search_plan(values['first'], values['fallback'])
+        path = workspace_path(str(workspace_id), 'workflows')
+        content = '<p>Review both queries. Nothing has been saved or run.</p>'
+        content += action(request, path, hidden('id', str(uuid4())) +
+                          area('Workflow JSON (ordered nodes)', 'plan', 16000, plan), 'Queue workflow')
+        return ui(request, 'Review search draft', content, row=row)
+
     async def workflow_read(session, workspace, identifier):
         result = bound(await invoke(session, 'POST', '/v1/workflows',
             {'operation':'read','workspace_id':workspace,'id':identifier}), workspace, identifier)
@@ -983,6 +1017,10 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         content = '<p>Compose up to eight pure tool nodes. No external actions, code execution or hosted model calls.</p>'
         if row['role'] != 'viewer':
             content += link(workspace_path(workspace,'library/workflow'),'Private versions and workflow marketplace')
+            content += knowledge_workflow_help()
+            content += action(request, path + '/search-draft',
+                              input_box('First knowledge query', 'first', limit=256) +
+                              input_box('Fallback knowledge query', 'fallback', limit=256), 'Prepare search draft')
             example = json.dumps([{'id':'stats','tool':'text_stats','input':'Example text'},{'id':'hash','tool':'sha256','from_node':'stats'}], indent=2)
             content += action(request, path, hidden('id', str(uuid4())) + area('Workflow JSON (ordered nodes)', 'plan', 16000, example), 'Queue workflow')
         if schedules_enabled():
@@ -999,7 +1037,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         if row['role'] == 'viewer':
             raise HTTPException(403, 'Workflow execution not permitted')
         try:
-            plan = json.loads(text(values['plan'], 16000))
+            plan = decode_execution_json(text(values['plan'], 16000))
         except (ValueError, RecursionError):
             invalid()
         if not isinstance(plan,list) or not 1<=len(plan)<=8:
@@ -1105,6 +1143,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 '<label><input type="checkbox" name="allow_objective" value="yes">Authorize these local objectives and downstream steps for every scheduled run</label></fieldset>')
         if row['role'] != 'viewer':
             content += link(workspace_path(workspace,'library/workflow'),'Private versions and workflow marketplace')
+            content += knowledge_workflow_help()
             example = json.dumps([{'id':'stats','tool':'text_stats','input':'Example text'}],indent=2)
             content += action(request,path,hidden('id',str(uuid4()))+input_box('Title','title')
                 +area('Ordered workflow JSON','plan',16000,example)+select('Trigger kind','trigger_kind',('interval','webhook'))
@@ -1187,7 +1226,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         if values['confirm']!='yes':
             invalid()
         try:
-            plan=json.loads(text(values['plan'],16000))
+            plan=decode_execution_json(text(values['plan'],16000))
         except (ValueError,RecursionError):
             invalid()
         if not isinstance(plan,list) or not 1<=len(plan)<=8:
@@ -1209,7 +1248,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 payload['answer_tool']=tool
             if values.get('branches'):
                 try:
-                    branches=json.loads(text(values['branches'],6000))
+                    branches=decode_execution_json(text(values['branches'],6000))
                 except (ValueError,RecursionError):
                     invalid()
                 if tool!='none' or not isinstance(branches,list) or not 1<=len(branches)<=6:
@@ -1337,7 +1376,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                     or len(graph.encode())>8192):
                 invalid()
             try:
-                plan=json.loads(graph)
+                plan=decode_execution_json(graph)
             except (ValueError,RecursionError):
                 invalid()
             if not isinstance(plan,dict) or set(plan)!={'explicit','tasks'} or plan['explicit'] is not True or not isinstance(plan['tasks'],list) or not 1<=len(plan['tasks'])<=3:
@@ -2114,7 +2153,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 body['revised'] = revised
         elif operation == 'revise':
             try:
-                contract = json.loads(values['contract'])
+                contract = decode_execution_json(values['contract'])
             except (KeyError, ValueError, RecursionError):
                 invalid()
             targets = []
@@ -2622,7 +2661,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 if result.get("reference_notice"):
                     content += "<p>" + e(result["reference_notice"]) + "</p>"
                 for choice in rows(result.get("reference_choices", []), 52):
-                    revised = {**intake, "sources": [*intake.get("sources", []), json.loads(choice["reference"])]}
+                    revised = {**intake, "sources": [*intake.get("sources", []), decode_execution_json(choice["reference"])]}
                     content += action(request, path, fields_for("revise") + with_version + hidden("request_id", str(uuid4()))
                                       + hidden("contract", json.dumps(revised, ensure_ascii=False, separators=(",", ":"))),
                                       choice["label"])
@@ -2840,7 +2879,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 exact(values,'id','graph_root','graph_node','graph_digest','media_route',
                       'media_source_token','media_caption_source_token', *(['media_completion_seconds'] if 'media_completion_seconds' in values else []))
                 try:
-                    media_route=json.loads(values['media_route'])
+                    media_route=decode_execution_json(values['media_route'])
                 except (ValueError,RecursionError):
                     invalid()
                 if not isinstance(media_route,dict):
@@ -2876,7 +2915,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             if reviewed_provider=='gemini' and values['context_transfer']!='yes':
                 raise HTTPException(403,'Explicit consent to transfer this exact payload is required')
             try:
-                body=json.loads(values['payload'])
+                body=decode_execution_json(values['payload'])
             except (ValueError,RecursionError):
                 invalid()
             if (not isinstance(body,dict) or body.get('operation')!='preview'
@@ -3532,7 +3571,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         prompt=result.get('prompt')
         if not isinstance(prompt,str) or len(prompt.encode())>2000:
             bad_core()
-        evidence=record(json.loads(prompt))
+        evidence=record(decode_execution_json(prompt))
         if (evidence.get('objective'),evidence.get('recovery_root'))!=(goal,root):
             bad_core()
         refs=rows(evidence.get('sources'),3)

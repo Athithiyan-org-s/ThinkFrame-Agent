@@ -51,6 +51,8 @@ private fun TemplateLibrary(api:NativeApi,workspace:String,kind:String){
     var title by remember{mutableStateOf("")}
     var project by remember{mutableStateOf("")}
     var draft by remember{mutableStateOf("")}
+    var firstQuery by remember{mutableStateOf("")}
+    var fallbackQuery by remember{mutableStateOf("")}
     var base by remember{mutableStateOf<JSONObject?>(null)}
     var scheduled by remember{mutableStateOf<JSONObject?>(null)}
     var confirmation by remember{mutableStateOf<TemplateAction?>(null)}
@@ -92,8 +94,7 @@ private fun TemplateLibrary(api:NativeApi,workspace:String,kind:String){
                     if(action=="delete"&&base?.getString("id")==target)base=null
                     offset=0;notice="Library updated. Browse to see changes."
                 }
-            }catch(e:CancellationException){throw e}
-            catch(_:Exception){notice="Unconfirmed. Check JSON, access and latest revision. Publishing requires an administrator."}
+            }catch(e:CancellationException){throw e} catch(_:Exception){notice="Unconfirmed. Check JSON, access and latest revision. Publishing requires an administrator."}
             finally{busy=false}
         }
     }
@@ -146,8 +147,7 @@ private fun TemplateLibrary(api:NativeApi,workspace:String,kind:String){
                     runs=result
                     if(action=="read")notice=result.single().optJSONObject("result")?.toString(2)?:"Result unavailable."
                 }
-            }catch(e:CancellationException){throw e}
-            catch(_:Exception){notice="Request unconfirmed. Refresh history before retrying. "+id}
+            }catch(e:CancellationException){throw e} catch(_:Exception){notice="Request unconfirmed. Refresh history before retrying. "+id}
             finally{busy=false}
         }
     }
@@ -180,6 +180,28 @@ private fun TemplateLibrary(api:NativeApi,workspace:String,kind:String){
             Text(if(kind=="agent")"Include objective and max_output (1–512). Optional policy limits roles, parallelism and support tokens."
                 else "Provide a plan of up to eight ordered tool nodes. Review every input and condition.")
             OutlinedTextField(draft,{draft=it},label={Text("Template JSON")},minLines=4,maxLines=16,enabled=!busy)
+            if(kind=="workflow"){
+                Text("Search workspace documents. The second query runs only when the first finds no matches. Start with empty template JSON.")
+                OutlinedTextField(firstQuery,{firstQuery=it},label={Text("First knowledge query")},enabled=!busy)
+                OutlinedTextField(fallbackQuery,{fallbackQuery=it},label={Text("Fallback knowledge query")},enabled=!busy)
+                Button({
+                    val plan=JSONArray()
+                    for(query in listOf(firstQuery,fallbackQuery)){
+                        val input=JSONObject().put("query",query).toString()
+                        if(query.isBlank() || query.codePointCount(0,query.length)>256 || input.toByteArray().size>512){
+                            notice="Enter two queries of 1–256 characters and at most 512 encoded bytes each."
+                            return@Button
+                        }
+                        val node=JSONObject().put("id",if(plan.length()==0)"search" else "fallback")
+                            .put("tool","knowledge_search").put("input",input)
+                        if(plan.length()>0)node.put("when",JSONObject().put("node","search").put("field","count").put("matches",0))
+                        plan.put(node)
+                    }
+                    base=null
+                    draft=JSONObject().put("plan",plan).toString(2)
+                    notice="Review both queries. Nothing has been saved or run."
+                },enabled=!busy&&draft.isEmpty()){Text("Prepare search draft")}
+            }
             Button({request("save")},enabled=valid){Text("Save private copy")}
             base?.let{ version ->
                 TextButton({request("save",version)},enabled=valid&&version.getInt("revision")<100){

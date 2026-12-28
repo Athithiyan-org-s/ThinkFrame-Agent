@@ -71,7 +71,7 @@ class Node(BaseModel):
         ):
             raise ValueError("Expected a bounded media sample")
         if self.tool=="knowledge_search":
-            if self.input is None or self.from_node is not None:
+            if self.input is None or self.from_node is not None or len(self.input.encode()) > 512:
                 raise ValueError("Knowledge search requires a fixed query")
             try:
                 payload=decode_execution_json(self.input)

@@ -207,6 +207,25 @@ export async function workspaceMarketplace(parent:HTMLElement,workspace:string,a
   text(edit,'Saving creates an inert version. Workspace publication requires the author to retain administrator or owner authority. Private sharing uses explicitly selected authorized contacts or an existing private project group and a bounded expiry. Review the complete definition and audience in governance controls.','p');
   edit.append(versionLabel);text(edit,'Project','label').append(project);text(edit,'Title','label').append(title);text(edit,'Template definition JSON','label').append(source);
   text(edit,kind==='agent'?'Provide objective, max_output (1–512) and an optional approved agent policy.':'Provide a plan of at most eight ordered pure-tool nodes with exact inputs, dependencies and conditions.');
+  if(kind==='workflow'){
+    const first=document.createElement('input'),fallback=document.createElement('input');
+    text(edit,'Search workspace documents. The second query runs only if the first finds no matches. Review the draft before saving.');
+    text(edit,'First knowledge query','label').append(first);
+    text(edit,'Fallback knowledge query','label').append(fallback);
+    button(edit,'Prepare search draft',()=>{
+      if(busy || !current())return;
+      if(source.value.trim()){notice.textContent='Save or clear the template JSON before preparing a search draft.';return;}
+      const plan=[first.value,fallback.value].map((query,i)=>({
+        id:i?'fallback':'search',tool:'knowledge_search',input:JSON.stringify({query}),
+        ...(i?{when:{node:'search',field:'count',matches:0}}:{}),
+      }));
+      if([first.value,fallback.value].some((q,i)=>!q.trim() || [...q].length>256 || new TextEncoder().encode(plan[i].input).length>512)){
+        notice.textContent='Enter two queries of 1–256 characters and at most 512 encoded bytes each.';return;
+      }
+      source.value=JSON.stringify({plan},null,2);base=undefined;review.replaceChildren();
+      versionLabel.textContent='Detached search draft';notice.textContent='Review both queries. Nothing has been saved or run.';
+    });
+  }
   edit.oninput=()=>review.replaceChildren();
   function prepareSave(revise:boolean){
     if(busy || (revise && (!base || base.revision>=100)))return;
