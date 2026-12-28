@@ -3165,3 +3165,13 @@ minimal local tables and a fixture enqueue function. Full Supabase replay
 and multi-host contention remain open. Core passed 1546 tests including
 Chromium and the local Rust sandbox. Web passed 402 tests with 16 hosted
 fixture cases skipped.
+
+### PR #90 · Ordered and optional objective clauses
+
+In Progress · S2-03, S4-01, S8-06 · AAI-02–05, AAI-08.
+Intake preserves comma-separated sequencing and optional modifiers. Final
+reports collect required inputs. A required clause depending on optional
+work prompts revision. Local checks passed for 19 clause scenarios and 221
+objective and route tests. Isolated PostgreSQL 17.5 rehearsal also reconciled
+395 migration identities through 20261216021000 with six SQL assertion
+suites. Auth, Storage, Vault and pgcrypto used fixtures.

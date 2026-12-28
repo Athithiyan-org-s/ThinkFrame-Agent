@@ -23,11 +23,13 @@ ACTION = re.compile(
 )
 QUESTION = re.compile(r"^(?:what|why|how|when|where|who|which|is|are|does|do|can|should)\b", re.I)
 BOUNDARY = re.compile(
-    rf"\n+|[;!?。！？]\s*|\.\s+|,\s+(?=(?:and\s+)?(?:{ACTIONS})\b)|\s+(?=(?:(?:and\s+)?(?:then|finally)|also|and)\s+(?:{ACTIONS})\b)",
+    rf"\n+|[;!?。！？]\s*|\.\s+|,\s+(?=(?:and\s+)?(?:{ACTIONS})\b)|"
+    rf"(?:,\s+|\s+)(?=(?:(?:and\s+)?(?:then|finally)|also|and|after both(?: results)?|"
+    rf"using both results|based on that|optionally|if possible|if useful)[:,]?\s+(?:{ACTIONS})\b)",
     re.I,
 )
 MARKER = re.compile(r"^(?:\d+[.)]|[-*])\s+")
-JOIN = re.compile(r"^(?:(?:and\s+)?(?:then|finally)|after both|using both results|based on that)\b[:,]?\s*", re.I)
+JOIN = re.compile(r"^(?:(?:and\s+)?(?:then|finally)|after both(?: results)?|using both results|based on that)\b[:,]?\s*", re.I)
 LINK = re.compile(r"\b(?:previous (?:result|step)|resulting|using (?:the|those) results|from that|its (?:conclusions|results|findings)|the (?:resulting trends|modifications|findings|evidence|changes))\b", re.I)
 DIRECT = re.compile(
     r"\b(?:single agent|one agent only|do not delegate|don['’]t delegate|without delegation|"
@@ -70,6 +72,20 @@ def explicit_requirement_conflict(deliverables, exclusions):
     )
 
 
+def _clauses(prose: str):
+    """Keep a comma after an introductory modifier with its action."""
+    start = 0
+    for boundary in BOUNDARY.finditer(prose):
+        part = prose[start:boundary.start()]
+        if boundary.group().startswith(","):
+            prefix = MARKER.sub("", part.strip())
+            if JOIN.fullmatch(prefix) or OPTIONAL.fullmatch(JOIN.sub("", prefix)):
+                continue
+        yield part
+        start = boundary.end()
+    yield prose[start:]
+
+
 def assess_objective(subject: str, *, permit_specialists: bool = True) -> Assessment:
     """Identify explicit deliverables and dependencies without giving evidence authority."""
     prose = re.sub(r'```[^\n]*\n[\s\S]*?(?:```|$)|```[\s\S]*?(?:```|$)|`[^`\n]*`|^\s*>[^\n]*',
@@ -77,7 +93,7 @@ def assess_objective(subject: str, *, permit_specialists: bool = True) -> Assess
     deliverables: list[Deliverable] = []
     seen = set()
     prose = re.sub(r"^([ \t]*\d+)\.(?=\s)", r"\1)", prose, flags=re.M)
-    for part in BOUNDARY.split(prose):
+    for part in _clauses(prose):
         listed = bool(MARKER.match(part.strip()))
         part = MARKER.sub("", part.strip())
         dependency = JOIN.match(part)
@@ -109,13 +125,18 @@ def assess_objective(subject: str, *, permit_specialists: bool = True) -> Assess
         else:
             continue
         parents = ()
-        if deliverables and dependency:
-            parents = (tuple(range(len(deliverables))) if "both" in dependency.group().casefold()
-                       else (len(deliverables) - 1,))
-        elif deliverables and LINK.search(part):
-            parents = (len(deliverables) - 1,)
-        elif deliverables and re.search(r"\b(?:structured report|final report|resulting document|the resulting trends)\b", part, re.I):
+        # A sequencing word must not hide a join. A final report needs
+        # every required input, even when it follows "then" or "finally".
+        if deliverables and re.search(
+            r"\b(?:structured report|final report|resulting document|the resulting trends|"
+            r"all (?:of the )?(?:results|outputs|findings|analyses))\b", part, re.I
+        ):
             parents = tuple(i for i, d in enumerate(deliverables) if d.required)
+        elif deliverables and ((dependency and "both" in dependency.group().casefold())
+                               or re.search(r"\bboth (?:results|outputs|findings|analyses)\b", part, re.I)):
+            parents = tuple(range(max(0, len(deliverables) - 2), len(deliverables)))
+        elif deliverables and (dependency or LINK.search(part)):
+            parents = (len(deliverables) - 1,)
         deliverables.append(Deliverable(part, intent, not optional, parents, bool(EVIDENCE.search(part))))
         seen.add(part.casefold())
     required = [item for item in deliverables if item.required]
@@ -274,6 +295,12 @@ def revision_questions(intake):
         questions["source_evidence"] = "Select the exact earlier revision. A current version cannot stand in for it."
     if re.search(r"^(?:please )?(?:use|run|delegate to) (?:the|my) existing agent\b", text, re.I):
         questions["objective_conflict"] = "A saved fixture cannot run a live objective. Revise the assignment or choose a supported operation."
+    if not intake.deliverables:
+        parts = assess_objective(text).deliverables
+        if any(item.required and any(not parts[i].required for i in item.after) for item in parts):
+            questions["objective_conflict"] = (
+                "A required output depends on optional work. Make its input required or revise the dependency."
+            )
     policy = "\n".join([text, *intake.constraints])
     for label, cap in (("input tokens", intake.ceilings.local_input_tokens),
                        ("output tokens", intake.ceilings.local_output_tokens),
