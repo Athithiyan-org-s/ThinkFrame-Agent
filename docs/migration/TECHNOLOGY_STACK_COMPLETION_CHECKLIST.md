@@ -3059,3 +3059,11 @@ rejects altered starts. Local replacement leases recovered eight cases
 on each side of the transaction using a synthetic model listener. Forced
 checkpoint failures left no new reservation. Parallel completion order
 was exercised separately. No hosted database was changed.
+
+### 2026-12-28 · PR #90 · Direct planner settlement repair
+
+In Progress · S2-03, S4-01, S5-01/02, S8-06 · AAI-02–05/07/09.
+A forward migration corrects the empty-plan case in 20261216020400.
+PostgreSQL and PostgREST exercises with a synthetic model recovered
+the planner usage and a direct answer for invalid task identifiers,
+an empty proposal and malformed planner output without repeating calls.

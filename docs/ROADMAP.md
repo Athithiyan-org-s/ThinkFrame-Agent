@@ -1554,3 +1554,12 @@ while a sibling is still preparing its input. Only the checkpoint writes
 are serialized. Existing grants, externally owned tasks, graph operations
 and replacement leases keep their own recovery rules. Requires local
 migration 20261216020500 after 20261216020400.
+
+## 2026-12-28 · PR #90 · Direct answers after planning
+
+In Progress · AAI-02–05/07/09 · Phases 08, 10, 13, 17, 19.
+A planner that chooses no specialists still has measurable token usage.
+Migration 20261216020600 allows its empty task list to settle without
+inventing a specialist grant. Plans with assignments must provide enough
+grants. Use the three local migrations 20261216020400 through 20261216020600
+in order before starting the updated coordinator.
