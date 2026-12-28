@@ -1789,35 +1789,49 @@ watch.onchange=()=>{
   timer=window.setInterval(()=>void update(),30000);void update();
 };
 
-function documentPreview(title:HTMLInputElement|HTMLTextAreaElement,body:HTMLInputElement|HTMLTextAreaElement){
+function documentPreview(title:HTMLInputElement|HTMLTextAreaElement,body:HTMLInputElement|HTMLTextAreaElement,media:HTMLSelectElement){
+  const formats:Record<string,string>={txt:"text/plain",md:"text/markdown",csv:"text/csv",json:"application/json"};
   const workspace=space.value,owner=actor;
   const picker=document.createElement("input");
-  picker.type="file";picker.accept=".pdf,.png,.docx,.odt,.ods,.odp,.xlsx,.pptx";
+  picker.type="file";picker.accept=".txt,.md,.csv,.json,.pdf,.png,.docx,.odt,.ods,.odp,.xlsx,.pptx";
+  text(page,"Text, Markdown, CSV and JSON stay on this device until ingestion. Office files, PDFs and PNGs go to the workspace for extraction.");
+  const pictures=document.createElement("input");pictures.type="checkbox";
+  text(page,"Recognize up to three embedded DOCX, ODT or PPTX PNGs, including potentially hidden text","label").prepend(pictures);
   text(page,"Preview a private document up to 32 KiB","label").append(picker);
   const preview=document.createElement("section");page.append(preview);
   const current=()=>preview.isConnected&&space.value===workspace&&actor===owner&&tab.value==="Knowledge";
   picker.onchange=()=>preview.replaceChildren();
-  button(page,"Send to workspace for text preview",async()=>{
+  button(page,"Preview selected document",async()=>{
     const file=picker.files?.[0];
-    const kind=file?.name.match(/\.(pdf|png|docx|odt|ods|odp|xlsx|pptx)$/i)?.[1].toLowerCase();
+    const kind=file?.name.match(/\.(txt|md|csv|json|pdf|png|docx|odt|ods|odp|xlsx|pptx)$/i)?.[1].toLowerCase();
     preview.replaceChildren();
     if(!file||!kind||!file.size||file.size>32768){
-      status.textContent="Choose a PDF, PNG, DOCX, ODT, ODS, ODP, XLSX or PPTX file up to 32 KiB.";return;
+      status.textContent="Choose a supported document between 1 byte and 32 KiB.";return;
     }
     try{
+      const includeImages=pictures.checked&&["docx","odt","pptx"].includes(kind);
+      pictures.checked=false;
       const bytes=new Uint8Array(await file.arrayBuffer());
       if(!current()||picker.files?.[0]!==file)return;
-      const result=await call("knowledge",{operation:"office_preview",kind,
-        content:btoa(String.fromCharCode(...bytes))});
-      if(!current()||picker.files?.[0]!==file)return;
-      if(result?.operation!=="office_preview"||typeof result.data!=="string"||!result.data.trim()||
-        result.data.includes("\0")||new TextEncoder().encode(result.data).length>32768)throw Error();
-      text(preview,"Review the extracted text. Nothing has been saved.");
-      text(preview,result.data,"pre");
+      if(bytes.length!==file.size)throw Error();
+      let value:string;
+      if(formats[kind]){
+        value=new TextDecoder("utf-8",{fatal:true}).decode(bytes);
+      }else{
+        const result=await call("knowledge",{operation:"office_preview",kind,include_images:includeImages,
+          content:btoa(String.fromCharCode(...bytes))});
+        if(!current()||picker.files?.[0]!==file)return;
+        if(result?.operation!=="office_preview"||typeof result.data!=="string")throw Error();
+        value=result.data;
+      }
+      if(!value.trim()||value.includes("\0")||new TextEncoder().encode(value).length>32768)throw Error();
+      text(preview,"Review the text before saving.");
+      text(preview,value,"pre");
       button(preview,"Use preview in private editor",async()=>{
         if(!current()||picker.files?.[0]!==file||!preview.childElementCount)return;
         if((title.value||body.value)&&!window.confirm("Replace the document title and unsaved editor text?"))return;
-        title.value=Array.from(file.name).slice(0,160).join("");body.value=result.data;
+        title.value=Array.from(file.name).slice(0,160).join("");body.value=value;
+        media.value=formats[kind]??"text/plain";
         preview.replaceChildren();picker.value="";
         status.textContent="Review the editor before saving.";
       });
@@ -1881,11 +1895,53 @@ function render(){
       const query=field("Query"),collection=field("Collection filter"),method=select("Search method",["text","vector","hybrid"]);
       command("Search with citations","knowledge",()=>({operation:"search",query:query.value,
         collection:collection.value||undefined,method:method.value}));
+      const editor=document.createElement("fieldset");page.append(editor);
       const title=field("Document title"),body=field("Private content","",true);
-      documentPreview(title,body);
-      button(page,"Copy local draft into editor",async()=>{body.value=(document.getElementById("draft") as HTMLTextAreaElement).value;});
-      command("Ingest private text","knowledge",()=>({operation:"ingest",id:uuid(),title:title.value,
-        content:body.value,media_type:"text/plain",visibility:"private"}));
+      const media=select("Document format",["text/plain","text/markdown","text/csv","application/json"]);
+      documentPreview(title,body,media);
+      button(page,"Copy local draft into editor",async()=>{
+        if(body.value&&!window.confirm("Replace unsaved editor text?"))return;
+        body.value=(document.getElementById("draft") as HTMLTextAreaElement).value;
+        media.value="text/plain";
+      });
+      while(editor.nextSibling)editor.append(editor.nextSibling);
+      const pendingStatus=text(page,"");pendingStatus.setAttribute("role","status");
+      let pending:Row|undefined;
+      const submit=document.createElement("button"),abandon=document.createElement("button");
+      submit.type=abandon.type="button";
+      const reflect=()=>{
+        editor.disabled=Boolean(pending);
+        submit.textContent=pending?"Retry same document":"Ingest private text";
+        abandon.hidden=!pending;
+        pendingStatus.textContent=pending?
+          "Request "+pending.id+" awaits confirmation. Check ingestion jobs before starting a new request.":"";
+      };
+      submit.onclick=()=>void action(async()=>{
+        const current=()=>editor.isConnected&&space.value===reviewedWorkspace&&actor===reviewedActor;
+        if(!current())return;
+        if(!pending){
+          if(!title.value.trim()||Array.from(title.value).length>160||!body.value.trim()||
+              new TextEncoder().encode(body.value).length>32768){
+            status.textContent="Enter a title up to 160 characters and content up to 32 KiB.";return;
+          }
+          pending={operation:"ingest",id:uuid(),title:title.value,content:body.value,
+            media_type:media.value,visibility:"private"};
+          reflect();
+        }
+        const request=pending;
+        const result=await call("knowledge",request);
+        if(!current()||pending!==request)return;
+        if(result?.operation!=="ingest"||result.data?.id!==request.id||
+            typeof result.data.document_id!=="string"||
+            !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(result.data.document_id)||
+            !["queued","running","succeeded","failed","cancelled","reconciliation_required"].includes(result.data.state))throw Error();
+        pending=undefined;reflect();
+        title.value=body.value="";media.value="text/plain";
+        show(result);
+      });
+      abandon.textContent="Abandon retry and edit";
+      abandon.onclick=()=>{if(!busy){pending=undefined;reflect();}};
+      page.append(submit,abandon);reflect();
       const days=field("Memory lifetime in days","7");
       command("Save private memory","knowledge",()=>({operation:"remember",content:body.value,visibility:"private",retention_days:Number(days.value)}));
       const id=field("Document or memory ID");

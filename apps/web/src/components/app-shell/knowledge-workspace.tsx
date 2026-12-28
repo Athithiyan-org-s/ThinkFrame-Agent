@@ -124,21 +124,24 @@ export default function KnowledgeWorkspace({
     }
   }
   async function upload(file: File) {
-    if (file.size > 32768)
-      throw new Error('Select a document no larger than 32 KiB.');
+    if (!file.size || file.size > 32768)
+      throw new Error('Select a document between 1 byte and 32 KiB.');
+    if ((title || content) && !window.confirm('Replace the current document draft?')) return;
+    const name = Array.from(file.name).slice(0, 160).join('');
+    setIncludeImages(false);
     const kind = officePreviewKind(file.name);
     if (kind) {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const result = await command({
         operation: 'office_preview',
-        include_images: includeImages,
+        include_images: includeImages && ['docx', 'odt', 'pptx'].includes(kind),
         kind,
         content: btoa(String.fromCharCode(...bytes)),
       });
       if (result.operation !== 'office_preview')
         throw new Error('Document conversion failed.');
       setContent(result.data);
-      setTitle(file.name.slice(0, 160));
+      setTitle(name);
       setMedia('text/plain');
       setVisibility('private');
       setNotice(
@@ -152,9 +155,10 @@ export default function KnowledgeWorkspace({
       );
     const text = new TextDecoder('utf-8', {
       fatal: true,
-      ignoreBOM: true,
     }).decode(await file.arrayBuffer());
-    setTitle(file.name.slice(0, 160));
+    if (!text.trim() || text.includes('\0')) throw new Error('Choose a nonempty UTF-8 text document.');
+    setTitle(name);
+    setVisibility('private');
     setContent(text);
     setMedia(
       file.name.toLowerCase().endsWith('.csv')
@@ -182,6 +186,9 @@ export default function KnowledgeWorkspace({
     setPending(null);
     setTitle('');
     setContent('');
+    setMedia('text/plain');
+    setVisibility('private');
+    setIncludeImages(false);
     setNotice('Document queued for local embedding.');
     await refresh();
   }
@@ -219,6 +226,7 @@ export default function KnowledgeWorkspace({
           <label>
             <input
               type="checkbox"
+              disabled={busy || !!pending}
               checked={includeImages}
               onChange={(e) => setIncludeImages(e.target.checked)}
             />
@@ -236,6 +244,7 @@ export default function KnowledgeWorkspace({
               disabled={busy || !!pending}
               onChange={(e) => {
                 const f = e.target.files?.[0];
+                e.target.value = '';
                 if (f) void perform(() => upload(f));
               }}
             />
@@ -255,6 +264,19 @@ export default function KnowledgeWorkspace({
               disabled={busy || !!pending}
               onChange={(e) => setTitle(e.target.value)}
             />
+          </label>
+          <label>
+            Document format
+            <select
+              value={media}
+              disabled={busy || !!pending}
+              onChange={(e) => setMedia(e.target.value as typeof media)}
+            >
+              <option value="text/plain">Plain text</option>
+              <option value="text/markdown">Markdown</option>
+              <option value="text/csv">CSV</option>
+              <option value="application/json">JSON</option>
+            </select>
           </label>
           <label>
             Document content

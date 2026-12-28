@@ -15,9 +15,17 @@ for (const picker of document.querySelectorAll('[data-import-document]')) {
   const source = picker.querySelector('textarea');
   const insert = picker.querySelector('[data-insert]');
   const isDocument = target.name === 'content';
+  fileInput.addEventListener('change', () => {
+    source.value = '';
+    insert.disabled = true;
+    status.textContent = '';
+  });
   button.disabled = false;
   button.addEventListener('click', async () => {
     const file = fileInput.files?.[0];
+    const pictures = picker.querySelector('[data-pictures]');
+    const includeImages = pictures?.checked === true;
+    if (pictures) pictures.checked = false;
     source.value = '';
     insert.disabled = true;
     if (!file?.size || file.size > 32768) {
@@ -43,7 +51,7 @@ for (const picker of document.querySelectorAll('[data-import-document]')) {
           signal: AbortSignal.timeout(16000),
           body: new URLSearchParams({
             csrf: form.elements.namedItem('csrf').value,
-            pictures: picker.querySelector('[data-pictures]')?.checked
+            pictures: includeImages && ['docx', 'odt', 'pptx'].includes(kind)
               ? 'yes'
               : 'no',
             kind,
@@ -97,8 +105,12 @@ for (const picker of document.querySelectorAll('[data-import-document]')) {
     if (isDocument && target.value && !confirm('Replace your current draft?'))
       return;
     target.value = value;
-    if (isDocument)
+    if (isDocument) {
       form.elements.namedItem('media_type').value = source.dataset.mime;
+      form.elements.namedItem('visibility').value = 'private';
+    }
+    const pictures = picker.querySelector('[data-pictures]');
+    if (pictures) pictures.checked = false;
     for (const check of form.querySelectorAll(
       'input[type=checkbox][name=confirm]',
     ))

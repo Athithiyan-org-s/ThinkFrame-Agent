@@ -2,6 +2,9 @@ import Foundation
 import Security
 import CryptoKit
 
+let knowledgeTextTypes = [
+    "txt":"text/plain", "md":"text/markdown", "csv":"text/csv", "json":"application/json"
+]
 let previewExtensions = ["docx","odt","ods","odp","pdf","png","xlsx","pptx"]
 
 enum APIError: Error { case configuration, invalidResponse, denied, unavailable }
@@ -1395,7 +1398,7 @@ actor NativeAPI {
         return result.data
     }
 
-    func documentPreview(workspace:UUID,file url:URL,includeImages:Bool=false) async throws -> String {
+    private func documentBytes(_ url:URL) throws -> Data {
         guard url.startAccessingSecurityScopedResource() else {throw APIError.denied}
         defer {url.stopAccessingSecurityScopedResource()}
         let file=try FileHandle(forReadingFrom:url)
@@ -1405,7 +1408,29 @@ actor NativeAPI {
             guard let chunk=try file.read(upToCount:32769-bytes.count),!chunk.isEmpty else {break}
             bytes.append(chunk)
         }
-        return try await documentPreview(workspace:workspace,kind:url.pathExtension.lowercased(),bytes:bytes,includeImages:includeImages)
+        guard (1...32768).contains(bytes.count) else {throw APIError.configuration}
+        return bytes
+    }
+
+    func knowledgeDraft(workspace:UUID,file url:URL,includeImages:Bool) async throws -> (text:String,media:String) {
+        let kind=url.pathExtension.lowercased()
+        if let media=knowledgeTextTypes[kind] {
+            let bytes=try documentBytes(url)
+            guard var text=String(data:bytes,encoding:.utf8) else {throw APIError.invalidResponse}
+            if text.hasPrefix("\u{feff}") {text.removeFirst()}
+            guard !text.contains("\0"), !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+                else {throw APIError.invalidResponse}
+            return (text,media)
+        }
+        let text=try await documentPreview(workspace:workspace,file:url,includeImages:includeImages)
+        return (text,"text/plain")
+    }
+
+    func documentPreview(workspace:UUID,file url:URL,includeImages:Bool=false) async throws -> String {
+        let kind=url.pathExtension.lowercased()
+        let bytes=try documentBytes(url)
+        return try await documentPreview(workspace:workspace,kind:kind,bytes:bytes,
+            includeImages:includeImages && ["docx","odt","pptx"].contains(kind))
     }
 
     func documentPreview(workspace: UUID, kind: String, bytes: Data, includeImages:Bool=false) async throws -> String {

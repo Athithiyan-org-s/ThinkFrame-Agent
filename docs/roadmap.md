@@ -1563,3 +1563,16 @@ Migration 20261216020600 allows its empty task list to settle without
 inventing a specialist grant. Plans with assignments must provide enough
 grants. Use the three local migrations 20261216020400 through 20261216020600
 in order before starting the updated coordinator.
+
+## 2026-12-28 · PR #90 · Private structured document imports
+
+In Progress · AAI-06/08/09 · Phases 11–12, 15, 19–21.
+Knowledge editors on Next.js, Python web, Tauri, Android and SwiftUI
+support reviewing UTF-8 text, Markdown, CSV and JSON before ingestion.
+New uploads default to private even after a shared draft. Office extraction
+continues through Core. Embedded picture recognition requires a separate
+choice for each import. The structured text renderer stops at the 32 KiB
+normalized limit while preserving existing revision bytes.
+Native editors retain the request identity for explicit retries while the
+editor remains open. Leaving the view can discard that local retry state.
+Check ingestion jobs before resubmitting a document after reopening.

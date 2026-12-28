@@ -24,6 +24,11 @@ private fun Any.asRows(limit:Int=100):List<JSONObject>{
 
 @Composable
 fun KnowledgePanel(api:NativeApi,workspace:String,foreground:Boolean,back:()->Unit){
+    key(workspace) { WorkspaceKnowledge(api,workspace,foreground,back) }
+}
+
+@Composable
+private fun WorkspaceKnowledge(api:NativeApi,workspace:String,foreground:Boolean,back:()->Unit){
     var lifecycle by remember(workspace){mutableStateOf(false)}
     var lifecycleKind by remember(workspace){mutableStateOf<String?>(null)}
     var lifecycleID by remember(workspace){mutableStateOf<String?>(null)}
@@ -38,8 +43,10 @@ fun KnowledgePanel(api:NativeApi,workspace:String,foreground:Boolean,back:()->Un
     var collection by remember{mutableStateOf("")}
     var query by remember{mutableStateOf("")}
     var searchMethod by remember{mutableStateOf("text")}
-    var title by remember{mutableStateOf("")}
-    var content by remember{mutableStateOf("")}
+    var title by remember(workspace){mutableStateOf("")}
+    var content by remember(workspace){mutableStateOf("")}
+    var pendingIngest by remember(workspace){mutableStateOf<String?>(null)}
+    var media by remember(workspace){mutableStateOf("text/plain")}
     var note by remember{mutableStateOf("")}
     var days by remember{mutableStateOf("30")}
     var busy by remember{mutableStateOf(false)}
@@ -47,15 +54,15 @@ fun KnowledgePanel(api:NativeApi,workspace:String,foreground:Boolean,back:()->Un
     val resolver=LocalContext.current.contentResolver
     var includeImages by remember(workspace){mutableStateOf(false)}
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){ uri ->
-        if(uri!=null && !busy && content.isEmpty())scope.launch{
+        if(uri!=null && !busy && pendingIngest==null && content.isEmpty())scope.launch{
             busy=true;message=""
             try{
-                val preview=api.documentPreview(workspace,resolver,uri,includeImages)
-                if(content.isEmpty())content=preview
+                val recognize=includeImages
+                includeImages=false
+                val (text,type)=api.knowledgeDraft(workspace,resolver,uri,recognize)
+                if(content.isEmpty()){content=text;media=type}
                 message="Review and edit extracted text before queuing ingestion."
-            }catch(e:CancellationException){throw e}
-            catch(_:Exception){message="Unable to extract this file. Check the format, size and parser settings."}
-            finally{busy=false}
+            }catch(e:CancellationException){throw e} catch(_:Exception){message="Unable to extract this file. Check the format, size and parser settings."} finally{busy=false}
         }
     }
     fun run(operation:String,id:String?=null){
@@ -78,15 +85,18 @@ fun KnowledgePanel(api:NativeApi,workspace:String,foreground:Boolean,back:()->Un
                         return@launch
                     }
                     "ingest","reindex"->{
-                        val key=UUID.randomUUID().toString()
+                        val key = pendingIngest?.takeIf { operation == "ingest" } ?: UUID.randomUUID().toString()
                         body.put("id",key)
                         if(operation=="ingest"){
+                            pendingIngest=key
                             body.put("visibility","private").put("title",title)
-                                .put("content",content).put("media_type","text/plain")
+                                .put("content",content).put("media_type",media)
                         }else body.put("document_id",checkNotNull(id))
                         val job=api.knowledge(workspace,operation,body) as JSONObject
                         require(job.getString("id")==key && (operation=="ingest"||job.getString("document_id")==id))
-                        if(operation=="ingest"){title="";content=""}
+                        UUID.fromString(job.getString("document_id"))
+                        require(job.getString("state") in setOf("queued","running","succeeded","failed","cancelled","reconciliation_required"))
+                        if(operation=="ingest"){pendingIngest=null;title="";content="";media="text/plain";includeImages=false}
                     }
                     "remember"->{
                         body.put("content",note).put("visibility","private").put("retention_days",days.toInt())
@@ -106,8 +116,7 @@ fun KnowledgePanel(api:NativeApi,workspace:String,foreground:Boolean,back:()->Un
                 val queue=rows("ingests")
                 documents=docs;notes=memory;jobs=queue;groups=folders
                 message=docs.size.toString()+" documents · "+memory.size+" memories"
-            }catch(e:CancellationException){throw e}
-            catch(_:Exception){
+            }catch(e:CancellationException){throw e} catch(_:Exception){
                 documents=emptyList();notes=emptyList();jobs=emptyList();groups=emptyMap()
                 message="Unavailable or change unconfirmed. Refresh before resubmitting."
             }finally{busy=false}
@@ -143,18 +152,34 @@ fun KnowledgePanel(api:NativeApi,workspace:String,foreground:Boolean,back:()->Un
         }
         item{
             Text("Private document",style=MaterialTheme.typography.titleLarge)
-            Row{ Checkbox(includeImages,{includeImages=it});Text("Recognize up to three embedded office PNGs, including potentially hidden text") }
-            Text("Send a PDF, PNG, DOCX, ODT, ODS, ODP, XLSX or PPTX up to 32 KiB to this workspace for extraction. Review for omissions. Formulas, formatting and presenter notes are excluded.")
-            OutlinedButton({picker.launch(previewFormats.keys.toTypedArray())},enabled=!busy&&content.isEmpty()){
+            val editable = !busy && pendingIngest == null
+            Row{ Checkbox(includeImages,{includeImages=it},enabled=editable);Text("Recognize up to three embedded office PNGs, including potentially hidden text") }
+            Text("Up to 32 KiB. UTF-8 text, Markdown, CSV and JSON stay on this device until ingestion. Office files, PDFs and PNGs go to the workspace for extraction. Review the draft before saving.")
+            OutlinedButton({picker.launch((previewFormats.keys + knowledgeTextTypes).toTypedArray())},enabled=editable&&content.isEmpty()){
                 Text("Choose file for text extraction")
             }
-            OutlinedTextField(title,{if(it.length<=160)title=it},enabled=!busy,label={Text("Document title")})
-            OutlinedTextField(content,{if(it.toByteArray().size<=32768)content=it},enabled=!busy,
-                maxLines=12,label={Text("Plain text · up to 32 KiB")})
-            Button({run("ingest")},enabled=!busy&&title.isNotBlank()&&content.isNotBlank()){Text("Queue private ingestion")}
+            OutlinedTextField(title,{if(it.length<=160)title=it},enabled=editable,label={Text("Document title")})
+            Text("Document format")
+            knowledgeTextTypes.chunked(2).forEach { formats ->
+                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    formats.forEach { type ->
+                        FilterChip(selected=media==type,onClick={media=type},enabled=editable,
+                            label={Text(when(type){"text/plain"->"Plain text";"text/markdown"->"Markdown";"text/csv"->"CSV";else->"JSON"})})
+                    }
+                }
+            }
+            OutlinedTextField(content,{if(it.toByteArray().size<=32768)content=it},enabled=editable,
+                maxLines=12,label={Text("Document content · up to 32 KiB")})
+            Button({run("ingest")},enabled=!busy&&title.isNotBlank()&&content.isNotBlank()){
+                Text(if(pendingIngest==null) "Queue private ingestion" else "Retry same document")
+            }
+            if(pendingIngest!=null){
+                Text("Unconfirmed request $pendingIngest. Check ingestion jobs before starting a new request.")
+                TextButton({pendingIngest=null},enabled=!busy){Text("Abandon retry and edit")}
+            }
             Text("Ingestion jobs",style=MaterialTheme.typography.titleMedium)
         }
-        items(jobs){row->Text(row.getString("state")+" · "+row.getString("document_id"))}
+        items(jobs){row->Text(row.getString("state")+" · "+row.getString("document_id")+" · request "+row.getString("id"))}
         item{Text("Documents",style=MaterialTheme.typography.titleLarge)}
         items(documents){row->
             val id=row.getString("id")

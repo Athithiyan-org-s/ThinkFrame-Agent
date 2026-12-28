@@ -80,32 +80,37 @@ def structured_text(media_type: str, content: str) -> tuple[str, bytes]:
     content = content.removeprefix("\ufeff")
     if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", content):
         raise ValueError("Invalid input")
+    # A long CSV header is repeated for every row and deeply nested JSON
+    # can expand during indentation. Stop as soon as the revision is full.
+    raw = bytearray()
+
+    def append(fragment: str) -> None:
+        encoded = fragment.encode("utf-8")
+        if len(raw) + len(encoded) > 32768:
+            raise ValueError("Normalized document too large")
+        raw.extend(encoded)
+
     if media_type == "text/csv":
         reader = csv.reader(io.StringIO(content, newline=""), strict=True)
         header = next(reader, [])
         if (not 1 <= len(header) <= 64 or len(set(header)) != len(header)
                 or any(not name.strip() for name in header)):
             raise ValueError("Invalid columns")
-        lines = []
         for number, row in enumerate(reader, 1):
             if number > 500 or len(row) != len(header):
                 raise ValueError("Invalid row")
-            lines.append(json.dumps(dict(zip(header, row)), ensure_ascii=False))
-        rendered = "\n".join(lines)
+            if number > 1:
+                append("\n")
+            append(json.dumps(dict(zip(header, row)), ensure_ascii=False))
     else:
-        def unique(pairs):
-            if len(dict(pairs)) != len(pairs):
-                raise ValueError("Duplicate key")
-            return dict(pairs)
+        from execution_json import decode_execution_json
 
-        value = json.loads(content, object_pairs_hook=unique)
+        value = decode_execution_json(content)
         if not isinstance(value, (list, dict)):
             raise ValueError("Expected an array or object")
-        rendered = json.dumps(value, allow_nan=False, ensure_ascii=False, indent=1)
-    raw = rendered.encode()
-    if len(raw) > 32768:
-        raise ValueError("Normalized document too large")
-    return "text/plain", raw
+        for fragment in json.JSONEncoder(ensure_ascii=False, allow_nan=False, indent=1).iterencode(value):
+            append(fragment)
+    return "text/plain", bytes(raw)
 
 
 def _office_tree(xml):

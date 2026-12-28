@@ -44,6 +44,8 @@ struct KnowledgeView: View {
     @State private var collection = ""
     @State private var title = ""
     @State private var content = ""
+    @State private var pendingIngest: UUID?
+    @State private var media = "text/plain"
     @State private var note = ""
     @State private var days = 30
     @State private var busy = false
@@ -75,34 +77,49 @@ struct KnowledgeView: View {
                 }
             }
             Section("Private document") {
-                Toggle("Recognize up to three embedded office PNGs, including potentially hidden text",isOn:$includeImages)
-                Text("Send a PDF, PNG, DOCX, ODT, ODS, ODP, XLSX or PPTX up to 32 KiB to this workspace for extraction. Review the text for omissions before saving. Formulas, formatting and presenter notes are excluded.")
+                Toggle("Recognize up to three embedded office PNGs, including potentially hidden text",isOn:$includeImages).disabled(pendingIngest != nil)
+                Text("Up to 32 KiB. UTF-8 text, Markdown, CSV and JSON stay on this device until ingestion. Office files, PDFs and PNGs go to the workspace for extraction. Review the draft before saving.")
                 Button("Choose file for text extraction"){choosingDocument=true}
-                    .disabled(!content.isEmpty || busy)
+                    .disabled(!content.isEmpty || busy || pendingIngest != nil)
                     .fileImporter(isPresented:$choosingDocument,allowedContentTypes:
-                        previewExtensions.compactMap{UTType(filenameExtension:$0)}) { result in
-                        guard !busy,content.isEmpty,let url=try? result.get() else{return}
+                        (previewExtensions + Array(knowledgeTextTypes.keys)).compactMap{UTType(filenameExtension:$0)}) { result in
+                        guard !busy,pendingIngest == nil,content.isEmpty,let url=try? result.get() else{return}
+                        let recognize=includeImages
+                        includeImages=false
                         busy=true;message=""
                         Task { @MainActor in
                             defer {busy=false}
                             do {
-                                let preview=try await api.documentPreview(workspace:workspace,file:url,includeImages:includeImages)
-                                guard content.isEmpty else {return}
-                                content=preview
+                                let draft=try await api.knowledgeDraft(workspace:workspace,file:url,includeImages:recognize)
+                                guard !Task.isCancelled,content.isEmpty else {return}
+                                content=draft.text
+                                media=draft.media
                                 if title.isEmpty {title=String(url.lastPathComponent.prefix(160))}
                                 message="Review and edit the extraction before queuing ingestion."
                             }catch{message="Unable to extract this file. Check the format, size and parser settings."}
                         }
                     }
-                TextField("Document title",text:$title)
-                TextField("Plain text",text:$content,axis:.vertical).lineLimit(3...12)
+                TextField("Document title",text:$title).disabled(pendingIngest != nil)
+                Picker("Document format",selection:$media) {
+                    Text("Plain text").tag("text/plain")
+                    Text("Markdown").tag("text/markdown")
+                    Text("CSV").tag("text/csv")
+                    Text("JSON").tag("application/json")
+                }.disabled(pendingIngest != nil)
+                TextField("Document content",text:$content,axis:.vertical).lineLimit(3...12).disabled(pendingIngest != nil)
                 Text("\(content.utf8.count) of 32,768 bytes")
-                Button("Queue private ingestion") { perform("ingest",UUID()) }
-                    .disabled(!(1...160).contains(title.count) || !(1...32768).contains(content.utf8.count))
+                Button(pendingIngest == nil ? "Queue private ingestion" : "Retry same document") {
+                    perform("ingest",pendingIngest ?? UUID())
+                }
+                .disabled(!(1...160).contains(title.count) || !(1...32768).contains(content.utf8.count))
+                if let pendingIngest {
+                    Text("Unconfirmed request "+pendingIngest.uuidString+". Check ingestion jobs before starting a new request.")
+                    Button("Abandon retry and edit") { self.pendingIngest = nil }
+                }
             }
             Section("Ingestion jobs") {
                 ForEach(jobs) { row in
-                    Text(row.state + " · " + row.document_id.uuidString).font(.caption)
+                    Text(row.state + " · " + row.document_id.uuidString + " · request " + row.id.uuidString).font(.caption)
                 }
             }
             Section("Documents") {
@@ -153,14 +170,17 @@ struct KnowledgeView: View {
                 results = hits; message = "\(hits.count) passages"; return
             case "ingest","reindex":
                 guard let id else { throw APIError.configuration }
-                let job = op=="ingest" ? id : UUID()
+                let job = op=="ingest" ? (pendingIngest ?? id) : UUID()
+                if op=="ingest" { pendingIngest=job }
                 var fields:[String:Any] = ["id":job.uuidString.lowercased()]
                 if op=="ingest" {
-                    fields.merge(["visibility":"private","title":title,"content":content,"media_type":"text/plain"]) { old,_ in old }
+                    fields.merge(["visibility":"private","title":title,"content":content,"media_type":media]) { old,_ in old }
                 } else { fields["document_id"] = id.uuidString.lowercased() }
                 let row = try await api.knowledge(Ingestion.self,workspace:workspace,operation:op,fields:fields)
                 guard row.id==job, op=="ingest" || row.document_id==id else { throw APIError.invalidResponse }
-                if op=="ingest" { content = ""; title = "" }
+                guard ["queued","running","succeeded","failed","cancelled","reconciliation_required"].contains(row.state)
+                    else { throw APIError.invalidResponse }
+                if op=="ingest" { pendingIngest=nil; content = ""; title = ""; media = "text/plain"; includeImages=false }
             case "remember":
                 _ = try await api.knowledge(UUID.self,workspace:workspace,operation:op,
                     fields:["content":note,"visibility":"private","retention_days":days])

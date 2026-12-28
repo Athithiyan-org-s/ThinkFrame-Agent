@@ -3067,3 +3067,14 @@ A forward migration corrects the empty-plan case in 20261216020400.
 PostgreSQL and PostgREST exercises with a synthetic model recovered
 the planner usage and a direct answer for invalid task identifiers,
 an empty proposal and malformed planner output without repeating calls.
+
+### 2026-12-28 · PR #90 · Reviewed imports and private ingestion retries
+
+In Progress · S2-03, S4-01, S7-01–04, S8-06 · AAI-06/08/09.
+Five editors use the existing knowledge command and input bounds. The
+Python renderer and Next.js clear prior sharing choices on replacement.
+Tauri, Android and SwiftUI carry the chosen media type and keep the
+pending request identity until confirmation or explicit abandonment.
+Local checks exercised UTF-8, malformed data, exact limits, repeated
+headers, deep JSON, mismatched confirmations and workspace changes.
+Native device and release acceptance remain open.

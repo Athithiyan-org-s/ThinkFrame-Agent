@@ -22,6 +22,7 @@ import javax.net.ssl.HttpsURLConnection
 
 class APIConflictException : Exception()
 
+val knowledgeTextTypes=listOf("text/plain","text/markdown","text/csv","application/json")
 val previewFormats=mapOf("image/png" to "png","application/pdf" to "pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document" to "docx",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" to "xlsx",
@@ -1318,21 +1319,43 @@ class NativeApi(context: Context) {
         }
     }
 
+    private fun documentBytes(resolver:android.content.ContentResolver,uri:android.net.Uri):ByteArray {
+        require(uri.scheme=="content")
+        val data=ByteArray(32769)
+        var count=0
+        checkNotNull(resolver.openInputStream(uri)).use { input ->
+            while(count<data.size){
+                val chunk=input.read(data,count,data.size-count)
+                if(chunk<0)break
+                require(chunk>0)
+                count+=chunk
+            }
+        }
+        require(count in 1..32768)
+        return data.copyOf(count)
+    }
+
+    suspend fun knowledgeDraft(workspace:String,resolver:android.content.ContentResolver,uri:android.net.Uri,
+                               includeImages:Boolean):Pair<String,String> = withContext(Dispatchers.IO) {
+        require(uri.scheme=="content")
+        val type=checkNotNull(resolver.getType(uri))
+        if(type in knowledgeTextTypes) {
+            val bytes=documentBytes(resolver,uri)
+            val text=bytes.decodeToString(throwOnInvalidSequence=true).removePrefix("\uFEFF")
+            require(text.isNotBlank() && '\u0000' !in text)
+            text to type
+        } else {
+            val kind=previewFormats.getValue(type)
+            documentPreview(workspace,kind,documentBytes(resolver,uri),
+                includeImages && kind in setOf("docx","odt","pptx")) to "text/plain"
+        }
+    }
+
     suspend fun documentPreview(workspace:String,resolver:android.content.ContentResolver,uri:android.net.Uri,includeImages:Boolean=false):String =
         withContext(Dispatchers.IO){
             require(uri.scheme=="content")
             val kind=previewFormats.getValue(checkNotNull(resolver.getType(uri)))
-            val data=ByteArray(32769)
-            var count=0
-            checkNotNull(resolver.openInputStream(uri)).use { input ->
-                while(count<data.size){
-                    val chunk=input.read(data,count,data.size-count)
-                    if(chunk<0)break
-                    require(chunk>0)
-                    count+=chunk
-                }
-            }
-            documentPreview(workspace,kind,data.copyOf(count),includeImages)
+            documentPreview(workspace,kind,documentBytes(resolver,uri),includeImages)
         }
 
     suspend fun documentPreview(workspace:String,kind:String,bytes:ByteArray,includeImages:Boolean=false):String = withContext(Dispatchers.IO) {

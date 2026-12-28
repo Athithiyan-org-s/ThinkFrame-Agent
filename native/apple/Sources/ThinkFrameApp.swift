@@ -116,7 +116,7 @@ struct WorkspaceView: View {
                 NavigationLink("Schedules") { Schedules(api:api,workspace:membership.id) }
                 NavigationLink("Agents and workflows") { Templates(api:api,workspace:membership.id) }
                 NavigationLink("Productivity studios") { Studios(api:api,workspace:membership.id) }
-                NavigationLink("Knowledge and memory") { KnowledgeView(api:api,workspace:membership.id) }
+                NavigationLink("Knowledge and memory") { KnowledgeView(api:api,workspace:membership.id).id(membership.id) }
                 NavigationLink("Integrations and connector activity") { ConnectorsView(api:api,membership:membership) }
                 NavigationLink("Managed training and retained jobs") { TrainingView(api:api,membership:membership) }
             }
