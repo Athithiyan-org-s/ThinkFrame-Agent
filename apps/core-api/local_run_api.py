@@ -179,7 +179,9 @@ def install_local_run_routes(app,credentials,authenticated_user,client,execute_d
                         return data
                     body = Submit(operation="submit", workspace_id=body.workspace_id, id=body.id,
                                   mode="team", prompt=prompt, max_output=512)
+                continuation = None
                 if isinstance(body, WorkflowObjective):
+                    continuation = body
                     if not workflows_enabled() or not tools_enabled():
                         raise HTTPException(404, "Workflow unavailable")
                     source = await rpc(upstream, headers, "read_tool_workflow", {
@@ -217,7 +219,15 @@ def install_local_run_routes(app,credentials,authenticated_user,client,execute_d
                         if not refs:
                             raise HTTPException(409, "No matching references")
                         await confirm_context(upstream, headers, body.workspace_id, docs, memories)
-                    if body.explicit_plan:
+                    if continuation is not None:
+                        # The workflow read supplied a preview. Rebind live dependencies
+                        # and the exact reviewed prompt in the enqueue transaction.
+                        data = bind(await rpc(upstream, headers, "submit_workflow_continuation", {
+                            **params, "p_workflow": str(continuation.workflow_id),
+                            "p_node": continuation.node, "p_objective": continuation.objective,
+                            "p_prompt": body.prompt, "p_consent": continuation.consent,
+                        }, LocalRun))
+                    elif body.explicit_plan:
                         data = bind(await rpc(upstream, headers, "submit_mixed_objective",
                             {**submission, "p_policy":body.policy.model_dump(), "p_refs":refs or None,
                              "p_plan":body.explicit_plan.model_dump(mode="json")}, LocalRun))

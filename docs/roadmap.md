@@ -1470,3 +1470,11 @@ matches. Python web offers an editable plan. Tauri, SwiftUI and Compose
 can prepare a private template draft. Review both queries before saving
 or running. A skipped or inaccessible search cannot trigger a fallback.
 Excerpts use the existing 240-character limit for all supported scripts.
+
+## 2026-12-28 · PR #90 · Workflow evidence at local admission
+
+In Progress · AAI-04, 06–09 · Phases 08, 12–14, 17, 21.
+Manual and scheduled objectives recheck knowledge behind both the selected
+input and its run conditions while queuing the local job. A changed or
+expired source blocks new dependent work. Unrelated branches and retained
+historical results stay available.

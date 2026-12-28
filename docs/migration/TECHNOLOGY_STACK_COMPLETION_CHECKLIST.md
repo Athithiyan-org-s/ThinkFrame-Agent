@@ -2965,3 +2965,13 @@ Core, the worker and Rust, including both fallback outcomes, Tamil text,
 checkpoint replay, expiry and stale lease denial. The released result
 matched the saved output. All 384 staged migrations replayed locally.
 Mobile syntax checks passed. Device acceptance and hosted rollout remain open.
+
+## 2026-12-28 · S2-03, S4-01, S5-01/02, S8-06 · Local workflow handoff
+
+In Progress. Migration 20261216020000 binds the reviewed manual prompt to
+the selected workflow result and checks input and condition dependencies
+in the same transaction as admission. The schedule dispatcher uses the same
+source checks and existing node_unavailable receipt. Local PostgreSQL and
+PostgREST runs covered racing confirmations, cross-actor denial, changed
+prompts, expiry, independent branches and single-use trigger dispatch.
+No hosted change or actual model inference was performed.
