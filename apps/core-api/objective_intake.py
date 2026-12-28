@@ -591,6 +591,7 @@ async def retrieve_candidates(upstream, headers, actor, body):
     provenance = {"method": discovery.method, "collection": discovery.collection,
                   "objective_id": str(body.id), "intake_version": discovery.version,
                   "query_digest": sha256(discovery.query.encode()).hexdigest()}
+    keyword_provenance = {**provenance, "method": "text"}
     if discovery.method == "text":
         name, params = await search_parameters(discovery.query, "text", discovery.collection)
     else:
@@ -620,13 +621,21 @@ async def retrieve_candidates(upstream, headers, actor, body):
         for hit, ref in zip(hits, refs.documents, strict=True):
             if hit.content != ref.content or hit.start_character != ref.start_character:
                 raise ValueError("Citation changed")
+            # Hybrid ranking is a full join. A row absent from the vector
+            # ranking has a null distance. Retain it only with independent
+            # keyword verification, even if other rows carry model evidence.
+            if discovery.method == "vector" and hit.distance is None:
+                raise ValueError("Missing distance for vector citation")
+            evidence = keyword_provenance if discovery.method == "hybrid" and hit.distance is None else provenance
             sources.append({"kind": "document", "id": str(hit.document_id), "version": hit.revision,
-                            "ordinal": hit.ordinal, "digest": ref.content_digest, "retrieval": provenance})
+                            "ordinal": hit.ordinal, "digest": ref.content_digest, "retrieval": evidence})
     await current()
     if sources:
         proof = await rpc(upstream, headers, "retain_objective_citations", {
             **scope, "p_version": discovery.version, "p_query": discovery.query,
-            "p_embedding": params.get("p_embedding"), "p_sources": sources}, dict)
+            "p_embedding": params.get("p_embedding") if any(
+                row["retrieval"]["method"] != "text" for row in sources
+            ) else None, "p_sources": sources}, dict)
         if (proof["workspace_id"], proof["actor_id"], proof["id"], proof["version"]) != (
                 str(body.workspace_id), str(actor), str(body.id), discovery.version):
             raise ValueError("Citation scope changed")

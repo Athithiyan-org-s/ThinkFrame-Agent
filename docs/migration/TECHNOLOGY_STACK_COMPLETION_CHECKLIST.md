@@ -3102,3 +3102,14 @@ matches, authorization, concurrent confirmation, rebuilds and retained
 keyword search using synthetic vectors. Next.js, compatibility and Tauri
 checks covered confirmation and incorrect receipts. Device builds and a
 live semantic model remain unverified. No hosted migrations were applied.
+
+### 2026-12-28 · PR #90 · Current objective index evidence
+
+In Progress · S2-03, S4-01, S8-06 · AAI-02–09.
+Core retains keyword-only hits in mixed rankings. PostgreSQL checks current
+worker scope, version, revision, evidence digest and pgvector bytes for
+semantic references. A local PostgreSQL and PostgREST simulation reproduced
+stale acceptance before the change and rejection afterward, including
+same-version replacement, new model revisions, explicit invalidation and
+vector drift. Synthetic embedding fixtures exercised the real publication
+and receipt RPCs. Operator model and multi-host acceptance are outstanding.

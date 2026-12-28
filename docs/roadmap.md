@@ -1604,3 +1604,13 @@ the document and keyword search. Confirmation binds the workspace, actor,
 revision and publication. A prior acknowledgement cannot invalidate a
 later rebuild. Missing or conflicting receipts require a fresh review.
 Requires forward migration 20261216020800. Broad invalidation is disabled.
+
+## 2026-12-28 · PR #90 · Objective citations after reindexing
+
+In Progress · AAI-02–09 · Phases 08, 10–14, 17, 19–21.
+Objective readiness, grouped retrieval and the citation ledger check the
+latest completed publication and the ordered vector bytes. A pending
+rebuild keeps the last valid publication available for existing citations.
+Invalidation or replacement requires a new semantic citation. Earlier
+receipts remain historical records. Hybrid results with no semantic hit
+must independently pass keyword matching. Requires 20261216020900.
