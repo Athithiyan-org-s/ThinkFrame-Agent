@@ -1718,3 +1718,12 @@ retry, stale searches and six fresh matches after two attachments.
 Python compatibility forms and the desktop build passed. Chromium exercised
 desktop and web handlers with simulated requests and React hooks. Full web
 suite and mobile device acceptance remain open for these changes.
+
+### PR #90 · Confirm delivery against the saved worker attempt
+
+In Progress · S2-03, S4-01, S8-06 · AAI-02/03/06–09.
+Core review links the current revision, execution outcome, step artifacts
+and publication receipt. The unmounted executor now observes that evidence,
+bounds polling and reads only saved source references. It cannot dispatch
+or publish. Local checks passed 112 targeted tests and four observer cases.
+Three report variants covered stale revisions and disputed outcomes.

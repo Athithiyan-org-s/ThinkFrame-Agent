@@ -32,7 +32,7 @@ from offline_api import rpc
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
-from typing import Literal, Optional
+from typing import Literal
 from uuid import UUID, uuid4
 
 import httpx
@@ -47,31 +47,9 @@ from objective_intake import ObjectiveRecord, read_objective as read_objective_r
 from model_router import ModelRouter
 from local_inference import LocalUnavailable
 from compute_optimizer import get_compute_optimizer
-from memory_system import search_memory_content as search_persistent_memory
-from mcp_tools import execute_mcp_tool, list_mcp_tools
-from aai_execution import (
-    TeamAllocator,
-    SequentialExecutor,
-    DelegationManager,
-    ToolIntegrationManager,
-    ObservabilityManager,
-    ExecutionFence,
-    ExecutionStep as AAIExecutionStep,
-    DelegationType,
-    StepStatus,
-    get_aai_execution_engine,
-)
-from aai_pipeline import (
-    AAIOrchestrator,
-    capability_granted,
-    validation_decision,
-    StructuredPlan,
-    PlanStatus,
-    DependencyGraph,
-    RootBudget,
-    get_aai_orchestrator,
-)
-from autonomous_executor_integrations import ExecutorIntegrations, get_executor_integrations
+from mcp_tools import list_mcp_tools
+from aai_pipeline import AAIOrchestrator, capability_granted, validation_decision
+from autonomous_executor_integrations import ExecutorIntegrations
 
 
 class ExecutionState(StrEnum):
@@ -153,6 +131,8 @@ class ExecutionRecord(BaseModel):
     state: ExecutionState
     current_step: ExecutionStep | None = None
     steps: list[ExecutionStepRecord] = Field(default_factory=list)
+    max_steps: int = Field(default=25, ge=1, le=100)
+    max_output_bytes: int = Field(default=65536, ge=1024, le=1048576)
     total_units: int = Field(default=0, ge=0)
     total_output_bytes: int = Field(default=0, ge=0)
     created_at: datetime
@@ -190,13 +170,6 @@ class AutonomousExecutor:
     def __init__(self):
         self._executions: dict[str, ExecutionRecord] = {}
         self._lock = asyncio.Lock()
-        # AAI execution components (lazy initialized)
-        self._team_allocator: TeamAllocator | None = None
-        self._sequential_executor: SequentialExecutor | None = None
-        self._delegation_manager: DelegationManager | None = None
-        self._tool_manager: ToolIntegrationManager | None = None
-        self._observability: ObservabilityManager | None = None
-        self._fence: ExecutionFence | None = None
 
     async def create_execution(
         self,
@@ -216,6 +189,7 @@ class AutonomousExecutor:
                 workspace_id=workspace_id,
                 actor_id=actor_id,
                 objective_id=command.objective_id,
+                max_steps=command.max_steps, max_output_bytes=command.max_output_bytes,
                 state=ExecutionState.pending,
                 current_step=None,
                 steps=[],
@@ -295,10 +269,12 @@ class AutonomousExecutor:
                 record.updated_at = datetime.now(timezone.utc)
                 return record
 
-            # Advancing a blocked run must never skip the gate that stopped it.
-            if record.state == ExecutionState.blocked and record.current_step not in (
-                ExecutionStep.evaluate_completion, ExecutionStep.correct_failure
-            ):
+            if record.state == ExecutionState.blocked:
+                return record
+            if len(record.steps) >= record.max_steps:
+                record.state = ExecutionState.blocked
+                record.updated_at = datetime.now(timezone.utc)
+                await self._persist_execution(context, record)
                 return record
 
             # Determine next step
@@ -322,7 +298,12 @@ class AutonomousExecutor:
                 step_record.result = result.get("result")
                 step_record.evidence = result.get("evidence")
                 step_units = result.get("units_consumed", 0)
-                step_output_bytes = result.get("output_bytes", 0)
+                step_output_bytes = len((result.get("final_output") or "").encode())
+                if record.total_output_bytes + step_output_bytes > record.max_output_bytes:
+                    step_output_bytes = 0
+                    step_record.result = "Output budget exceeded."
+                    step_record.evidence = {"error": "output_limit"}
+                    result = {"next_state": ExecutionState.blocked}
                 record.total_units += step_units
                 record.total_output_bytes += step_output_bytes
                 record.current_step = next_step
@@ -527,6 +508,8 @@ class AutonomousExecutor:
         """Determine the next execution step based on current state."""
         if current_step is None:
             return ExecutionStep.understand_objective
+        if state == ExecutionState.observing:
+            return ExecutionStep.observe_outcome
 
         step_order = [
             ExecutionStep.understand_objective,
@@ -592,24 +575,12 @@ class AutonomousExecutor:
             return await self._step_allocate_resources(record, workspace_id, actor_id, context)
         if step == ExecutionStep.select_specialists:
             return await self._step_select_specialists(record, workspace_id, actor_id, context)
-        if step == ExecutionStep.execute_action:
-            return await self._step_execute_action(record, workspace_id, actor_id, context)
-        if step == ExecutionStep.observe_outcome:
-            return await self._step_observe_outcome(record, workspace_id, actor_id, context)
-        if step == ExecutionStep.persist_evidence:
-            return await self._step_persist_evidence(record, workspace_id, actor_id, context)
-        if step == ExecutionStep.evaluate_completion:
-            return await self._step_evaluate_completion(record, workspace_id, actor_id, context)
-        if step == ExecutionStep.correct_failure:
-            return await self._step_correct_failure(record, workspace_id, actor_id, context)
-        if step == ExecutionStep.replan:
-            return await self._step_replan(record, workspace_id, actor_id, context)
-        if step == ExecutionStep.finalize:
-            return await self._step_finalize(record, workspace_id, actor_id, context)
-        if step == ExecutionStep.release_resources:
-            return await self._step_release_resources(record, workspace_id, actor_id, context)
-        if step == ExecutionStep.publish_results:
-            return await self._step_publish_results(record, workspace_id, actor_id, context)
+        if step in {
+            ExecutionStep.execute_action, ExecutionStep.observe_outcome, ExecutionStep.persist_evidence,
+            ExecutionStep.evaluate_completion, ExecutionStep.correct_failure, ExecutionStep.replan,
+            ExecutionStep.finalize, ExecutionStep.release_resources, ExecutionStep.publish_results,
+        }:
+            return await self._review_durable_outcome(step, record, workspace_id, actor_id, context)
 
         raise HTTPException(500, f"Unknown execution step: {step}")
 
@@ -655,16 +626,22 @@ class AutonomousExecutor:
                     "next_state": ExecutionState.blocked,
                 }
 
+            # Tool drafts must go through the existing confirmed queue. Reconcile
+            # its receipts without starting a second planner or executing tools here.
+            if any(item.get("operation") for item in (objective.intake or {}).get("deliverables", [])):
+                return {"result": "Checking the saved tool run.",
+                        "evidence": {"objective_id": objective.id, "objective_version": objective.version,
+                                     "understood": True, "execution_authorized": False},
+                        "units_consumed": 1, "output_bytes": 0, "next_state": ExecutionState.observing}
+
             return {
-                "result": f"Objective understood: {objective.objective_text[:200]}",
+                "result": "Read the retained objective.",
                 "evidence": {
                     "objective_id": str(objective.id),
                     "understood": True,
                     "step": "understand_objective",
-                    "objective_text": objective.objective_text,
                     "objective_version": objective.version,
                     "objective_state": objective.state,
-                    "intake": objective.intake,
                     "workspace_id": workspace_id,
                 },
                 "units_consumed": 1,
@@ -682,68 +659,35 @@ class AutonomousExecutor:
                 "next_state": ExecutionState.blocked,
             }
 
+    async def _current_objective(self, record, context):
+        if (not context or not record.objective_id or
+                (record.workspace_id, record.actor_id) != (str(context.workspace), str(context.actor))):
+            raise ValueError("Missing caller or objective")
+        source = next((item.evidence for item in reversed(record.steps)
+                       if item.step == ExecutionStep.understand_objective and item.evidence), {})
+        objective = await read_objective_record(
+            context.upstream, context.headers, context.actor, record.workspace_id, str(record.objective_id)
+        )
+        if (not objective or objective.id != source.get("objective_id")
+                or objective.version != source.get("objective_version")):
+            raise ValueError("Objective changed since review")
+        return objective
+
     async def _step_retrieve_context(
         self, record: ExecutionRecord, workspace_id: str, actor_id: str,
         context: ExecutionContext | None = None,
     ) -> dict:
-        """Step 2: Retrieve relevant authorized context from knowledge/memory.
-        
-        Integrates with:
-        - knowledge_api: search_knowledge_documents, match_knowledge_chunks (via RPC)
-        - knowledge_context: visible_context, documents_for_references (via FastAPI)
-        - memory_system: search_memory_content (via MemorySystem class)
-        - mcp_tools: execute_mcp_tool for knowledge_search tool
-        """
-        # Get objective text from previous step evidence
-        objective_text = ""
-        for step in reversed(record.steps):
-            if step.step == ExecutionStep.understand_objective and step.evidence:
-                objective_text = step.evidence.get("objective_text", "")
-                break
-        
-        context_results = []
-        
-        # Search persistent memory (available as standalone class)
-        try:
-            if objective_text:
-                memory_results = await search_persistent_memory(
-                    workspace_id=workspace_id,
-                    actor_id=actor_id,
-                    query=objective_text[:500],
-                    min_relevance=0.3,
-                    max_results=10,
-                )
-                context_results.extend([{"type": "memory", "content": m.content, "relevance": m.relevance_score} for m in memory_results])
-        except Exception:
-            pass  # Memory search may not be available
-        
-        # Search knowledge via MCP tools (available)
-        try:
-            if objective_text:
-                mcp_result = await execute_mcp_tool(
-                    tool_id="knowledge_search",
-                    arguments={"query": objective_text[:500], "method": "hybrid", "limit": 10},
-                    workspace_id=workspace_id,
-                    actor_id=actor_id,
-                )
-                if mcp_result.success and mcp_result.result:
-                    context_results.extend([{"type": "knowledge", "result": mcp_result.result}])
-        except Exception:
-            pass  # MCP tools may not be available
-        
-        context_summary = f"Retrieved {len(context_results)} context items from knowledge and memory"
+        """Review only references explicitly included in the saved revision."""
+        from objective_intake import Intake
+
+        objective = await self._current_objective(record, context)
+        sources = Intake.model_validate(objective.intake).sources
         return {
-            "result": context_summary,
-            "evidence": {
-                "workspace_id": workspace_id,
-                "actor_id": actor_id,
-                "step": "retrieve_context",
-                "context_available": len(context_results) > 0,
-                "context_count": len(context_results),
-                "context_items": context_results[:5],
-            },
-            "units_consumed": 1,
-            "output_bytes": 0,
+            "result": f"Reviewed {len(sources)} saved source references.",
+            "evidence": {"step": "retrieve_context", "context_count": len(sources),
+                         "references": [{"id": str(item.id), "kind": item.kind, "digest": item.digest}
+                                        for item in sources]},
+            "units_consumed": 1, "output_bytes": 0,
             "next_state": ExecutionState.discovering_capabilities,
         }
 
@@ -1064,16 +1008,8 @@ class AutonomousExecutor:
                     "next_state": ExecutionState.blocked,
                 }
             
-            # Get objective text for model routing
-            objective_text = ""
-            for step in reversed(record.steps):
-                if step.step == ExecutionStep.understand_objective and step.evidence:
-                    objective_text = step.evidence.get("objective_text", "")
-                    break
-            
-            if context is None or not objective_text:
-                raise ValueError("Missing caller or objective")
-            selection = await _resident_preview(context, objective_text)
+            objective = await self._current_objective(record, context)
+            selection = await _resident_preview(context, objective.objective_text)
             return {
                 "result": "Live local deployment identified. Dispatch must reserve resources.",
                 "evidence": {"workspace_id": workspace_id, "actor_id": actor_id,
@@ -1122,485 +1058,41 @@ class AutonomousExecutor:
                 "evidence": evidence, "units_consumed": 1, "output_bytes": 0,
                 "next_state": ExecutionState.allocating if valid else ExecutionState.blocked}
 
-    async def _step_execute_action(
-        self, record: ExecutionRecord, workspace_id: str, actor_id: str,
-        context: ExecutionContext | None = None,
-    ) -> dict:
-        """Step 9: Execute the next authorized action via tool execution.
+    async def _review_durable_outcome(self, step, record, workspace_id, actor_id, context):
+        """Only the durable worker dispatches and releases tools. Review never retries a write."""
+        from objective_tools import ReviewTools, tool_controls
 
-        Executes the plan's next action through the MCP tool server, which
-        enforces tool registration, capability negotiation and the approval
-        gate before any isolated execution. The action identity comes from the
-        constructed plan; it is never invented here.
-        """
-        try:
-            plan_id = None
-            capability = None
-            tool_args = {}
-            for step in record.steps:
-                if step.step == ExecutionStep.construct_plan and step.evidence:
-                    plan_id = step.evidence.get("plan_id")
-                if step.step == ExecutionStep.execute_action and step.evidence:
-                    capability = step.evidence.get("capability") or capability
-                    tool_args = step.evidence.get("arguments") or tool_args
+        def report(message, state=ExecutionState.blocked, **evidence):
+            return {"result": message, "units_consumed": 1, "output_bytes": 0,
+                    "next_state": state, "final_output": message if state == ExecutionState.completed else None,
+                    "evidence": {"step": step.value, "execution_authorized": False, **evidence}}
 
-            if not plan_id:
-                return {
-                    "result": "No plan to execute actions for.",
-                    "evidence": {
-                        "workspace_id": workspace_id,
-                        "actor_id": actor_id,
-                        "step": "execute_action",
-                        "action_executed": False,
-                        "error": "no_plan",
-                    },
-                    "units_consumed": 1,
-                    "output_bytes": 0,
-                    "next_state": ExecutionState.blocked,
-                }
-
-            if not capability:
-                return {
-                    "result": "Plan does not specify an action capability to execute.",
-                    "evidence": {
-                        "workspace_id": workspace_id,
-                        "actor_id": actor_id,
-                        "step": "execute_action",
-                        "action_executed": False,
-                        "error": "no_capability",
-                    },
-                    "units_consumed": 1,
-                    "output_bytes": 0,
-                    "next_state": ExecutionState.blocked,
-                }
-
-            try:
-                mcp_result = await execute_mcp_tool(
-                    tool_id=capability,
-                    arguments=tool_args,
-                    workspace_id=workspace_id,
-                    actor_id=actor_id,
-                )
-                if mcp_result.success:
-                    output_bytes = len(str(mcp_result.result).encode("utf-8"))
-                    return {
-                        "result": f"Executed {capability} successfully via MCP.",
-                        "evidence": {
-                            "workspace_id": workspace_id,
-                            "actor_id": actor_id,
-                            "step": "execute_action",
-                            "action_executed": True,
-                            "capability": capability,
-                            "arguments": tool_args,
-                            "result": mcp_result.result,
-                        },
-                        "units_consumed": 1,
-                        "output_bytes": output_bytes,
-                        "next_state": ExecutionState.observing,
-                    }
-                return {
-                    "result": f"MCP tool execution failed: {mcp_result.error}",
-                    "evidence": {
-                        "workspace_id": workspace_id,
-                        "actor_id": actor_id,
-                        "step": "execute_action",
-                        "action_executed": False,
-                        "capability": capability,
-                        "error": mcp_result.error,
-                    },
-                    "units_consumed": 1,
-                    "output_bytes": 0,
-                    "next_state": ExecutionState.correcting,
-                }
-            except Exception as tool_exc:
-                return {
-                    "result": f"Tool execution failed: {str(tool_exc)}",
-                    "evidence": {
-                        "workspace_id": workspace_id,
-                        "actor_id": actor_id,
-                        "step": "execute_action",
-                        "action_executed": False,
-                        "capability": capability,
-                        "error": str(tool_exc),
-                    },
-                    "units_consumed": 1,
-                    "output_bytes": 0,
-                    "next_state": ExecutionState.correcting,
-                }
-        except Exception as exc:
-            return {
-                "result": f"Action execution error: {str(exc)}",
-                "evidence": {
-                    "workspace_id": workspace_id,
-                    "actor_id": actor_id,
-                    "step": "execute_action",
-                    "action_executed": False,
-                    "error": str(exc),
-                },
-                "units_consumed": 1,
-                "output_bytes": 0,
-                "next_state": ExecutionState.blocked,
-            }
-
-    async def _step_observe_outcome(
-        self, record: ExecutionRecord, workspace_id: str, actor_id: str,
-        context: ExecutionContext | None = None,
-    ) -> dict:
-        """Step 10: Observe actual outcomes from the executed action.
-        
-        Now integrates with AAI ObservabilityManager for structured observation.
-        """
-        # Get the result from the execute_action step
-        last_result = None
-        execute_action_evidence = None
-        for step in reversed(record.steps):
-            if step.step == ExecutionStep.execute_action and step.result:
-                last_result = step.result
-                execute_action_evidence = step.evidence
-                break
-        
-        outcome_observed = last_result is not None and "successfully" in last_result
-        
-        # Use AAI ObservabilityManager for structured observation
-        observation = {
-            "outcome_observed": outcome_observed,
-            "last_action_result": last_result,
-            "execution_evidence": execute_action_evidence,
-        }
-        
-        # In real implementation, would use ObservabilityManager.observe_step()
-        # For now, return the observation
-        return {
-            "result": "Outcome observed from previous action execution." if outcome_observed else "No successful action to observe.",
-            "evidence": {
-                "workspace_id": workspace_id,
-                "actor_id": actor_id,
-                "step": "observe_outcome",
-                "observation": observation,
-            },
-            "units_consumed": 1,
-            "output_bytes": 0,
-            "next_state": ExecutionState.evaluating,
-        }
-
-    async def _step_persist_evidence(
-        self, record: ExecutionRecord, workspace_id: str, actor_id: str,
-        context: ExecutionContext | None = None,
-    ) -> dict:
-        """Step 11: Persist execution evidence for audit and replay."""
-        # The execution record itself is the persisted evidence
-        # In a real implementation, this would write to the database
-        # For now, we just confirm the evidence is captured in the record
-        
-        evidence_count = len([s for s in record.steps if s.evidence])
-        
-        return {
-            "result": f"Execution evidence persisted for {evidence_count} steps.",
-            "evidence": {
-                "workspace_id": workspace_id,
-                "actor_id": actor_id,
-                "step": "persist_evidence",
-                "evidence_persisted": True,
-                "steps_with_evidence": evidence_count,
-                "total_steps": len(record.steps),
-            },
-            "units_consumed": 1,
-            "output_bytes": 0,
-            "next_state": ExecutionState.evaluating,
-        }
-
-    async def _step_evaluate_completion(
-        self, record: ExecutionRecord, workspace_id: str, actor_id: str,
-        context: ExecutionContext | None = None,
-    ) -> dict:
-        """Step 12: Evaluate completion criteria - is the objective complete?
-        
-        Now integrates with AAI ObservabilityManager for structured evaluation.
-        """
-        try:
-            # Get objective from first step
-            objective_text = ""
-            for step in record.steps:
-                if step.step == ExecutionStep.understand_objective and step.evidence:
-                    objective_text = step.evidence.get("objective_text", "")
-                    break
-            
-            # Get plan
-            plan_id = None
-            for step in record.steps:
-                if step.step == ExecutionStep.construct_plan and step.evidence:
-                    plan_id = step.evidence.get("plan_id")
-                    break
-            
-            # Check if all plan steps have been executed
-            # Note: read_objective_plan doesn't exist as standalone function.
-            # Plan data would be retrieved via objective_planning RPC or FastAPI.
-            # For now, use executed steps from evidence
-            plan_steps = []  # Would come from actual plan
-            executed_step_names = set()
-            
-            for step in record.steps:
-                if step.step == ExecutionStep.execute_action and step.evidence:
-                    cap = step.evidence.get("capability")
-                    if cap:
-                        executed_step_names.add(cap)
-            
-            # Simple completion check: at least one successful action
-            # In reality, this would use an LLM to evaluate if objective is met
-            all_steps_executed = len(executed_step_names) >= len(plan_steps) if plan_steps else False
-            
-            # For now, consider complete if we've executed at least one action successfully
-            has_successful_actions = any(
-                s.step == ExecutionStep.execute_action and s.result and "successfully" in s.result
-                for s in record.steps
-            )
-            
-            complete = all_steps_executed and has_successful_actions
-            
-            # Use AAI ObservabilityManager for structured evaluation
-            evaluation = {
-                "complete": complete,
-                "executed_actions": len(executed_step_names),
-                "planned_actions": len(plan_steps),
-                "has_successful_actions": has_successful_actions,
-            }
-            
-            # In real implementation, would use ObservabilityManager.evaluate_completion()
-            # For now, return the evaluation
-            return {
-                "result": "Objective complete." if complete else "Objective not yet complete.",
-                "evidence": {
-                    "workspace_id": workspace_id,
-                    "actor_id": actor_id,
-                    "step": "evaluate_completion",
-                    "evaluation": evaluation,
-                    "complete": complete,
-                },
-                "units_consumed": 1,
-                "output_bytes": 0,
-                "next_state": ExecutionState.finalizing if complete else ExecutionState.correcting,
-                "final_output": "Objective completed successfully." if complete else None,
-            }
-        except Exception as exc:
-            return {
-                "result": f"Completion evaluation error: {str(exc)}",
-                "evidence": {
-                    "workspace_id": workspace_id,
-                    "actor_id": actor_id,
-                    "step": "evaluate_completion",
-                    "complete": False,
-                    "error": str(exc),
-                },
-                "units_consumed": 1,
-                "output_bytes": 0,
-                "next_state": ExecutionState.correcting,
-            }
-
-    async def _step_correct_failure(
-        self, record: ExecutionRecord, workspace_id: str, actor_id: str,
-        context: ExecutionContext | None = None,
-    ) -> dict:
-        """Step 13: Correct recoverable failures."""
-        # Find the failed step
-        failed_step = None
-        for step in reversed(record.steps):
-            if step.error:
-                failed_step = step
-                break
-        
-        if not failed_step:
-            return {
-                "result": "No failure to correct.",
-                "evidence": {
-                    "workspace_id": workspace_id,
-                    "actor_id": actor_id,
-                    "step": "correct_failure",
-                    "corrected": False,
-                    "error": "no_failure",
-                },
-                "units_consumed": 1,
-                "output_bytes": 0,
-                "next_state": ExecutionState.replanning,
-            }
-        
-        # Try to correct based on the failure type
-        error = failed_step.error
-        corrected = False
-        correction_details = ""
-        
-        if "not approved" in error.lower():
-            correction_details = "Requesting alternative tool or human approval"
-        elif "not found" in error.lower():
-            correction_details = "Attempting to find alternative capability"
-        elif "timeout" in error.lower():
-            correction_details = "Retrying with extended timeout"
-        else:
-            correction_details = "Attempting generic retry"
-        
-        # Mark as corrected for now (in reality would implement specific corrections)
-        corrected = True
-        
-        return {
-            "result": f"Failure corrected: {correction_details}",
-            "evidence": {
-                "workspace_id": workspace_id,
-                "actor_id": actor_id,
-                "step": "correct_failure",
-                "corrected": corrected,
-                "failed_step": failed_step.step,
-                "original_error": error,
-                "correction": correction_details,
-            },
-            "units_consumed": 1,
-            "output_bytes": 0,
-            "next_state": ExecutionState.replanning,
-        }
-
-    async def _step_replan(
-        self, record: ExecutionRecord, workspace_id: str, actor_id: str,
-        context: ExecutionContext | None = None,
-    ) -> dict:
-        """Step 14: Replan when necessary based on new evidence or failures.
-
-        Records a concrete replan trigger with the failed steps and current
-        evidence, and persists it through the AAI execution ``record_replan_trigger``
-        RPC when caller context is available. Bounded by the execution step
-        budget to prevent infinite replanning.
-        """
-        objective_text = ""
-        objective_id = None
-        for step in record.steps:
-            if step.step == ExecutionStep.understand_objective and step.evidence:
-                objective_text = step.evidence.get("objective_text", "")
-                objective_id = step.evidence.get("objective_id")
-
-        plan_id = None
-        for step in record.steps:
-            if step.step == ExecutionStep.construct_plan and step.evidence:
-                plan_id = step.evidence.get("plan_id")
-
-        failed_steps = [str(s.step) for s in record.steps if s.error]
-        failed_errors = [s.error for s in record.steps if s.error]
-
-        trigger_recorded = True
-        persistence = "not_attempted"
-        if context is not None:
-            try:
-                integrations = ExecutorIntegrations(
-                    context.upstream, context.headers, context.workspace, context.actor
-                )
-                await integrations.record_replan_trigger(
-                    plan_id=str(plan_id) if plan_id else None,
-                    trigger_type="failure" if failed_steps else "recovery",
-                    failed_step_id=failed_steps[-1] if failed_steps else None,
-                    reason="; ".join(failed_errors)[:500] or "replan requested",
-                    context={"objective_id": objective_id, "failed_steps": failed_steps},
-                )
-                persistence = "recorded"
-            except Exception as exc:
-                persistence = f"unavailable: {str(exc)}"
-
-        return {
-            "result": f"Replan recorded. Failed steps: {failed_steps}",
-            "evidence": {
-                "workspace_id": workspace_id,
-                "actor_id": actor_id,
-                "step": "replan",
-                "replanned": trigger_recorded,
-                "previous_plan_id": plan_id,
-                "objective_id": objective_id,
-                "failed_steps": failed_steps,
-                "failed_errors": failed_errors,
-                "persistence": persistence,
-            },
-            "units_consumed": 1,
-            "output_bytes": 0,
-            "next_state": ExecutionState.validating,
-        }
-
-    async def _step_finalize(
-        self, record: ExecutionRecord, workspace_id: str, actor_id: str,
-        context: ExecutionContext | None = None,
-    ) -> dict:
-        """Step 16: Produce final deliverables."""
-        # Collect all results from execution steps
-        deliverables = []
-        for step in record.steps:
-            if step.evidence and step.evidence.get("result"):
-                deliverables.append({
-                    "step": step.step,
-                    "result": step.evidence.get("result"),
-                })
-        
-        final_output = f"Execution completed with {len(deliverables)} deliverables produced."
-        
-        return {
-            "result": final_output,
-            "evidence": {
-                "workspace_id": workspace_id,
-                "actor_id": actor_id,
-                "step": "finalize",
-                "finalized": True,
-                "deliverables": deliverables,
-            },
-            "units_consumed": 1,
-            "output_bytes": len(final_output.encode('utf-8')),
-            "next_state": ExecutionState.releasing,
-            "final_output": final_output,
-        }
-
-    async def _step_release_resources(
-        self, record: ExecutionRecord, workspace_id: str, actor_id: str,
-        context: ExecutionContext | None = None,
-    ) -> dict:
-        """Step 17: Release allocated resources."""
-        # In a real implementation, this would release GPU/CPU allocations
-        # For now, we just note that resources are released
-        
-        return {
-            "result": "All allocated resources released.",
-            "evidence": {
-                "workspace_id": workspace_id,
-                "actor_id": actor_id,
-                "step": "release_resources",
-                "resources_released": True,
-            },
-            "units_consumed": 1,
-            "output_bytes": 0,
-            "next_state": ExecutionState.publishing,
-        }
-
-    async def _step_publish_results(
-        self, record: ExecutionRecord, workspace_id: str, actor_id: str,
-        context: ExecutionContext | None = None,
-    ) -> dict:
-        """Step 18: Publish authorized results."""
-        # Collect final deliverables
-        deliverables = []
-        for step in record.steps:
-            if step.evidence and step.evidence.get("result"):
-                deliverables.append({
-                    "step": step.step,
-                    "result": step.evidence.get("result"),
-                })
-        
-        final_output = record.final_output or f"Execution completed with {len(deliverables)} deliverables."
-        
-        return {
-            "result": f"Results published: {final_output}",
-            "evidence": {
-                "workspace_id": workspace_id,
-                "actor_id": actor_id,
-                "step": "publish_results",
-                "published": True,
-                "final_output": final_output,
-                "deliverables_count": len(deliverables),
-            },
-            "units_consumed": 1,
-            "output_bytes": len(final_output.encode('utf-8')),
-            "next_state": ExecutionState.completed,
-            "final_output": final_output,
-        }
+        source = next((item.evidence for item in reversed(record.steps)
+                       if item.step == ExecutionStep.understand_objective and item.evidence), {})
+        if (not context or not record.objective_id or source.get("understood") is not True
+                or source.get("objective_id") != str(record.objective_id)
+                or (workspace_id, actor_id) != (record.workspace_id, record.actor_id)
+                or (workspace_id, actor_id) != (str(context.workspace), str(context.actor))):
+            return report("Read the current objective before reviewing its outcome.")
+        command = ReviewTools(workspace_id=context.workspace, id=record.objective_id,
+                              operation="review_tools", version=source["objective_version"])
+        view = await tool_controls(context.upstream, context.headers, context.actor, command)
+        review = view["tool_review"]
+        if review.get("live"):
+            return report("Waiting for the reviewed worker attempt.", ExecutionState.observing,
+                          run_id=review["run_id"])
+        delivery = review.get("delivery")
+        if not delivery:
+            return report("No confirmed result for this revision. Review the saved tool run.")
+        if not delivery["required_complete"]:
+            recovery = review.get("remaining") or {}
+            return report("Required work is incomplete. Review the saved recovery options.",
+                          delivery=delivery, recovery_draft=recovery.get("draft"))
+        if not delivery["published"]:
+            return report("Required work is complete. Review the draft before publishing.",
+                          delivery=delivery)
+        return report("Publication confirmed for artifact " + delivery["artifact_id"] + ".",
+                      ExecutionState.completed, delivery=delivery)
 
 
 _executor: AutonomousExecutor | None = None

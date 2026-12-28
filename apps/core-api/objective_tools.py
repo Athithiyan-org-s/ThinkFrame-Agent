@@ -583,6 +583,32 @@ def permission_review(steps, active, deadline):
     return notes
 
 
+def delivery_evidence(snapshot, results, version):
+    """Summarize one confirmed attempt without exporting inputs or draft content."""
+    activity = snapshot.activity
+    request = snapshot.request or {}
+    if (not activity or activity.version != version or not results or not results.final
+            or not results.linked or publication_blocker(snapshot)
+            or request.get("job_state") != "succeeded" or request.get("execution_status") != "executed"
+            or snapshot.dispatch_markers != snapshot.recorded_steps
+            or snapshot.id != results.final.objective_id or activity.plan_id != results.final.plan_id
+            or results.final.objective_version != version
+            or set(results.linked) != {step.id for step in activity.steps}):
+        return None
+    required = [step for step in activity.steps if step.required]
+    complete = bool(required) and all(step.status == "completed" for step in required)
+    final = results.final
+    published = (complete and final.status == "published" and final.published_at is not None
+                 and final.publication_receipt_digest == final.expected_receipt())
+    return {"job_id": str(activity.job_id), "plan_id": str(activity.plan_id),
+            "attempt": activity.attempt, "objective_version": version,
+            "required_complete": complete, "all_complete": request["execution_success"],
+            "recorded": len(results.linked), "required": len(required),
+            "completed": sum(step.status == "completed" for step in activity.steps),
+            "artifact_id": str(final.id), "digest": final.content_digest,
+            "published": published, "publication_receipt": final.publication_receipt_digest if published else None}
+
+
 async def tool_controls(upstream, headers, actor, command):
     from objective_intake import Intake, project, tool_run_blocker
 
@@ -751,6 +777,8 @@ async def tool_controls(upstream, headers, actor, command):
             try:
                 results = await reviewed_results(upstream, headers, actor, command, snapshot, steps)
                 controls["results"] = results.outputs
+                if delivery := delivery_evidence(snapshot, results, command.version):
+                    controls["delivery"] = delivery
                 if command.operation in ("review_tools", "save_tool_result") and remaining and remaining.get("draft"):
                     try:
                         async with asyncio.timeout(4):
