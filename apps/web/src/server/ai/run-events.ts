@@ -2,7 +2,7 @@ import 'server-only';
 import { z } from 'zod';
 import { createSupabaseServerClient } from '@/server/supabase/server';
 import { privateCoreOrigin } from '@/server/python-core';
-import { runFrames } from '@/lib/run-events';
+import { ConnectionLost, runFrames } from '@/lib/run-events';
 
 const scope = z
   .object({ workspace_id: z.string().uuid(), id: z.string().uuid() })
@@ -95,13 +95,17 @@ export async function relayRunEvents<
           } else if (frame.kind === 'heartbeat') message = ': heartbeat\n\n';
           else message = 'event: ' + frame.kind + '\ndata: {}\n\n';
           controller.enqueue(encoder.encode(message));
-        } catch {
+        } catch (cause) {
           closed = true;
           abort.abort();
           await frames.return(undefined).catch(() => undefined);
           try {
             controller.enqueue(
-              encoder.encode('event: unavailable\ndata: {}\n\n'),
+              encoder.encode(
+                cause instanceof ConnectionLost
+                  ? 'event: reconnect\ndata: {}\n\n'
+                  : 'event: unavailable\ndata: {}\n\n',
+              ),
             );
             controller.close();
           } catch {

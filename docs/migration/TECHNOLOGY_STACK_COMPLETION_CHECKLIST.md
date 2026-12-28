@@ -3296,3 +3296,12 @@ resending commands. It checks thread identity, rejects duplicate JSON fields
 and incomplete frames, and keeps completed runs from reverting to active.
 TypeScript and 14 local stream/reconnect cases passed. The web suite passed
 402 tests with 16 skipped. The fixture-only environment gate is unchanged.
+
+### PR #90 · Recover interrupted authenticated run reads
+
+In Progress · S2-05/07, S3-04 · AAI-07/08/09.
+Local and Gemini snapshots use the shared duplicate-field guard before
+JSON decoding. Transport failures trigger bounded read retries. Access
+denials and mismatched identities stop the watch. TypeScript, 12 fixture
+checks, nine offline stream checks and 402 web tests passed with 16 skipped.
+No provider was contacted.

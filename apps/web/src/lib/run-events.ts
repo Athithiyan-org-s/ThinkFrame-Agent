@@ -1,3 +1,7 @@
+import { checkJsonFields } from './json-fields';
+
+export class ConnectionLost extends Error {}
+
 // Read-only, bounded SSE transport. Python owns all domain and release policy.
 export type RunFrame =
   | { kind: 'snapshot'; data: unknown }
@@ -18,7 +22,9 @@ export async function* runFrames(response: Response): AsyncGenerator<RunFrame> {
   let total = 0;
   try {
     while (true) {
-      const next = await reader.read();
+      const next = await reader.read().catch(() => {
+        throw new ConnectionLost();
+      });
       if (next.done) {
         pending += decoder.decode();
         if (pending !== '') throw new Error('Incomplete run frame');
@@ -44,10 +50,9 @@ export async function* runFrames(response: Response): AsyncGenerator<RunFrame> {
           yield { kind: 'unavailable' };
           return;
         } else if (frame.startsWith('data: ') && !frame.includes('\n')) {
-          yield {
-            kind: 'snapshot',
-            data: JSON.parse(frame.slice(6)) as unknown,
-          };
+          const raw = frame.slice(6);
+          checkJsonFields(raw);
+          yield { kind: 'snapshot', data: JSON.parse(raw) as unknown };
         } else throw new Error('Unexpected run frame');
       }
       if (pending.length > 256 * 1024) throw new Error('Run frame bound');
@@ -72,28 +77,58 @@ export async function watchRun<
     workspace_id: workspaceId,
     id: initial.id,
   });
-  const response = await fetch(path + '?' + query, {
-    credentials: 'same-origin',
-    cache: 'no-store',
-    redirect: 'error',
-    headers: { Accept: 'text/event-stream' },
-    signal,
-  });
-  let seen = false;
-  for await (const frame of runFrames(response)) {
-    if (signal.aborted) return;
-    if (frame.kind === 'unavailable') throw new Error('Run access unavailable');
-    if (frame.kind === 'snapshot') {
-      const row = parse(frame.data);
-      if (
-        row.id !== initial.id ||
-        row.workspace_id !== workspaceId.toLowerCase() ||
-        row.actor_id !== initial.actor_id
-      )
-        throw new Error('Run scope changed');
-      seen = true;
-      update(row);
+  // Each retry is a new authenticated snapshot read. Never retry a scope,
+  // schema or release denial, or replay the command that created the run.
+  for (let attempt = 0; !signal.aborted; attempt++) {
+    try {
+      await read();
+      return;
+    } catch (cause) {
+      if (signal.aborted) return;
+      if (!(cause instanceof ConnectionLost) || attempt >= 3) throw cause;
+      await new Promise<void>((resolve) => {
+        function finish() {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', finish);
+          resolve();
+        }
+        const timer = setTimeout(finish, 1000 * 2 ** attempt);
+        signal.addEventListener('abort', finish, { once: true });
+      });
     }
   }
-  if (!seen && !signal.aborted) throw new Error('Missing run snapshot');
+
+  async function read() {
+    const response = await fetch(path + '?' + query, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      redirect: 'error',
+      headers: { Accept: 'text/event-stream' },
+      signal,
+    }).catch(() => {
+      throw new ConnectionLost();
+    });
+    if ([408, 429, 502, 503, 504].includes(response.status)) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new ConnectionLost();
+    }
+    let seen = false;
+    for await (const frame of runFrames(response)) {
+      if (signal.aborted) return;
+      if (frame.kind === 'unavailable')
+        throw new Error('Run access unavailable');
+      if (frame.kind === 'snapshot') {
+        const row = parse(frame.data);
+        if (
+          row.id !== initial.id ||
+          row.workspace_id !== workspaceId.toLowerCase() ||
+          row.actor_id !== initial.actor_id
+        )
+          throw new Error('Run scope changed');
+        seen = true;
+        update(row);
+      }
+    }
+    if (!seen && !signal.aborted) throw new ConnectionLost();
+  }
 }
