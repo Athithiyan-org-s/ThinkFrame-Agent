@@ -11,7 +11,7 @@ export function SourceReferences({ lines }: { lines?: string[] }) {
   </details>;
 }
 
-type Source = { retrieval?: object; kind: string; id: string; version: string; digest: string; ordinal?: number };
+type Source = { retrieval?: { method: string; receipt_id: string; objective_id: string; intake_version: number }; kind: string; id: string; version: string; digest: string; ordinal?: number };
 type EvidenceReview = {
   sources: { label: string; selected: string }[];
   targets: { id: string; label: string }[];
@@ -150,7 +150,7 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
   const [instructions, setInstructions] = useState('');
   const [contract, setContract] = useState<string>();
   const [revisionText, setRevisionText] = useState<string>();
-  const [source, setSource] = useState({ kind: 'document', id: '', version: '', digest: '', ordinal: '' });
+  const [source, setSource] = useState<Omit<Source, 'ordinal'> & { ordinal: string }>({ kind: 'document', id: '', version: '', digest: '', ordinal: '' });
   const [query, setQuery] = useState('');
   const [collection, setCollection] = useState('');
   const [method, setMethod] = useState('text');
@@ -169,6 +169,12 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
   const [busy, setBusy] = useState(false);
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
+  useEffect(() => {
+    setQuery('');
+    setCollection('');
+    setMethod('text');
+    setOptions([]);
+  }, [id, workspace]);
 
   async function send(operation: string, extra: Record<string, unknown> = {}, target = id) {
     if (pending.current || !uuid.test(target)) return;
@@ -222,7 +228,13 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
         result = await call('read');
       }
       if (controller.signal.aborted) return;
-      if (operation === 'source_options') setOptions(result.sources);
+      if (operation === 'source_options') {
+        if (result.actor_id !== view?.actor_id || !Array.isArray(result.sources)) throw Error();
+        if (extra.discovery && (result.version !== view?.version || result.sources.length > 6 ||
+            result.sources.some((item: Source) => item.kind !== 'document' || !item.retrieval?.receipt_id ||
+              item.retrieval.objective_id !== target || item.retrieval.intake_version !== result.version))) throw Error();
+        setOptions(result.sources);
+      }
       else if (operation === 'launch' || operation === 'launch_preview') {
         // A revision or a new proposal may have superseded the reviewed
         // route while it was being measured. Never replay the mutation.
@@ -266,9 +278,14 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
       }
       setNotice(reviewConflict
         ? 'Action unconfirmed. Check the refreshed run, permissions and saved results before taking another action.'
-        : '');
+        : operation === 'source_options' && !result.sources.length ? 'No new matching sources.' : '');
     } catch {
       if (!controller.signal.aborted) {
+        if (operation === 'source_options') {
+          setOptions([]);
+          setNotice('Source search unavailable. Check the current objective before trying again.');
+          return;
+        }
         setView(undefined);
         setProposals([]);
         setEvaluations([]);
@@ -661,15 +678,18 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
         </details>
         <label>Revised instructions<textarea maxLength={2400} value={revisionText ?? open.intake.instructions}
           onChange={(event) => setRevisionText(event.target.value)} disabled={busy} /></label>
-        <label>Source type<select disabled={busy} value={source.kind} onChange={(event) => setSource({ ...source, kind: event.target.value })}>
+        <label>Source type<select disabled={busy || !!source.retrieval} value={source.kind} onChange={(event) => setSource({ ...source, kind: event.target.value })}>
           <option value="document">Document chunk</option><option value="memory">Memory</option>
           {['artifact', 'image', 'video', 'audio', 'attachment', 'image_extraction', 'audio_extraction', 'video_extraction'].map(kind => <option key={kind} value={kind}>{kind}</option>)}
           <option value="released_evidence">Released evidence</option><option value="workflow">Released workflow evidence</option>
         </select></label>
         <button type="button" disabled={busy} onClick={() => void send('source_options')}>Find artifacts, uploads and released extractions</button>
-        <label>Find document evidence<input maxLength={256} value={query} onChange={event => setQuery(event.target.value)} /></label>
-        <label>Collection (optional)<input maxLength={80} value={collection} onChange={event => setCollection(event.target.value)} /></label>
-        <select aria-label="Private retrieval method" value={method} onChange={event => setMethod(event.target.value)}>
+        <label>Find document evidence<input disabled={busy} maxLength={256} value={query}
+          onChange={event => { setOptions([]); setQuery(event.target.value); }} /></label>
+        <label>Collection (optional)<input disabled={busy} maxLength={80} value={collection}
+          onChange={event => { setOptions([]); setCollection(event.target.value); }} /></label>
+        <select disabled={busy} aria-label="Private retrieval method" value={method}
+          onChange={event => { setOptions([]); setMethod(event.target.value); }}>
           <option value="text">Full text</option><option value="vector">Local semantic</option><option value="hybrid">Hybrid</option>
         </select>
         <button type="button" disabled={busy || !query.trim()} onClick={() => {
@@ -678,17 +698,24 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
         }}>Find exact citations</button>
         {options.map(item => <button type="button" key={item.id + item.version + item.ordinal} disabled={busy}
           onClick={() => setSource({ ...item, ordinal: item.ordinal?.toString() ?? '' })}>
-          {item.kind} · {item.id} · {item.version} {item.ordinal !== undefined && ' · chunk ' + item.ordinal}</button>)}
+          {item.retrieval && item.retrieval.method + ' · '}{item.kind} · {item.id} · {item.version} {item.ordinal !== undefined && ' · chunk ' + item.ordinal}</button>)}
+        {source.retrieval && <p role="status">
+          Selected {source.retrieval.method} citation · {source.id} · chunk {source.ordinal}. Save a revision to attach it.{' '}
+          <button type="button" disabled={busy} onClick={() => setSource({ kind: 'document', id: '', version: '', digest: '', ordinal: '' })}>
+            Clear selected citation
+          </button>
+        </p>}
         <p>Video extractions contain sampled evidence only. Media tokens identify a storage version. Processing still requires a separate operation review.</p>
-        <label>Exact source ID<input disabled={busy} maxLength={36} value={source.id}
+        <label>Exact source ID<input disabled={busy || !!source.retrieval} maxLength={36} value={source.id}
           onChange={(event) => setSource({ ...source, id: event.target.value.trim().toLowerCase() })} /></label>
-        <label>Source version<input disabled={busy} maxLength={128} value={source.version}
+        <label>Source version<input disabled={busy || !!source.retrieval} maxLength={128} value={source.version}
           onChange={(event) => setSource({ ...source, version: event.target.value.trim() })} /></label>
-        <label>Source digest<input disabled={busy} maxLength={64} value={source.digest}
+        <label>Source digest<input disabled={busy || !!source.retrieval} maxLength={64} value={source.digest}
           onChange={(event) => setSource({ ...source, digest: event.target.value.trim().toLowerCase() })} /></label>
         {source.kind === 'document' && <label>Chunk ordinal<input type="number" min={0} max={511}
-          disabled={busy} value={source.ordinal} onChange={(event) => setSource({ ...source, ordinal: event.target.value })} /></label>}
-        <button type="button" disabled={busy || contract !== undefined || (!revisionText?.trim() && !source.id)} onClick={() => {
+          disabled={busy || !!source.retrieval} value={source.ordinal} onChange={(event) => setSource({ ...source, ordinal: event.target.value })} /></label>}
+        <button type="button" disabled={busy || contract !== undefined || Object.values(answers).some(Boolean) ||
+            (!revisionText?.trim() && !source.id)} onClick={() => {
           const existing = open.intake!.sources ?? [];
           const sources = source.id ? [...existing, { ...source,
             ordinal: source.kind === 'document' && source.ordinal !== '' ? Number(source.ordinal) : undefined,

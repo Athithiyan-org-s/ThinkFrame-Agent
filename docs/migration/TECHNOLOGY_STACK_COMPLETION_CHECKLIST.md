@@ -3205,3 +3205,15 @@ Local checks passed for 60 clarification tests, 33 Next.js panel tests,
 the desktop frontend build and five Go to Core mTLS cases with fixture
 data. The Go review test still expects an ambiguous duplicate operation
 to pass. Both transports reject it. Device acceptance remains open.
+
+### PR #90 · Review exact document matches before revising an objective
+
+In Progress · S2-03, S4-01, S7-01–04, S8-06 · AAI-02/03/06/08/09.
+Core returns up to six new chunk references with the current objective
+revision and retrieval receipts. All five clients separate confirmed search
+from saving a revision. Local PostgreSQL and PostgREST replayed 396 staged
+migrations and exercised mixed retrieval with fixture embeddings, revision
+retry, stale searches and six fresh matches after two attachments.
+Python compatibility forms and the desktop build passed. Chromium exercised
+desktop and web handlers with simulated requests and React hooks. Full web
+suite and mobile device acceptance remain open for these changes.

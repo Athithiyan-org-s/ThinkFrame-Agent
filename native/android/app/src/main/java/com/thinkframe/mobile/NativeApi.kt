@@ -245,6 +245,9 @@ class NativeApi(context: Context) {
             path=="/v1/autonomous/model-route" || path=="/v1/autonomous/model-dispatch" || path=="/v1/autonomous/model-prepare" ||
                 path=="/v1/autonomous/model-transition" -> 25_000
             path=="/v1/local/runs" && operation=="submit" && body.opt("use_documents")==true -> 100_000
+            path=="/v1/intelligence/objectives" && operation=="source_options" &&
+                body.optJSONObject("discovery")?.opt("confirmed")==true &&
+                body.getJSONObject("discovery").optString("method") in setOf("vector","hybrid") -> 80_000
             path=="/v1/knowledge" && operation=="search" && body.optString("method") in setOf("vector","hybrid") -> 80_000
             path=="/v1/gemini/chats" && operation in setOf("context_preview","context_submit") &&
                 body.optString("method") in setOf("vector","hybrid") && (body.opt("document_query") as? String)?.isNotBlank()==true -> 80_000

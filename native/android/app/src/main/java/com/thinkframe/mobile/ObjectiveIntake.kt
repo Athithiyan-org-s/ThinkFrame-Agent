@@ -285,6 +285,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
     var executionChoice by remember(api, workspace) { mutableStateOf<JSONObject?>(null) }
     var pending by remember(api, workspace) { mutableStateOf(false) }
     var notice by remember(api, workspace) { mutableStateOf("") }
+    var citations by remember(api, workspace) { mutableStateOf<List<JSONObject>>(emptyList()) }
     var confirmation by remember(api, workspace) { mutableStateOf<Pair<String, JSONObject?>?>(null) }
     val owner = remember(api, workspace) { Any() }
     val currentOwner by rememberUpdatedState(owner)
@@ -292,6 +293,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
     fun send(operation: String, values: JSONObject = JSONObject()) {
         val target = runCatching { UUID.fromString(id).toString() }.getOrNull() ?: return
         if (pending || id.lowercase() != target) return
+        citations = emptyList()
         pending = true
         notice = if (operation == "propose") "Assessing deliverables and routes…" else "Reading objective state…"
         scope.launch {
@@ -319,6 +321,28 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                         !updated.has("proposals"))
                     reviewConflict = true
                     updated
+                }
+                if (operation == "source_options") {
+                    val current = requireNotNull(intake)
+                    val version = current.getInt("version")
+                    val choices = result.getJSONArray("reference_choices")
+                    require(result.get("version") == version && choices.length() <= 6 &&
+                        current.getString("actor_id") == actor && current.getString("id") == target)
+                    val matches = List(choices.length()) { index ->
+                        val choice = choices.getJSONObject(index)
+                        val source = JSONObject(choice.getString("reference"))
+                        val meta = source.getJSONObject("retrieval")
+                        require(choice.getString("label").isNotBlank() && source.getString("kind") == "document" &&
+                            meta.get("objective_id") == target && meta.get("intake_version") == version &&
+                            meta.optString("receipt_id").isNotBlank())
+                        choice
+                    }
+                    require(api.approvalIdentity() == actor)
+                    currentCoroutineContext().ensureActive()
+                    if (currentOwner !== owner || intake !== current || id.lowercase() != target) return@launch
+                    citations = matches
+                    notice = if (matches.isEmpty()) "No new matching citations." else "Attach a chunk to save a new revision for review."
+                    return@launch
                 }
                 if (operation == "save_tool_result" && !reviewConflict) {
                     val review = result.getJSONObject("tool_review")
@@ -363,6 +387,10 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 throw error
             } catch (_: Exception) {
                 if (currentOwner === owner) {
+                    if (operation == "source_options") {
+                        notice = "Citation search unavailable. Check the current objective before trying again."
+                        return@launch
+                    }
                     intake = null
                     history = null
                     launch = null
@@ -401,6 +429,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
         }, enabled = !pending && id.isBlank() && instructions.isNotBlank()) { Text("Save objective") }
         OutlinedTextField(id, {
             id = it.trim().take(36).lowercase()
+            citations = emptyList()
             intake = null
             history = null
             launch = null
@@ -932,14 +961,34 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                     }
                 }
                 if (retained.has("reference_notice")) Text(retained.getString("reference_notice"))
-                for (choice in retained.optJSONArray("reference_choices").objects()) {
+                var query by remember(owner, target, version, routeActor) { mutableStateOf("") }
+                var collection by remember(owner, target, version, routeActor) { mutableStateOf("") }
+                var method by remember(owner, target, version, routeActor) { mutableStateOf("text") }
+                val canAttach = !pending && revision == contract.toString(2) && answers.values.none { it.isNotEmpty() }
+                OutlinedTextField(query, { query = it.take(256); citations = emptyList() },
+                    enabled = !pending, label = { Text("Find document evidence") })
+                OutlinedTextField(collection, { collection = it.take(80); citations = emptyList() },
+                    enabled = !pending, label = { Text("Collection (optional)") })
+                Text("Search method · $method")
+                for (mode in listOf("text", "vector", "hybrid")) {
+                    Button({ method = mode; citations = emptyList() }, enabled = !pending && method != mode) { Text(mode) }
+                }
+                Button({
+                    val discovery = JSONObject().put("method", method).put("query", query.trim())
+                        .put("version", version).put("confirmed", true)
+                    if (collection.isNotBlank()) discovery.put("collection", collection.trim())
+                    send("source_options", JSONObject().put("discovery", discovery))
+                }, enabled = canAttach && query.isNotBlank()) {
+                    Text(if (method == "text") "Find exact citations" else "Embed query locally and find citations")
+                }
+                for (choice in citations + retained.optJSONArray("reference_choices").objects()) {
                     Button({
                         val draft = JSONObject(contract.toString())
                         val sources = draft.optJSONArray("sources") ?: JSONArray()
                         draft.put("sources", sources.put(JSONObject(choice.getString("reference"))))
                         send("revise", JSONObject().put("version", version)
                             .put("request_id", UUID.randomUUID().toString()).put("intake", draft))
-                    }, enabled = !pending) { Text(choice.getString("label")) }
+                    }, enabled = canAttach) { Text(choice.getString("label")) }
                 }
                 if (state == "ready_for_planning" && retained.optBoolean("can_interpret") &&
                     retained.optBoolean("can_continue_interpretation")) {

@@ -680,12 +680,16 @@ actor NativeAPI {
         let localDocuments=method=="POST" && url.path=="/v1/local/runs" && operation=="submit" && (body?["use_documents"] as? Bool)==true
         let vectorSearch=method=="POST" && url.path=="/v1/knowledge" && operation=="search" &&
             ["vector","hybrid"].contains(body?["method"] as? String ?? "")
+        let discovery = body?["discovery"] as? [String: Any]
+        let objectiveSearch = method == "POST" && url.path == "/v1/intelligence/objectives" &&
+            operation == "source_options" && (discovery?["confirmed"] as? Bool) == true &&
+            ["vector", "hybrid"].contains(discovery?["method"] as? String ?? "")
         let hostedContext=method=="POST" && url.path=="/v1/gemini/chats" &&
             ["context_preview","context_submit"].contains(operation ?? "") &&
             ["vector","hybrid"].contains(body?["method"] as? String ?? "") &&
             !(body?["document_query"] as? String ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
-        let deadline:TimeInterval?=localDocuments ? 100 : (vectorSearch || hostedContext ? 80:nil)
-        let transport=localDocuments ? localDocumentsHTTP : (vectorSearch || hostedContext ? semanticHTTP:http)
+        let deadline:TimeInterval?=localDocuments ? 100 : (vectorSearch || objectiveSearch || hostedContext ? 80:nil)
+        let transport=localDocuments ? localDocumentsHTTP : (vectorSearch || objectiveSearch || hostedContext ? semanticHTTP:http)
         // Each selected request retains its original bearer and one total resource
         // deadline. A timeout never retries or implies that admission did not occur.
         if deadline != nil {try Task.checkCancellation()}

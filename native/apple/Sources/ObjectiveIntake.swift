@@ -151,6 +151,38 @@ struct SourceReferences: View {
     }
 }
 
+private struct CitationSearch: View {
+    let version: Int
+    let clear: () -> Void
+    let search: ([String: Any]) -> Void
+    @State private var query = ""
+    @State private var collection = ""
+    @State private var method = "text"
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            TextField("Find document evidence", text: $query)
+            TextField("Collection (optional)", text: $collection)
+            Picker("Search method", selection: $method) {
+                Text("Text").tag("text")
+                Text("Vector").tag("vector")
+                Text("Hybrid").tag("hybrid")
+            }
+            Button(method == "text" ? "Find exact citations" : "Embed query locally and find citations") {
+                var discovery: [String: Any] = ["version": version, "method": method, "confirmed": true,
+                                                "query": query.trimmingCharacters(in: .whitespacesAndNewlines)]
+                let name = collection.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty { discovery["collection"] = name }
+                search(discovery)
+            }.disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                       query.count > 256 || collection.count > 80)
+        }
+        .onChange(of: query) { _, _ in clear() }
+        .onChange(of: collection) { _, _ in clear() }
+        .onChange(of: method) { _, _ in clear() }
+    }
+}
+
 private struct IntakeSnapshot: Decodable {
     struct Intake: Decodable {
         struct Missing: Decodable, Identifiable { let id, question: String }
@@ -544,6 +576,7 @@ struct ObjectiveIntake: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var sandboxPaused = false
     @State private var sandboxStale = false
+    @State private var citations: [[String: String]] = []
     @State private var retainedContract = ""
     @State private var revisionText = ""
     @State private var instructions = ""
@@ -591,7 +624,7 @@ struct ObjectiveIntake: View {
                 send("submit", ["intake": ["instructions": instructions, "surface": "chat", "privacy": hosted ? "review_hosted" : "local_only", "missing_inputs": inputs]])
             }.disabled(!id.isEmpty || instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || missing.count > 400)
             TextField("Saved objective ID", text: $id)
-                .onChange(of: id) { _, _ in resetDispatch(); notice = ""; view = nil; proposals = []; evaluations = []; answers = [:]; launch = nil }
+                .onChange(of: id) { _, _ in resetDispatch(); citations = []; notice = ""; view = nil; proposals = []; evaluations = []; answers = [:]; launch = nil }
             Button("Check worker availability") { checkWorkers() }
             Button("Read objective and history") { send("read") }.disabled(UUID(uuidString: id) == nil)
             if !notice.isEmpty { Text(verbatim: notice).textSelection(.enabled) }
@@ -752,7 +785,11 @@ struct ObjectiveIntake: View {
                             }.disabled(revisionText != retainedContract || answers.values.contains { !$0.isEmpty })
                         }
                         if let notice = view.reference_notice { Text(notice) }
-                        ForEach(view.reference_choices ?? [], id: \.self) { choice in
+                        CitationSearch(version: version, clear: { citations = [] }) { discovery in
+                            send("source_options", ["discovery": discovery])
+                        }.id(version)
+                        .disabled(revisionText != retainedContract || answers.values.contains { !$0.isEmpty })
+                        ForEach(citations + (view.reference_choices ?? []), id: \.self) { choice in
                             Button(choice["label"] ?? "Review evidence") {
                                 guard var draft = try? JSONSerialization.jsonObject(with: Data(retainedContract.utf8)) as? [String: Any],
                                       let reference = choice["reference"],
@@ -760,7 +797,7 @@ struct ObjectiveIntake: View {
                                 else { notice = "Reload this objective before revising."; return }
                                 draft["sources"] = (draft["sources"] as? [[String: Any]] ?? []) + [item]
                                 send("revise", ["intake": draft, "version": version, "request_id": UUID().uuidString.lowercased()])
-                            }
+                            }.disabled(revisionText != retainedContract || answers.values.contains { !$0.isEmpty })
                         }
                         if view.state == "ready_for_planning", view.can_interpret == true, view.can_continue_interpretation == true {
                             Button("Prepare interpretation and reviewed follow-up") {
@@ -932,6 +969,7 @@ struct ObjectiveIntake: View {
             proposals = []
             evaluations = []
             answers = [:]
+            citations = []
             retainedContract = ""
             revisionText = ""
             confirmation = nil
@@ -1319,6 +1357,7 @@ struct ObjectiveIntake: View {
 
     private func send(_ operation: String, _ values: [String: Any] = [:]) {
         guard pending == nil, let target = UUID(uuidString: id) else { return }
+        citations = []
         let epoch = generation
         switchReview = nil; localPreview = nil
         transition = nil
@@ -1361,6 +1400,26 @@ struct ObjectiveIntake: View {
                     else { throw APIError.invalidResponse }
                     result = updated
                     reviewConflict = true
+                }
+                if operation == "source_options" {
+                    guard let choices = result.reference_choices, choices.count <= 6,
+                          let version = result.version, version == view?.version,
+                          view?.actor_id == actor, view?.id == target,
+                          try await api.approvalIdentity() == actor else { throw APIError.invalidResponse }
+                    try Task.checkCancellation()
+                    guard generation == epoch, UUID(uuidString: id) == target else { return }
+                    for choice in choices {
+                        guard let raw = choice["reference"], choice["label"]?.isEmpty == false,
+                              let source = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+                              source["kind"] as? String == "document",
+                              let meta = source["retrieval"] as? [String: Any],
+                              meta["objective_id"] as? String == target.uuidString.lowercased(),
+                              meta["intake_version"] as? Int == version,
+                              (meta["receipt_id"] as? String)?.isEmpty == false else { throw APIError.invalidResponse }
+                    }
+                    citations = choices
+                    notice = choices.isEmpty ? "No new matching citations." : "Attach a chunk to save a new revision for review."
+                    return
                 }
                 if operation == "save_tool_result" && !reviewConflict {
                     guard let outputs = result.tool_review?.results else { throw APIError.invalidResponse }
@@ -1413,6 +1472,10 @@ struct ObjectiveIntake: View {
                 launch = isLaunch ? result : nil
             } catch {
                 if generation == epoch && !Task.isCancelled {
+                    if operation == "source_options" {
+                        notice = "Citation search unavailable. Check the current objective before trying again."
+                        return
+                    }
                     view = nil; proposals = []; evaluations = []; answers = [:]; launch = nil
                     notice = "Objective state unconfirmed. Read the saved ID and history before another action."
                 }

@@ -137,6 +137,10 @@ async def core(transport, session, method: str, path: str, body=None, *, array=F
         if (path in ('/v1/local/runs', '/internal/local/command')
                 and body.get('operation') == 'submit' and body.get('use_documents') is True):
             semantic_timeout = 100
+        elif (path == '/v1/intelligence/objectives' and body.get('operation') == 'source_options'
+              and isinstance(body.get('discovery'), dict) and body['discovery'].get('confirmed') is True
+              and body['discovery'].get('method') in ('vector', 'hybrid')):
+            semantic_timeout = 80
         elif (path == '/v1/knowledge' and body.get('operation') == 'search'
                 and body.get('method') in ('vector', 'hybrid')):
             semantic_timeout = 80

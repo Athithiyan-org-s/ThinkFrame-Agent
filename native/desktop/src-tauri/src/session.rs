@@ -473,6 +473,9 @@ pub(crate) async fn desktop_request(window:WebviewWindow,state:State<'_,DesktopS
         && payload["use_documents"]==true;
     let vector_search=resource=="knowledge" && payload["operation"]=="search"
         && (payload["method"]=="vector" || payload["method"]=="hybrid");
+    let objective_search=resource=="objectives" && payload["operation"]=="source_options"
+        && payload["discovery"]["confirmed"]==true
+        && matches!(payload["discovery"]["method"].as_str(),Some("vector"|"hybrid"));
     let hosted_context=resource=="gemini"
         && matches!(payload["operation"].as_str(),Some("context_preview"|"context_submit"))
         && (payload["method"]=="vector" || payload["method"]=="hybrid")
@@ -481,7 +484,7 @@ pub(crate) async fn desktop_request(window:WebviewWindow,state:State<'_,DesktopS
     // Only operations awaiting bounded semantic retrieval extend the ordinary
     // transport deadline. Keep the same session and never replay a timed-out POST.
     if local_documents {request=request.timeout(Duration::from_secs(100));}
-    else if vector_search || hosted_context {request=request.timeout(Duration::from_secs(80));}
+    else if vector_search || objective_search || hosted_context {request=request.timeout(Duration::from_secs(80));}
     else if graph_review {request=request.timeout(Duration::from_secs(50));}
     if resource=="objectiveModelFit" {
         return read(request.timeout(Duration::from_secs(25)),4096).await;

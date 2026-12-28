@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 import httpx
 from fastapi import HTTPException, Request, Response
 from explicit_consent import ExplicitConsent
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, model_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, field_validator, model_serializer, model_validator
 
 from execution_json import checked_command
 from knowledge_context import authorize_workspace
@@ -560,6 +560,13 @@ class Discovery(Strict):
     version: StrictInt = Field(ge=1, le=16)
     confirmed: ExplicitConsent
 
+    @field_validator("query")
+    @classmethod
+    def nonempty_query(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Enter a nonempty query")
+        return value
+
 
 class SourceOptions(Command):
     operation: Literal["source_options"]
@@ -574,6 +581,7 @@ async def retrieve_candidates(upstream, headers, actor, body):
     from workspace_entitlements import require_execution_entitlement
 
     discovery = body.discovery
+    selected = set()
     scope = {"p_workspace": str(body.workspace_id), "p_id": str(body.id)}
     async def current():
         await require_execution_entitlement(upstream, headers, body.workspace_id, actor, "knowledge")
@@ -584,7 +592,14 @@ async def retrieve_candidates(upstream, headers, actor, body):
                 != (str(actor), str(body.workspace_id), str(body.id), discovery.version)
                 or saved.get("state") not in ("clarification_required", "ready_for_planning")):
             raise HTTPException(409, "Objective scope or revision changed")
-        caps = saved["intake"]["ceilings"]
+        intake = saved["intake"]
+        existing = intake.get("sources", [])
+        if discovery.version >= 15 or len(saved.get("intake_history", [])) >= 6 or intake.get("followup_model"):
+            raise HTTPException(409, "This objective cannot accept a new document revision")
+        if len(existing) >= 12 or any(item.get("assigned_to") for item in existing):
+            raise HTTPException(409, "Review the existing source assignments first")
+        selected.update((item["id"], item.get("ordinal")) for item in existing if item["kind"] == "document")
+        caps = intake["ceilings"]
         if discovery.method != "text" and (caps.get("cpu_millis") or caps.get("gpu_millis")):
             raise HTTPException(409, "Query embedding requires a reviewed compute budget")
 
@@ -612,10 +627,14 @@ async def retrieve_candidates(upstream, headers, actor, body):
         else:
             name = "match_knowledge_chunks"
     await current()
-    params.update(p_workspace=str(body.workspace_id), p_limit=6)
+    # A selected chunk can occupy a top rank. Read at most 17 rows from
+    # the bounded search RPC, then attest only the first six new matches.
+    window = 6 + len(selected)
+    params.update(p_workspace=str(body.workspace_id), p_limit=window)
     hits = await rpc(upstream, headers, name, params, list[Citation])
-    if len(hits) > 6:
+    if len(hits) > window or len({(hit.document_id, hit.ordinal) for hit in hits}) != len(hits):
         raise ValueError("Unexpected retrieval size")
+    hits = [hit for hit in hits if (str(hit.document_id), hit.ordinal) not in selected][:6]
     sources = []
     if hits:
         refs = await exact_references(upstream, headers, body.workspace_id, hits, [], actor=actor)
@@ -649,7 +668,18 @@ async def retrieve_candidates(upstream, headers, actor, body):
             raise ValueError("Unconfirmed citation receipts")
         for source, identity in zip(sources, identities, strict=True):
             source["retrieval"] = {**source["retrieval"], "receipt_id": str(identity)}
+    # Reuse the revision editor's exact-reference format on native clients.
+    # Labels carry no passage, query or private collection text.
+    choices = []
+    for source in sources:
+        reference = SourceReference.model_validate(source)
+        method = reference.retrieval.method
+        choices.append({
+            "label": f"Attach {method} match · {reference.id} · chunk {reference.ordinal}",
+            "reference": reference.model_dump_json(exclude_none=True),
+        })
     return {"id": str(body.id), "workspace_id": str(body.workspace_id), "actor_id": str(actor),
+            "version": discovery.version, "reference_choices": choices,
             "sources": sources, "execution_authorized": False}
 
 

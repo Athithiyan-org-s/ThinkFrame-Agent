@@ -2286,6 +2286,14 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             body.update(task=values['task'], original=original)
             if revised:
                 body['revised'] = revised
+        elif operation == 'source_options':
+            exact(values, 'op', 'id', 'version', 'actor', 'query', 'collection', 'method', 'confirm')
+            method = choice(values['method'], ('text', 'vector', 'hybrid'))
+            if values['confirm'] != 'yes' or values['actor'] != str(session.user_id):
+                invalid()
+            body['discovery'] = dict(query=text(values['query'], 1024), method=method,
+                                     collection=values['collection'].strip() or None,
+                                     version=integer(values['version'], 1, 16), confirmed=True)
         elif operation == 'revise':
             try:
                 contract = decode_execution_json(values['contract'])
@@ -2441,6 +2449,31 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                                  'version': body['version']})
             if result.get('version') != body['version'] or not result.get('tool_review'):
                 bad_core()
+        if operation == 'source_options':
+            version = body['discovery']['version']
+            if result.get('version') != version:
+                bad_core()
+            choices = rows(result.get('reference_choices'), 6)
+            current = await call({'workspace_id': workspace, 'id': identity, 'operation': 'read'})
+            if current.get('version') != version or current.get('state') not in ('ready_for_planning', 'clarification_required'):
+                raise HTTPException(409, 'Read the current objective before selecting a citation')
+            intake = record(current.get('intake'))
+            content = '<p>Select a chunk to save a new revision for review. Clarifications must be reviewed again.</p>'
+            if not choices:
+                content += '<p>No new matching citations.</p>'
+            for item in choices:
+                source = record(decode_execution_json(item['reference']))
+                meta = record(source.get('retrieval'))
+                if (source.get('kind') != 'document' or meta.get('objective_id') != identity
+                        or meta.get('intake_version') != version or not meta.get('receipt_id')):
+                    bad_core()
+                draft = {**intake, 'sources': [*intake.get('sources', []), source]}
+                content += action(request, path, hidden('op', 'revise') + hidden('id', identity)
+                                  + hidden('version', str(version)) + hidden('request_id', str(uuid4()))
+                                  + hidden('contract', json.dumps(draft, ensure_ascii=False, separators=(',', ':'))),
+                                  item['label'])
+            content += action(request, path, hidden('op', 'read') + hidden('id', identity), 'Return without changes')
+            return ui(request, 'Document evidence', content, row=row)
         launch = None
         if operation in ('save_answer', 'save_referenced_answer'):
             receipt = record(result.get('reference_copy' if operation == 'save_referenced_answer' else 'studio_copy'))
@@ -2807,11 +2840,17 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                                       + hidden("contract", result["shortlist_revision"]), "Attach shortlisted answers as a new revision")
                 if result.get("reference_notice"):
                     content += "<p>" + e(result["reference_notice"]) + "</p>"
-                for choice in rows(result.get("reference_choices", []), 52):
-                    revised = {**intake, "sources": [*intake.get("sources", []), decode_execution_json(choice["reference"])]}
+                content += action(request, path, fields_for('source_options') + with_version
+                                  + hidden('actor', str(session.user_id)) + input_box('Find document evidence', 'query', limit=256)
+                                  + '<label>Collection (optional)<input name="collection" maxlength="80"></label>'
+                                  + select('Search method', 'method', ('text', 'vector', 'hybrid'))
+                                  + confirm('Search my accessible documents. Vector and hybrid search embed the query locally.'),
+                                  'Find exact citations')
+                for option in rows(result.get("reference_choices", []), 52):
+                    revised = {**intake, "sources": [*intake.get("sources", []), decode_execution_json(option["reference"])]}
                     content += action(request, path, fields_for("revise") + with_version + hidden("request_id", str(uuid4()))
                                       + hidden("contract", json.dumps(revised, ensure_ascii=False, separators=(",", ":"))),
-                                      choice["label"])
+                                      option["label"])
                 content += action(request, path, fields_for('revise') + with_version + hidden('request_id', str(uuid4()))
                                   + area('Edit objective contract and sources', 'contract', 24576,
                                          json.dumps(intake, ensure_ascii=False, separators=(',', ':'))), 'Save new revision for review')

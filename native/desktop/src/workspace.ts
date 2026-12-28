@@ -226,6 +226,40 @@ function runs(rows:Row[],resource:string,objective?:{id:string,version:number}){
   }
 }
 
+function citationSearch(view:HTMLElement,result:Row,discover:(query:Row)=>Promise<Row>,
+    attach:(parent:HTMLElement,choice:Row)=>void){
+  const query=document.createElement("input"),collection=document.createElement("input");
+  query.maxLength=256;collection.maxLength=80;
+  const method=document.createElement("select"),matches=document.createElement("div");
+  for(const mode of ["text","vector","hybrid"])method.add(new Option(mode,mode));
+  text(view,"Find document evidence","label").append(query);
+  text(view,"Collection (optional)","label").append(collection);
+  text(view,"Search method","label").append(method);
+  matches.setAttribute("aria-live","polite");
+  let generation=0;
+  const reset=()=>{generation++;matches.replaceChildren();};
+  query.oninput=collection.oninput=method.onchange=reset;
+  button(view,"Find exact citations",async()=>{
+    reset();
+    const tick=generation;
+    if(!query.value.trim()){text(matches,"Enter a search query.");return;}
+    if(method.value!=="text"&&!window.confirm("Embed this query locally for document search?"))return;
+    const data=await discover({method:method.value,query:query.value.trim(),collection:collection.value.trim()||null,
+      version:result.version,confirmed:true});
+    if(tick!==generation||!matches.isConnected)return;
+    const choices=data.reference_choices;
+    if(data.version!==result.version||!Array.isArray(choices)||choices.length>6)throw Error();
+    for(const choice of choices){
+      const item=JSON.parse(choice.reference);
+      if(item.kind!=="document"||!item.retrieval?.receipt_id||item.retrieval.objective_id!==result.id||
+          item.retrieval.intake_version!==result.version)throw Error();
+    }
+    text(matches,choices.length?"Attach a chunk to save a new revision for review.":"No new matching citations.");
+    for(const choice of choices)attach(matches,choice);
+  });
+  view.append(matches);
+}
+
 function objectiveIntake(){
   const root=document.createElement("details");page.append(root);
   text(root,"Plan an objective","summary");
@@ -710,6 +744,7 @@ function objectiveIntake(){
       }
     }
     for(const prior of result.intake_history??[])details(view,"Earlier revision "+prior.previous_version,prior.intake??{state:"unavailable"});
+    const answersInProgress:HTMLInputElement[]=[];
     let unsavedContract=()=>false;
     if(result.intake)text(view,result.intake.instructions);
     if(result.intake&&["ready_for_planning","clarification_required"].includes(result.state)){
@@ -761,14 +796,22 @@ function objectiveIntake(){
         await refresh();
       });
       if(result.reference_notice)text(view,result.reference_notice);
-      for(const choice of result.reference_choices??[]){
-        button(view,choice.label,async()=>{
-          if(id.value.trim().toLowerCase()!==result.id)return;
+      const attach=(parent:HTMLElement,choice:Row)=>{
+        button(parent,choice.label,async()=>{
+          if(!sameObjective()||!parent.isConnected)return;
+          if(unsavedContract()||answersInProgress.some(input=>input.value)){
+            status.textContent="Save or discard edited answers and contract changes first.";return;
+          }
           const sources=[...(result.intake.sources??[]),JSON.parse(choice.reference)];
           await request("revise",{version:result.version,request_id:uuid(),intake:{...result.intake,sources}});
           await refresh();
         });
-      }
+      };
+      citationSearch(view,result,async discovery=>{
+        if(!sameObjective())throw Error();
+        return request("source_options",{discovery},result.id);
+      },attach);
+      for(const choice of result.reference_choices??[])attach(view,choice);
       if(result.state==="ready_for_planning"&&result.can_interpret&&result.can_continue_interpretation)
         button(view,"Prepare interpretation and reviewed follow-up",async()=>{
           if(id.value!==result.id)return;
@@ -793,6 +836,7 @@ function objectiveIntake(){
       if(result.state!=="clarification_required")continue;
       if(["source_evidence","objective_conflict"].includes(missingInput.id)){text(view,missingInput.question);continue;}
       const input=document.createElement("input");input.maxLength=400;
+      answersInProgress.push(input);
       text(view,missingInput.question,"label").append(input);
       const previous=result.previous_answers?.[missingInput.id];
       if(previous){
