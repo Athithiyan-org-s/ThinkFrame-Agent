@@ -1745,3 +1745,12 @@ Flite synthesis, Silero VAD, silence, normalization and invalid input checks
 passed locally. Whisper uses THINKFRAME_FASTER_WHISPER_DIR with local-only
 loading. Weights, language recognition, diarization and client integration
 remain unverified. The authenticated speech worker keeps its existing socket.
+
+### PR #90 · Local still-image evidence
+
+In Progress · S2-03, S8-06 · AAI-03/06/08/09.
+The vision helper now imports and discovers installed English OCR and
+pixel analysis. Tesseract read three words with box coordinates. WebP
+metadata, identical and changed pixels, invalid data and unavailable
+inference checks passed. Other model tasks need approved backends.
+No client or hosted inference route was enabled.
