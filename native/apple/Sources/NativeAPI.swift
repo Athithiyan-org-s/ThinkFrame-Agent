@@ -183,7 +183,43 @@ struct LocalModelRoute: Decodable {
                 alias=="thinkframe-local-"+artifact_digest+"-"+(engine=="llama.cpp" ? "llama":"transformers")+"-"+device_identity
     }
 }
+struct LocalPromptBudget: Decodable {
+    struct Receipt: Decodable {
+        let run_id: UUID
+        let node, state: String
+        let input_tokens, output_tokens: Int
+        let actual_output_tokens: Int?
+        let blocked_reason: String?
+
+        var label: String {
+            var line = "\(node) · \(state) · \(input_tokens) input reserved · \(output_tokens) output reserved"
+            if let used = actual_output_tokens { line += " · \(used) output used" }
+            if let reason = blocked_reason { line += " · " + reason }
+            return line
+        }
+    }
+    let input_remaining, output_remaining: Int
+    let input_reserved, output_reserved: Int
+    let input_limit, output_limit: Int
+    let nodes: [Receipt]
+
+    func valid(_ run: UUID) -> Bool {
+        guard (1...65536).contains(input_limit), (1...5120).contains(output_limit),
+              (0...input_limit).contains(input_reserved), (0...output_limit).contains(output_reserved),
+              input_remaining == input_limit - input_reserved,
+              output_remaining == output_limit - output_reserved,
+              nodes.count <= 16, Set(nodes.map(\.node)).count == nodes.count else { return false }
+        return nodes.allSatisfy { item in
+            item.run_id == run && (1...4096).contains(item.input_tokens) &&
+            (1...512).contains(item.output_tokens) &&
+            (item.state == "settled") == (item.actual_output_tokens != nil) &&
+            (item.actual_output_tokens.map { (1...item.output_tokens).contains($0) } ?? true)
+        }
+    }
+}
+
 struct LocalRun: Decodable, Identifiable {
+    let prompt_accounting: LocalPromptBudget?
     let model_route:LocalModelRoute?
     let explicit_plan: LocalMixedPlan?
     let node_tool_activity: [LocalNodeToolActivity]?
@@ -226,7 +262,7 @@ struct LocalRun: Decodable, Identifiable {
                 }
             }
         } else if node_tool_activity != nil || result?.explicit == true {throw APIError.invalidResponse}
-        guard model_route?.valid ?? true, (model_route?.max_output ?? 512)>=max_output,
+        guard prompt_accounting?.valid(id) ?? true, model_route?.valid ?? true, (model_route?.max_output ?? 512)>=max_output,
               grant?.allowed(policy) ?? true, (tool_invocation==nil)==(tool_state==nil),
               tool_state.map({grant != nil && ["requested","returned","rejected"].contains($0)}) ?? true,
               (tool_task_id == nil) == (tool_payload_digest == nil),

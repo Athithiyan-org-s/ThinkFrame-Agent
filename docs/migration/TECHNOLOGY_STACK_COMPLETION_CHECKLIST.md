@@ -3003,3 +3003,14 @@ Local planner, direct dispatch and durable replay checks covered aliases,
 duplicate work, scoped delegation and prompt drift. Six runs used the worker,
 PostgREST and a synthetic listener. Registered-model result reads still
 need support for the database prompt_accounting projection.
+
+### 2026-12-28 · PR #90 · Registered run history
+
+In Progress · S2-03, S4-01, S5-01/02, S7-01–04, S8-06 · AAI-04/07–09.
+Core and its OpenAPI description accept prompt_accounting with strict
+settlement and balance validation. Core limits node details to the requested
+run. All clients show reserved input and output separately from actual usage.
+Eighteen registered-profile worker runs with a synthetic listener completed
+through local PostgREST, including parallel fan-in, checkpoint replay,
+history and Next.js decoding. Swift syntax and edited Kotlin fragments
+were parsed. Native device builds and real model performance remain open.

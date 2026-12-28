@@ -1456,6 +1456,22 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             content+='<h2>Bound model route</h2><p>'+e(route['alias'])+'</p>'
             if route.get('mode')=='registered':
                 content+='<p>'+e(route['engine'])+' · '+e(route['device_identity'])+' · revision '+e(route['revision'])+'</p>'
+        if result.get('prompt_accounting'):
+            budget = record(result['prompt_accounting'])
+            content += '<h2>Shared token budget</h2>'
+            for kind in ('input', 'output'):
+                content += '<p>' + kind.capitalize() + ' · ' + e(budget[kind+'_reserved']) + ' of ' + e(
+                    budget[kind+'_limit']) + ' reserved · ' + e(budget[kind+'_remaining']) + ' remaining</p>'
+            for item in rows(budget['nodes'], 16):
+                if item.get('run_id') != identifier:
+                    bad_core()
+                content += '<p>' + e(item['node']) + ' · ' + e(item['state']) + ' · ' + e(
+                    item['input_tokens']) + ' input reserved · ' + e(item['output_tokens']) + ' output reserved'
+                if item.get('actual_output_tokens') is not None:
+                    content += ' · ' + e(item['actual_output_tokens']) + ' output used'
+                if item.get('blocked_reason'):
+                    content += ' · ' + e(item['blocked_reason'])
+                content += '</p>'
         if result.get('knowledge_refs'):
             content+='<h2>Knowledge references</h2>'+listing([
                 e(ref['kind'])+' · '+e(uid(ref.get('id'),upstream=True))+

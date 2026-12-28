@@ -14188,6 +14188,16 @@
             ],
             "title": "Error Code"
           },
+          "prompt_accounting": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromptAccounting"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "model_route": {
             "anyOf": [
               {
@@ -16573,6 +16583,154 @@
           "nodes"
         ],
         "title": "Progress"
+      },
+      "PromptAccounting": {
+        "properties": {
+          "root_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Root Id"
+          },
+          "input_limit": {
+            "type": "integer",
+            "maximum": 65536.0,
+            "minimum": 1.0,
+            "title": "Input Limit"
+          },
+          "input_reserved": {
+            "type": "integer",
+            "maximum": 65536.0,
+            "minimum": 0.0,
+            "title": "Input Reserved"
+          },
+          "input_remaining": {
+            "type": "integer",
+            "maximum": 65536.0,
+            "minimum": 0.0,
+            "title": "Input Remaining"
+          },
+          "output_limit": {
+            "type": "integer",
+            "maximum": 5120.0,
+            "minimum": 1.0,
+            "title": "Output Limit"
+          },
+          "output_reserved": {
+            "type": "integer",
+            "maximum": 5120.0,
+            "minimum": 0.0,
+            "title": "Output Reserved"
+          },
+          "output_remaining": {
+            "type": "integer",
+            "maximum": 5120.0,
+            "minimum": 0.0,
+            "title": "Output Remaining"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/PromptReservation"
+            },
+            "type": "array",
+            "maxItems": 5120,
+            "title": "Nodes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "root_id",
+          "input_limit",
+          "input_reserved",
+          "input_remaining",
+          "output_limit",
+          "output_reserved",
+          "output_remaining",
+          "nodes"
+        ],
+        "title": "PromptAccounting"
+      },
+      "PromptReservation": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Run Id"
+          },
+          "node": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,23}$",
+            "title": "Node"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "reserved",
+              "published",
+              "preflight",
+              "dispatched",
+              "settled",
+              "uncertain"
+            ],
+            "title": "State"
+          },
+          "input_tokens": {
+            "type": "integer",
+            "maximum": 4096.0,
+            "minimum": 1.0,
+            "title": "Input Tokens"
+          },
+          "output_tokens": {
+            "type": "integer",
+            "maximum": 512.0,
+            "minimum": 1.0,
+            "title": "Output Tokens"
+          },
+          "actual_output_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 512.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual Output Tokens"
+          },
+          "attempts": {
+            "type": "integer",
+            "maximum": 8192.0,
+            "minimum": 0.0,
+            "title": "Attempts"
+          },
+          "blocked_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "node",
+          "state",
+          "input_tokens",
+          "output_tokens",
+          "actual_output_tokens",
+          "attempts",
+          "blocked_reason"
+        ],
+        "title": "PromptReservation"
       },
       "Receipt": {
         "properties": {

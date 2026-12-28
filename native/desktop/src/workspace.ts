@@ -112,6 +112,21 @@ function runs(rows:Row[],resource:string){
       button(node,"Cancel run",async()=>show(await call(resource,{operation:"cancel",id:row.id})));
     }
     if(resource==="local"){
+      const budget=row.prompt_accounting;
+      if(budget){
+        if(!Array.isArray(budget.nodes)||budget.nodes.length>16||
+           budget.nodes.some((item:Row)=>item.run_id!==row.id)||
+           !["input","output"].every(kind=>{
+             const cap=budget[kind+"_limit"], held=budget[kind+"_reserved"], left=budget[kind+"_remaining"];
+             return [cap,held,left].every(n=>Number.isSafeInteger(n)&&n>=0)&&held+left===cap;
+           }))throw Error("Invalid local token budget");
+        text(node,`Shared tokens remaining · ${budget.input_remaining} input · ${budget.output_remaining} output`);
+        for(const item of budget.nodes){
+          text(node,`${item.node} · ${item.state} · ${item.input_tokens} input reserved · ${item.output_tokens} output reserved`+
+            (item.actual_output_tokens==null?"":` · ${item.actual_output_tokens} output used`)+
+            (item.blocked_reason?" · "+item.blocked_reason:""));
+        }
+      }
       const workspace=space.value,owner=actor;
       const status=document.createElement("p");
       status.setAttribute("role","status");

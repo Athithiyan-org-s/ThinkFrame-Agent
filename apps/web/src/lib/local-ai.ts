@@ -500,9 +500,39 @@ const modelRoute = z
     )
       ctx.addIssue({ code: 'custom', message: 'Invalid local route' });
   });
+const promptAccounting = z.object({
+  root_id: id,
+  input_limit: z.number().int().min(1).max(65536),
+  input_reserved: z.number().int().nonnegative(),
+  input_remaining: z.number().int().nonnegative(),
+  output_limit: z.number().int().min(1).max(5120),
+  output_reserved: z.number().int().nonnegative(),
+  output_remaining: z.number().int().nonnegative(),
+  nodes: z.array(z.object({
+    run_id: id,
+    node: taskId,
+    state: z.enum(['reserved', 'published', 'preflight', 'dispatched', 'settled', 'uncertain']),
+    input_tokens: z.number().int().min(1).max(4096),
+    output_tokens: maxOutput,
+    actual_output_tokens: maxOutput.nullable(),
+    attempts: z.number().int().nonnegative().max(8192),
+    blocked_reason: z.string().max(256).nullable(),
+  }).strict()).max(16),
+}).strict().refine(budget =>
+  budget.input_limit === budget.input_reserved + budget.input_remaining &&
+  budget.output_limit === budget.output_reserved + budget.output_remaining &&
+  new Set(budget.nodes.map(item => item.node)).size === budget.nodes.length &&
+  budget.nodes.reduce((sum, item) => sum + item.input_tokens, 0) <= budget.input_reserved &&
+  budget.nodes.reduce((sum, item) => sum + item.output_tokens, 0) <= budget.output_reserved &&
+  budget.nodes.every(item =>
+    (item.state === 'settled') === (item.actual_output_tokens !== null) &&
+    (item.actual_output_tokens ?? 0) <= item.output_tokens),
+);
+
 export const localRun = z
   .object({
     model_route: modelRoute.nullish(),
+    prompt_accounting: promptAccounting.nullish(),
     policy: agentPolicy.nullish(),
     explicit_plan: explicitPlan.nullish(),
     node_tool_activity: z.array(nodeToolActivity).min(1).max(3).nullish(),
@@ -588,6 +618,8 @@ export const localRun = z
   .strict()
   .superRefine((row, ctx) => {
     const r = row.result;
+    if (row.prompt_accounting?.nodes.some(item => item.run_id !== row.id))
+      ctx.addIssue({ code: 'custom', message: 'Invalid prompt receipt scope' });
     if (
       row.model_route?.mode === 'registered' &&
       row.model_route.max_output < row.max_output

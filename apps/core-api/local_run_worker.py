@@ -83,7 +83,18 @@ def connection():
 def make_handler(rpc,store,worker_id):
     runtime=LocalInference()
     registry=ToolRegistry()
+    transport = rpc
+
     async def handle(job):
+        # A route read and a token reservation can take the same job and
+        # entitlement locks in opposite order. Serialize only this lease's
+        # RPCs. Concurrent generations and other leases remain independent.
+        ledger = asyncio.Lock()
+
+        async def rpc(name, parameters):
+            async with ledger:
+                return await transport(name, parameters)
+
         if not enabled():
             raise JobFailure("LOCAL_DISABLED")
         binding=store.binding(job,worker_id)

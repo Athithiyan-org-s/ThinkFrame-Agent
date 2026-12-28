@@ -301,6 +301,13 @@ struct LocalRunsView: View {
                 Section(run.mode.capitalized + " · " + run.state) {
                     Text(run.prompt)
                     if let route=run.model_route { Text("Bound model: "+route.alias).font(.caption).textSelection(.enabled) }
+                    if let budget=run.prompt_accounting {
+                        DisclosureGroup("Shared tokens remaining · \(budget.input_remaining) input · \(budget.output_remaining) output") {
+                            ForEach(budget.nodes,id: \.node) { receipt in
+                                Text(verbatim:receipt.label).font(.caption)
+                            }
+                        }
+                    }
                     if let grant=run.grant {
                         Text(grant.agent+" · "+grant.tool+" · "+(run.tool_revoked_at != nil ? "revoked" : (run.tool_state ?? (run.active ? "available":"unused"))))
                         if let task=run.tool_task_id {Text("Assignment: "+task).font(.caption)}

@@ -89,7 +89,8 @@ async def rpc(upstream,headers,name,params,shape):
                     raise HTTPException(502,"Offline response too large")
                 body.extend(chunk)
         adapter = TypeAdapter(shape)
-        if name in {"submit_workflow_citations", "submit_workflow_continuation", "read_tool_workflow", "list_tool_workflows", "submit_tool_workflow"}:
+        if name in {"read_local_ai_run", "list_local_ai_runs", "submit_local_ai_run", "submit_local_with_context",
+                    "submit_workflow_citations", "submit_workflow_continuation", "read_tool_workflow", "list_tool_workflows", "submit_tool_workflow"}:
             value = adapter.validate_json(checked_command(body))
         elif name in _EXECUTION_RESPONSES:
             value = adapter.validate_python(decode_execution_json(body))

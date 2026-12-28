@@ -1505,3 +1505,12 @@ a later task. Combining identical independent work keeps both objective
 anchors. Repeating the same assignment under the same role no longer
 spends the last specialist slot. Direct prompts also check measurement
 identity before reservation.
+
+## 2026-12-28 · PR #90 · Local run accounting and parallel execution
+
+In Progress · AAI-04, AAI-07–09 · Phases 08, 13–14, 17, 19–21.
+Local history, reads and activity accept the existing registered-model
+accounting projection. All clients distinguish shared token limits from
+the current run's settled output. Uncertain work retains its reservation.
+The coordinator orders database calls for one lease to avoid a route
+check deadlocking with a sibling reservation during parallel execution.

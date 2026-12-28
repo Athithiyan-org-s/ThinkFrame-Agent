@@ -110,7 +110,8 @@ data class LocalNodeToolActivity(val task:String,val agent:String,val tool:Strin
 }
 data class LocalRun(val id: String,val mode: String,val state: String,val prompt: String,val answer: String?,val error: String?,val actor: String, val agentRoles: List<String>, val incompleteTasks: Int, val activity: List<String> = emptyList(), val citations: List<String> = emptyList(),
     val grant:LocalToolGrant?=null,val toolState:String?=null,val invocation:String?=null,
-    val toolTask:String?=null,val toolDigest:String?=null,val toolDispatched:String?=null,val toolRevoked:String?=null,val explicitPlan:LocalMixedPlan?=null,val nodeTools:List<LocalNodeToolActivity> = emptyList(),val modelRoute:String?=null) {
+    val toolTask:String?=null,val toolDigest:String?=null,val toolDispatched:String?=null,val toolRevoked:String?=null,val explicitPlan:LocalMixedPlan?=null,val nodeTools:List<LocalNodeToolActivity> = emptyList(),val modelRoute:String?=null,
+    val promptAccounting:List<String> = emptyList()) {
     val canRevokeTool:Boolean get()=active && grant!=null && toolRevoked==null && toolDispatched==null && (invocation==null || (toolTask!=null && toolState=="requested"))
     val active: Boolean get() = state == "queued" || state == "running"
 }
@@ -419,6 +420,40 @@ class NativeApi(context: Context) {
         }
     }
 
+    private fun promptBudget(budget: JSONObject, run: String): List<String> {
+        fun remaining(kind: String, ceiling: Int): Int {
+            val limit = budget.getInt(kind+"_limit")
+            val reserved = budget.getInt(kind+"_reserved")
+            require(limit in 1..ceiling && reserved in 0..limit &&
+                budget.getInt(kind+"_remaining") == limit-reserved)
+            return limit-reserved
+        }
+        val input = remaining("input",65536)
+        val output = remaining("output",5120)
+        val lines = mutableListOf("Shared tokens remaining · $input input · $output output")
+        val nodes = budget.getJSONArray("nodes")
+        val names = mutableSetOf<String>()
+        require(nodes.length()<=16)
+        for (index in 0 until nodes.length()) {
+            val item = nodes.getJSONObject(index)
+            val name = item.getString("node")
+            val state = item.getString("state")
+            val held = item.getInt("output_tokens")
+            val measured = item.getInt("input_tokens")
+            require(item.getString("run_id")==run && names.add(name) && held in 1..512 &&
+                measured in 1..4096 && (state=="settled")==(!item.isNull("actual_output_tokens")))
+            var line = "$name · $state · $measured input reserved · $held output reserved"
+            if (state=="settled") {
+                val used = item.getInt("actual_output_tokens")
+                require(used in 1..held)
+                line += " · $used output used"
+            }
+            if (!item.isNull("blocked_reason")) line += " · "+item.getString("blocked_reason")
+            lines.add(line)
+        }
+        return lines
+    }
+
     private fun decodeLocalRun(row: JSONObject, workspace: String): LocalRun {
         val id=UUID.fromString(row.getString("id")).toString()
         require(row.getString("resource_id")==id && row.getString("workspace_id")==workspace && row.getString("kind")=="local_chat")
@@ -542,7 +577,8 @@ class NativeApi(context: Context) {
                     else -> error("Invalid model route")
                 }
                 alias
-            }
+            },
+            row.optJSONObject("prompt_accounting")?.let { promptBudget(it,id) }.orEmpty()
         )
     }
     suspend fun localRuns(workspace: String): List<LocalRun> = withContext(Dispatchers.IO) {

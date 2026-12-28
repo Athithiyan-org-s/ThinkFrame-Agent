@@ -861,6 +861,27 @@ export default function LocalWorkspace({
               <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
                 {row.prompt}
               </pre>
+              {row.prompt_accounting && (
+                <details>
+                  <summary>
+                    Shared tokens remaining · {row.prompt_accounting.input_remaining} input
+                    {' · '}{row.prompt_accounting.output_remaining} output
+                  </summary>
+                  <p>
+                    Reserved across this objective · {row.prompt_accounting.input_reserved} of{' '}
+                    {row.prompt_accounting.input_limit} input · {row.prompt_accounting.output_reserved} of{' '}
+                    {row.prompt_accounting.output_limit} output
+                  </p>
+                  {row.prompt_accounting.nodes.map(item => (
+                    <p key={item.node}>
+                      {item.node} · {item.state} · {item.input_tokens} input reserved ·{' '}
+                      {item.output_tokens} output reserved
+                      {item.actual_output_tokens !== null && ` · ${item.actual_output_tokens} output used`}
+                      {item.blocked_reason && ' · ' + item.blocked_reason}
+                    </p>
+                  ))}
+                </details>
+              )}
               {row.node_tool_activity?.map((item) => (
                 <section key={item.task_id}>
                   <p>
