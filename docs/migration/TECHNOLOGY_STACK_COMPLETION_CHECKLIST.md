@@ -3175,3 +3175,11 @@ work prompts revision. Local checks passed for 19 clause scenarios and 221
 objective and route tests. Isolated PostgreSQL 17.5 rehearsal also reconciled
 395 migration identities through 20261216021000 with six SQL assertion
 suites. Auth, Storage, Vault and pgcrypto used fixtures.
+
+### PR #90 · Capability cleanup after cancellation
+
+In Progress · S4-01, S8-06 · AAI-05–07.
+The worker drains each owned release once, even when cancellation interrupts
+cleanup or another capability release fails. Actions remain cancellable.
+Repeated cancellation and partial release failure passed local exercises
+alongside 144 worker and receipt tests. Multi-host acceptance remains open.

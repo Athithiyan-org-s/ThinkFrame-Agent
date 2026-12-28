@@ -24,7 +24,7 @@ from execution_json import decode_execution_json
 from fastapi import HTTPException, Response
 from aai_deliverables import DeliverableQuery, dashboard_run, project, publish, read_artifacts, run_summary
 from local_run_contracts import local_database
-from durable_worker import JobFailure
+from durable_worker import JobFailure, WorkerUnavailable
 from pydantic import BaseModel, ConfigDict, Field
 
 try:  # redis is an optional dispatch-coordination dependency
@@ -840,9 +840,29 @@ class ExecutionFence:
         del self._fences[resource_id]
         try:
             return await self._integrations.capability_fence(execution_id, resource_id, owner[1], False) is True
-        except (JobFailure, TimeoutError, httpx.HTTPError):
+        except (JobFailure, WorkerUnavailable, OSError, httpx.HTTPError):
             # Continue releasing the remaining resources even on partial failure.
             return False
+
+    async def release_all(self, resources: list[str], execution_id: str) -> bool:
+        """Drain each owned release once even if the caller loses its lease."""
+        if not resources:
+            return True
+        # Each RPC is bounded by the worker transport. Shield only cleanup,
+        # never an action, and keep the client alive until cleanup finishes.
+        pending = asyncio.gather(*(
+            self.release_fence(resource, execution_id) for resource in reversed(resources)
+        ), return_exceptions=True)
+        cancelled = False
+        while not pending.done():
+            try:
+                await asyncio.shield(pending)
+            except asyncio.CancelledError:
+                cancelled = True
+        results = pending.result()
+        if cancelled:
+            raise asyncio.CancelledError
+        return all(value is True for value in results)
 
 
 class RedisDispatcher:
@@ -1005,7 +1025,6 @@ class AAIExecutionEngine:
 
         resources = {f"capability:{s['capability']}" for s in plan.steps if s["id"] in allocations}
         acquired = []
-        released = True
         try:
             for resource in sorted(resources):
                 # A cancellation can arrive during the ledger write, after
@@ -1052,9 +1071,7 @@ class AAIExecutionEngine:
             evaluation["artifacts_saved"] = saved
 
         finally:
-            for resource in reversed(acquired):
-                if not await self._fence.release_fence(resource, plan.plan_id):
-                    released = False
+            released = await self._fence.release_all(acquired, plan.plan_id)
 
         if not released:
             # A tool may have run. Do not replay on an uncertain cleanup.
