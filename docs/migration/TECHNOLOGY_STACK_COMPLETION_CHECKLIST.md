@@ -3278,3 +3278,12 @@ In Progress · S2-03, S7-01–04, S8-06 · AAI-06/08/09.
 The shared run summary distinguishes optional gaps, unmet requirements,
 disputed outcomes and verified final publication. Local checks passed 144
 cases plus receipt probes. Native presentation still needs device review.
+
+### PR #90 · Verify the private gateway module graph
+
+In Progress · S3-01–04/06 · AAI-07/09.
+Pinned the indirect Go dependencies and checksums for gRPC. Module
+verification, vet, read-only offline compilation and five local mutual TLS
+cases passed. The race suite still fails the duplicate-operation expectation
+in TestObjectiveReviewAllowsOnlyScopedLookups. Core passed 1,546 tests and
+34 subtests in the accompanying local run. Container acceptance remains open.
