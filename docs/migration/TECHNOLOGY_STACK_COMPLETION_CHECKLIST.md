@@ -3078,3 +3078,16 @@ pending request identity until confirmation or explicit abandonment.
 Local checks exercised UTF-8, malformed data, exact limits, repeated
 headers, deep JSON, mismatched confirmations and workspace changes.
 Native device and release acceptance remain open.
+
+### 2026-12-28 · PR #90 · Document index rebuilds
+
+In Progress · S2-03, S4-01, S7-01–04, S8-06 · AAI-06/08/09.
+The Next.js contract and caller-bound route use Core's semantic reindex
+command. The five clients retain or display request identity. The forward
+migration keeps prior terminal jobs and rejects ambiguous cross-operation
+acknowledgements. A disposable replay of 392 staged migrations exercised
+repeated offline publication, five concurrent same-ID requests, competing
+IDs, foreign access, held jobs and unchanged workflow uniqueness. Local
+checks covered the mounted Next.js editor, Python web, Tauri retries and
+the Windows cross-build. SwiftUI and Compose device checks and live local
+semantic model acceptance remain open.

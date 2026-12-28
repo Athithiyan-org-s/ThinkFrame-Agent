@@ -6,7 +6,7 @@ import { confirmedKnowledgeLifecycle, knowledgeLifecycleCommand, type KnowledgeL
 type Target = { source_kind: 'document' | 'memory'; source_id: string };
 type Cursor = NonNullable<KnowledgeLifecycleReport['next_cursor']>;
 export type KnowledgeLifecycleHandle = { readTarget: (target: Target & { ordinal?: number }) => void };
-const KnowledgeLifecyclePanel = forwardRef<KnowledgeLifecycleHandle, { workspace: string; actor: string; onChanged?: () => Promise<void>; onBusy?: (busy: boolean) => void }>(function KnowledgeLifecyclePanel({ workspace, actor, onChanged, onBusy }, handle) {
+const KnowledgeLifecyclePanel = forwardRef<KnowledgeLifecycleHandle, { workspace: string; actor: string; onChanged?: () => Promise<void>; onBusy?: (busy: boolean) => void; onReindex?: (id: string) => void }>(function KnowledgeLifecyclePanel({ workspace, actor, onChanged, onBusy, onReindex }, handle) {
   const section = useRef<HTMLElement>(null);
   const [view, setView] = useState<KnowledgeLifecycleReport>();
   const [before, setBefore] = useState<Cursor>();
@@ -93,7 +93,7 @@ const KnowledgeLifecyclePanel = forwardRef<KnowledgeLifecycleHandle, { workspace
   const source = view?.source;
   return <section ref={section}>
     <h3>Source lifecycle and exact citations</h3>
-    <p>Inspect retained document and memory metadata, review exact expiry changes, or forget an authorized source. Separately approved historical model or provider copies keep their own retention policies. No source is sent to a model by these controls.</p>
+    <p>Inspect retained document and memory metadata, review exact expiry changes, or forget an authorized source. Separately approved historical model or provider copies keep their own retention policies. Reading or changing retention does not send a source to a model.</p>
     <button type="button" disabled={busy} onClick={() => void list()}>Read newest retained sources</button>
     <form onSubmit={(event) => { event.preventDefault(); void read({ source_kind: sourceKind, source_id: sourceId }); }}>
       <label>Source kind<select value={sourceKind} disabled={busy} onChange={(event) => setSourceKind(event.target.value as 'document' | 'memory')}><option value="document">Document</option><option value="memory">Memory</option></select></label>
@@ -120,6 +120,15 @@ const KnowledgeLifecyclePanel = forwardRef<KnowledgeLifecycleHandle, { workspace
         <label>Retained excerpt ordinal<input type="number" min={0} max={source.chunk_count - 1} step={1} value={ordinal} disabled={busy} onChange={(event) => setOrdinal(Number(event.target.value))} /></label>
         <button disabled={busy}>Inspect exact retained citation</button>
       </form>}
+      {onReindex && source.editable && source.author_id === actor && source.state === 'live' &&
+        source.source_kind === 'document' && source.chunk_count > 0 && (
+          <div>
+            <p>Rebuilding processes this document with the configured local embedding model.</p>
+            <button type="button" disabled={busy || !!recovery} onClick={() => onReindex(source.source_id)}>
+              Rebuild local search index
+            </button>
+          </div>
+        )}
       {source.editable && <fieldset disabled={busy || !!recovery || source.lifecycle_revision >= 2147483647}>
         <legend>Reviewed source changes</legend>
         {source.state === 'live' && <>

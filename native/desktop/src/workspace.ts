@@ -1945,7 +1945,35 @@ function render(){
       const days=field("Memory lifetime in days","7");
       command("Save private memory","knowledge",()=>({operation:"remember",content:body.value,visibility:"private",retention_days:Number(days.value)}));
       const id=field("Document or memory ID");
-      command("Reindex document","knowledge",()=>({operation:"reindex",document_id:id.value,id:uuid()}));
+      const rebuildStatus=text(page,"");rebuildStatus.setAttribute("role","status");
+      let rebuild:{id:string;document_id:string;operation:"reindex"}|undefined;
+      const rebuildButton=document.createElement("button"),discard=document.createElement("button");
+      rebuildButton.type=discard.type="button";
+      discard.textContent="Abandon rebuild retry without cancelling the job";
+      const displayRebuild=()=>{
+        discard.hidden=!rebuild;
+        rebuildButton.textContent=rebuild?"Retry same rebuild":"Rebuild local search index";
+        rebuildStatus.textContent=rebuild?"Unconfirmed rebuild "+rebuild.id+" for "+rebuild.document_id+". Check ingestion jobs before resubmitting.":"";
+      };
+      discard.onclick=()=>{if(!busy){rebuild=undefined;displayRebuild();}};
+      rebuildButton.onclick=()=>void action(async()=>{
+        const current=()=>id.isConnected&&space.value===reviewedWorkspace&&actor===reviewedActor;
+        if(!current())return;
+        if(!rebuild){
+          const target=id.value.trim().toLowerCase();
+          if(!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(target)){
+            status.textContent="Enter a document ID to rebuild its local search index.";return;
+          }
+          rebuild={id:uuid(),document_id:target,operation:"reindex"};displayRebuild();
+        }
+        const request=rebuild;
+        const result=await call("knowledge",request);
+        if(!current()||rebuild!==request)return;
+        if(result?.operation!=="reindex"||result.data?.id!==request.id||result.data.document_id!==request.document_id||
+            !["queued","running","succeeded","failed","cancelled","reconciliation_required"].includes(result.data.state))throw Error();
+        rebuild=undefined;displayRebuild();show(result);
+      });
+      page.append(rebuildButton,discard);displayRebuild();
       for(const item of ["document","memory"])button(page,"Inspect "+item+" lifecycle before deletion",async()=>{
         await lifecycle.read(item,id.value);lifecycleContainer.scrollIntoView({block:"start"});
       });

@@ -651,9 +651,11 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             content+='<p>No visible documents.</p>'
         if not offline_available():
             content += '<h2>Reindex existing document</h2><p>Re-embed your own unexpired document using the configured local model.</p>'
-            content += action(request, path + '/reindex', hidden('id', str(uuid4())) + input_box('Document ID', 'document_id', limit=36), 'Queue reindex')
+            rebuild_id = str(uuid4())
+            content += '<p>Rebuild request ' + e(rebuild_id) + '. If the reply is lost, check ingestion jobs before starting another request.</p>'
+            content += action(request, path + '/reindex', hidden('id', rebuild_id) + input_box('Document ID', 'document_id', limit=36), 'Queue reindex')
             content += listing([e(doc.get('title')) + ' · ' + e(uid(doc.get('id'), upstream=True)) for doc in documents])
-        content += '<h2>Ingestion jobs</h2>' + listing([e(job.get('document_id')) + ' · ' + e(job.get('state')) for job in ingests])
+        content += '<h2>Ingestion jobs</h2>' + listing([e(uid(job.get('document_id'), upstream=True)) + ' · ' + e(job.get('state')) + ' · request ' + e(uid(job.get('id'), upstream=True)) for job in ingests])
         content += '<h2>Search</h2>' + action(request, path + '/search', input_box('Search query', 'query', limit=256) + select('Search method', 'method', ('text', 'vector', 'hybrid'))
             +'<label>Optional personal collection<input name="collection" maxlength="80" list="my-collections"></label>'
             +'<datalist id="my-collections">'+''.join('<option value="'+e(name)+'"></option>' for name in sorted(set(folders.values())))+'</datalist>', 'Search knowledge')
@@ -690,7 +692,8 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         elif operation == 'ingest':
             exact(values, 'id', 'title', 'visibility', 'media_type', 'content')
             data = record(await command(session, '/v1/knowledge', workspace, operation, id=uid(values['id']), title=text(values['title'], 160), visibility=choice(values['visibility'], ('private', 'workspace')), media_type=choice(values['media_type'], ('text/plain', 'text/markdown', 'text/csv', 'application/json')), content=text(values['content'], 32768)))
-            if data.get('id') != values['id']:
+            uid(data.get('document_id'), upstream=True)
+            if data.get('id') != values['id'] or data.get('state') not in STATES:
                 bad_core()
         elif operation == 'reindex':
             if offline_available():
@@ -698,7 +701,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             exact(values, 'id', 'document_id')
             identifier, document_id = uid(values['id']), uid(values['document_id'])
             data = record(await command(session, '/v1/knowledge', workspace, operation, id=identifier, document_id=document_id))
-            if data.get('id') != identifier or data.get('document_id') != document_id:
+            if data.get('id') != identifier or data.get('document_id') != document_id or data.get('state') not in STATES:
                 bad_core()
         elif operation == 'search':
             collection=values.pop('collection','').strip() or None

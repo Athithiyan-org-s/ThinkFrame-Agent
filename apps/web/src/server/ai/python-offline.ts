@@ -109,13 +109,14 @@ export function offlineError(status: number) {
   );
 }
 
-export async function sessionToken() {
+export async function sessionToken(expectedActor?: string) {
   const supabase = await createSupabaseServerClient();
   const {
     data: { user },
     error,
   } = await supabase.auth.getUser();
   if (error || !user?.email_confirmed_at) return null;
+  if (expectedActor !== undefined && expectedActor !== user.id) return null;
   const {
     data: { session },
     error: sessionError,

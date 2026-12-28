@@ -30,6 +30,7 @@ export const knowledgeCommandSchema = z.discriminatedUnion('operation', [
     .strict(),
   workspace.extend({ operation: z.literal('documents') }).strict(),
   workspace.extend({ operation: z.literal('ingests') }).strict(),
+  workspace.extend({ operation: z.literal('reindex'), id, document_id: id }).strict(),
   workspace.extend({ operation: z.literal('memories') }).strict(),
   workspace
     .extend({
@@ -153,6 +154,7 @@ export const knowledgeResponseSchema = z.discriminatedUnion('operation', [
     })
     .strict(),
   z.object({ operation: z.literal('ingest'), data: ingestSchema }).strict(),
+  z.object({ operation: z.literal('reindex'), data: ingestSchema }).strict(),
   z
     .object({
       operation: z.literal('search'),

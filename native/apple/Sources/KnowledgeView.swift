@@ -45,6 +45,7 @@ struct KnowledgeView: View {
     @State private var title = ""
     @State private var content = ""
     @State private var pendingIngest: UUID?
+    @State private var rebuild: (document: UUID, request: UUID)?
     @State private var media = "text/plain"
     @State private var note = ""
     @State private var days = 30
@@ -118,6 +119,11 @@ struct KnowledgeView: View {
                 }
             }
             Section("Ingestion jobs") {
+                if let rebuild {
+                    Text("Unconfirmed rebuild " + rebuild.request.uuidString + " for " + rebuild.document.uuidString)
+                    Button("Retry same rebuild") { perform("reindex", rebuild.document) }
+                    Button("Abandon retry without cancelling the job") { self.rebuild = nil }
+                }
                 ForEach(jobs) { row in
                     Text(row.state + " · " + row.document_id.uuidString + " · request " + row.id.uuidString).font(.caption)
                 }
@@ -130,8 +136,10 @@ struct KnowledgeView: View {
                         Text(filings.first(where:{$0.document_id==row.id})?.collection ?? "Unfiled")
                         Button(folder.isEmpty ? "Remove from collection" : "File in " + folder) { perform("file",row.id) }
                             .disabled(folder.count>80)
-                        if row.visibility=="private" {
-                            Button("Rebuild index") { perform("reindex",row.id) }
+                        if row.visibility=="private" || jobs.contains(where: { $0.document_id == row.id }) {
+                            Button("Rebuild local search index") { perform("reindex",row.id) }
+                                .disabled(rebuild != nil || jobs.contains { $0.document_id == row.id &&
+                                    ["queued","running","reconciliation_required"].contains($0.state) })
                         }
                         NavigationLink("Review source retention or deletion") {KnowledgeLifecycleView(api:api,workspace:workspace,initialKind:"document",initialID:row.id)}
                     }.buttonStyle(.borderless)
@@ -170,8 +178,15 @@ struct KnowledgeView: View {
                 results = hits; message = "\(hits.count) passages"; return
             case "ingest","reindex":
                 guard let id else { throw APIError.configuration }
-                let job = op=="ingest" ? (pendingIngest ?? id) : UUID()
-                if op=="ingest" { pendingIngest=job }
+                let job: UUID
+                if op=="ingest" {
+                    job = pendingIngest ?? id
+                    pendingIngest = job
+                } else {
+                    if let rebuild, rebuild.document != id { throw APIError.configuration }
+                    job = rebuild?.request ?? UUID()
+                    rebuild = (document: id, request: job)
+                }
                 var fields:[String:Any] = ["id":job.uuidString.lowercased()]
                 if op=="ingest" {
                     fields.merge(["visibility":"private","title":title,"content":content,"media_type":media]) { old,_ in old }
@@ -180,6 +195,7 @@ struct KnowledgeView: View {
                 guard row.id==job, op=="ingest" || row.document_id==id else { throw APIError.invalidResponse }
                 guard ["queued","running","succeeded","failed","cancelled","reconciliation_required"].contains(row.state)
                     else { throw APIError.invalidResponse }
+                if op=="reindex" { rebuild = nil }
                 if op=="ingest" { pendingIngest=nil; content = ""; title = ""; media = "text/plain"; includeImages=false }
             case "remember":
                 _ = try await api.knowledge(UUID.self,workspace:workspace,operation:op,
@@ -199,6 +215,10 @@ struct KnowledgeView: View {
             let memory = try await api.knowledge([Note].self,workspace:workspace,operation:"memories")
             let queue = try await api.knowledge([Ingestion].self,workspace:workspace,operation:"ingests")
             guard [docs.count,groups.count,memory.count,queue.count].allSatisfy({$0<=100}) else { throw APIError.invalidResponse }
+            if let rebuild, queue.contains(where: { $0.id == rebuild.request && $0.document_id == rebuild.document &&
+                ["queued","running","succeeded","failed","cancelled","reconciliation_required"].contains($0.state) }) {
+                self.rebuild = nil
+            }
             documents = docs; filings = groups; notes = memory; jobs = queue
             message = "\(docs.count) documents · \(memory.count) memories"
         } catch {

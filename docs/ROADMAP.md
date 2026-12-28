@@ -1576,3 +1576,17 @@ normalized limit while preserving existing revision bytes.
 Native editors retain the request identity for explicit retries while the
 editor remains open. Leaving the view can discard that local retry state.
 Check ingestion jobs before resubmitting a document after reopening.
+
+## 2026-12-28 · PR #90 · Repeatable local document indexing
+
+In Progress · AAI-06/08/09 · Phases 12, 20–21.
+Migration 20261216020700 permits a new index job after a terminal
+document job and retains earlier receipts. Active jobs and reconciliation
+holds still block competing rebuilds. Other job kinds retain their original
+lifetime uniqueness. The request ID distinguishes an upload from a rebuild.
+
+In Next.js semantic mode, open a live document you own in source review
+to request local indexing. Check ingestion jobs before starting a new
+request after an interruption. Next.js and native editors can retry an
+unconfirmed rebuild while the view remains open. The Python compatibility
+view shows the request and job IDs. No hosted change was applied.

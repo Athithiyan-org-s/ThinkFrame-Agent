@@ -16,6 +16,8 @@ import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
+private data class PendingRebuild(val document: String, val request: String)
+
 private fun Any.asRows(limit:Int=100):List<JSONObject>{
     val array=this as JSONArray
     require(array.length()<=limit)
@@ -46,6 +48,7 @@ private fun WorkspaceKnowledge(api:NativeApi,workspace:String,foreground:Boolean
     var title by remember(workspace){mutableStateOf("")}
     var content by remember(workspace){mutableStateOf("")}
     var pendingIngest by remember(workspace){mutableStateOf<String?>(null)}
+    var rebuild by remember(workspace){mutableStateOf<PendingRebuild?>(null)}
     var media by remember(workspace){mutableStateOf("text/plain")}
     var note by remember{mutableStateOf("")}
     var days by remember{mutableStateOf("30")}
@@ -85,7 +88,14 @@ private fun WorkspaceKnowledge(api:NativeApi,workspace:String,foreground:Boolean
                         return@launch
                     }
                     "ingest","reindex"->{
-                        val key = pendingIngest?.takeIf { operation == "ingest" } ?: UUID.randomUUID().toString()
+                        val key = if(operation=="ingest") pendingIngest ?: UUID.randomUUID().toString()
+                        else {
+                            val target=checkNotNull(id)
+                            val request=rebuild ?: PendingRebuild(target, UUID.randomUUID().toString())
+                            require(request.document==target)
+                            rebuild=request
+                            request.request
+                        }
                         body.put("id",key)
                         if(operation=="ingest"){
                             pendingIngest=key
@@ -96,6 +106,7 @@ private fun WorkspaceKnowledge(api:NativeApi,workspace:String,foreground:Boolean
                         require(job.getString("id")==key && (operation=="ingest"||job.getString("document_id")==id))
                         UUID.fromString(job.getString("document_id"))
                         require(job.getString("state") in setOf("queued","running","succeeded","failed","cancelled","reconciliation_required"))
+                        if(operation=="reindex")rebuild=null
                         if(operation=="ingest"){pendingIngest=null;title="";content="";media="text/plain";includeImages=false}
                     }
                     "remember"->{
@@ -114,6 +125,10 @@ private fun WorkspaceKnowledge(api:NativeApi,workspace:String,foreground:Boolean
                 val folders=rows("filing").associate{it.getString("document_id") to it.getString("collection")}
                 val memory=rows("memories")
                 val queue=rows("ingests")
+                rebuild?.let { request ->
+                    if(queue.any { it.optString("id")==request.request && it.optString("document_id")==request.document &&
+                        it.optString("state") in setOf("queued","running","succeeded","failed","cancelled","reconciliation_required") })rebuild=null
+                }
                 documents=docs;notes=memory;jobs=queue;groups=folders
                 message=docs.size.toString()+" documents · "+memory.size+" memories"
             }catch(e:CancellationException){throw e} catch(_:Exception){
@@ -178,6 +193,11 @@ private fun WorkspaceKnowledge(api:NativeApi,workspace:String,foreground:Boolean
                 TextButton({pendingIngest=null},enabled=!busy){Text("Abandon retry and edit")}
             }
             Text("Ingestion jobs",style=MaterialTheme.typography.titleMedium)
+            rebuild?.let { request ->
+                Text("Unconfirmed rebuild "+request.request+" for "+request.document)
+                TextButton({run("reindex",request.document)},enabled=!busy){Text("Retry same rebuild")}
+                TextButton({rebuild=null},enabled=!busy){Text("Abandon retry without cancelling the job")}
+            }
         }
         items(jobs){row->Text(row.getString("state")+" · "+row.getString("document_id")+" · request "+row.getString("id"))}
         item{Text("Documents",style=MaterialTheme.typography.titleLarge)}
@@ -189,8 +209,10 @@ private fun WorkspaceKnowledge(api:NativeApi,workspace:String,foreground:Boolean
             TextButton({run("file",id)},enabled=!busy){
                 Text(if(collection.isBlank())"Remove from collection" else "File in "+collection)
             }
-            if(row.getString("visibility")=="private"){
-                TextButton({run("reindex",id)},enabled=!busy){Text("Rebuild index")}
+            val ownJobs=jobs.filter { it.optString("document_id")==id }
+            if(row.getString("visibility")=="private" || ownJobs.isNotEmpty()){
+                val unresolved=ownJobs.any { it.optString("state") in setOf("queued","running","reconciliation_required") }
+                TextButton({run("reindex",id)},enabled=!busy && rebuild==null && !unresolved){Text("Rebuild local search index")}
             }
             TextButton({lifecycleKind="document";lifecycleID=id;lifecycleOrdinal=null;lifecycle=true},enabled=!busy&&foreground){Text("Review source retention or deletion")}
         }

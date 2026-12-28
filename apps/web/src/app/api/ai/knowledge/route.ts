@@ -27,13 +27,18 @@ export async function POST(request: Request) {
   )
     return offlineError(400);
   try {
-    const token = await sessionToken();
+    const actor = request.headers.get('X-ThinkFrame-Actor');
+    const token = await sessionToken(actor ?? undefined);
     if (!token) return offlineError(401);
     const parsed = knowledgeCommandSchema.safeParse(
       JSON.parse(await boundedText(request, 240000)),
     );
     if (!parsed.success) return offlineError(400);
     const command = parsed.data;
+    if (command.operation === 'reindex') {
+      if (mode !== 'semantic') return offlineError(404);
+      if (!actor) return offlineError(403);
+    }
     if (
       command.operation === 'ingest' &&
       new TextEncoder().encode(command.content).byteLength > 32768
@@ -72,7 +77,11 @@ export async function POST(request: Request) {
       result.data.operation !== command.operation ||
       (command.operation === 'ingest' &&
         result.data.operation === 'ingest' &&
-        result.data.data.id !== command.id)
+        result.data.data.id !== command.id) ||
+      (command.operation === 'reindex' &&
+        result.data.operation === 'reindex' &&
+        (result.data.data.id !== command.id ||
+          result.data.data.document_id !== command.document_id))
     )
       return offlineError(502);
     return Response.json(result.data, {
