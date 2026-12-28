@@ -1653,3 +1653,16 @@ iOS does. All five clients enforce bounded attempt numbers. Tauri preserves
 the objective through run refresh. Next.js checks ambiguous fields in both
 commands and receipts. Desktop TypeScript and Vite build passed along with
 four isolated proxy exercises. Android and iOS device acceptance is pending.
+
+### PR #90 · Permission and host discovery before AAI admission
+
+In Progress · S2-03, S4-01, S8-06 · AAI-02–09.
+Migration 20261216021000 replaces unconditional discovery decisions with
+current capability grants and fresh sandbox samples. Dispatch counts each
+host once, excludes occupied hosts and accounts for queued or unbound work.
+Isolated PostgreSQL exercised scoped RPCs, grant expiry, owner demotion,
+duplicate hosts, stale samples, fences, retries and single admission using
+minimal local tables and a fixture enqueue function. Full Supabase replay
+and multi-host contention remain open. Core passed 1546 tests including
+Chromium and the local Rust sandbox. Web passed 402 tests with 16 hosted
+fixture cases skipped.
