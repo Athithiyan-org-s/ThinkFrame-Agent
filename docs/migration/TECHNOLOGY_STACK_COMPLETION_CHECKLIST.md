@@ -3183,3 +3183,14 @@ The worker drains each owned release once, even when cancellation interrupts
 cleanup or another capability release fails. Actions remain cancellable.
 Repeated cancellation and partial release failure passed local exercises
 alongside 144 worker and receipt tests. Multi-host acceptance remains open.
+
+### PR #90 · Go relay and PostgreSQL outbox
+
+In Progress · S4-01, S8-06 · AAI-07, AAI-09.
+Supabase CLI 2.122.1 generated 20261228113554 from the existing outbox source.
+The Go relay requires exact receipt keys and distinct job, event and lease
+identities. Isolated PostgreSQL, a loopback HTTP fixture, Go and Redis
+processed batches of 16 and 1. Stale acknowledgements left newer events
+intact and all jobs stayed queued. PostgreSQL 17.5 fixture replay reconciled
+396 identities with six worker assertion suites. Multi-host failure recovery
+and a real PostgREST deployment remain unverified.

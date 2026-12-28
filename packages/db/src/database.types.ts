@@ -587,6 +587,10 @@ export type Database = {
         Args: { invitation_token: string };
         Returns: string;
       };
+      ack_dispatch_outbox: {
+        Args: { p_receipts: Json; p_worker: string };
+        Returns: number;
+      };
       append_offline_agent_step: {
         Args: {
           p_action: string;
@@ -629,6 +633,10 @@ export type Database = {
           p_workspace_id: string;
         };
         Returns: string;
+      };
+      claim_dispatch_outbox: {
+        Args: { p_limit: number; p_worker: string };
+        Returns: Json;
       };
       claim_durable_job: {
         Args: { p_kinds: string[]; p_lease_seconds: number; p_worker: string };

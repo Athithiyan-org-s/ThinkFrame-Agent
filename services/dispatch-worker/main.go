@@ -36,6 +36,28 @@ type receipt struct {
     LeaseToken string `json:"lease_token"`
 }
 
+// Accept the exact PostgREST receipt. The standard struct decoder otherwise
+// accepts case-folded aliases and silently replaces repeated JSON fields.
+func (r *receipt) UnmarshalJSON(raw []byte) error {
+    d:=json.NewDecoder(bytes.NewReader(raw))
+    invalid:=errors.New("invalid dispatch receipt")
+    if start,err:=d.Token();err!=nil||start!=json.Delim('{'){return invalid}
+    var row receipt
+    fields:=map[string]*string{"job_id":&row.JobID,"event_id":&row.EventID,"lease_token":&row.LeaseToken}
+    for d.More(){
+        key,err:=d.Token()
+        name,ok:=key.(string)
+        if err!=nil||!ok{return invalid}
+        value:=fields[name]
+        if value==nil||d.Decode(value)!=nil||!uuidPattern.MatchString(*value)||
+            *value=="00000000-0000-0000-0000-000000000000"{return invalid}
+        delete(fields,name)
+    }
+    if end,err:=d.Token();err!=nil||end!=json.Delim('}')||len(fields)!=0{return invalid}
+    *r=row
+    return nil
+}
+
 type relay struct {
     origin string
     key string
@@ -162,11 +184,10 @@ func (r *relay) once(ctx context.Context)(int,error){
     var rows []receipt
     if err:=r.rpc(ctx,"claim_dispatch_outbox",map[string]any{"p_worker":r.worker,"p_limit":maxBatch},&rows);err!=nil{return 0,err}
     if rows==nil||len(rows)>maxBatch{return 0,errors.New("invalid claim batch")}
-    seen:=map[string]bool{}
+    jobs,events,tokens:=map[string]bool{},map[string]bool{},map[string]bool{}
     for _,row:=range rows{
-        if !uuidPattern.MatchString(row.JobID)||!uuidPattern.MatchString(row.EventID)||
-            !uuidPattern.MatchString(row.LeaseToken)||seen[row.JobID]{return 0,errors.New("invalid lease binding")}
-        seen[row.JobID]=true
+        if jobs[row.JobID]||events[row.EventID]||tokens[row.LeaseToken]{return 0,errors.New("invalid lease binding")}
+        jobs[row.JobID],events[row.EventID],tokens[row.LeaseToken]=true,true,true
     }
     if len(rows)==0{return 0,nil}
     if err:=r.wake(ctx);err!=nil{return 0,err}

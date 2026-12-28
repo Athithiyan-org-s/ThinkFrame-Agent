@@ -9,18 +9,14 @@ credentials or tenant information to Redis. Redis failure, duplicate hints,
 relay restart, lease expiry, or an ambiguous acknowledgement do not authorize
 a second execution. The existing polling workers remain authoritative.
 
-## Source-only installation boundary
+## Local installation
 
-The SQL source is not an applied or generated migration. From a checkout
-with the repository-approved Supabase CLI, run:
-
-    python scripts/materialize_dispatch_migration.py
-
-This creates the forward migration file using the CLI and copies the SQL
-source. It does not apply any migration or check CI. Review the generated
-migration, commit it in order and install it in the approved disposable
-local database separately. Do not enable the relay before that schema is
-present. No hosted database use is authorized.
+The Supabase CLI generated `20261228113554_durable_dispatch_outbox.sql`
+from `infra/dispatch/outbox.sql`. The migration installs the trigger and both
+service-only relay RPCs. Running `python scripts/materialize_dispatch_migration.py`
+again checks the source against that migration. Use a forward migration for
+future changes. Keep the relay disabled until the schema is installed in the
+approved disposable local database. No hosted database use is authorized.
 
 ## Optional Go relay
 
