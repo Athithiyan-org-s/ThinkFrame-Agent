@@ -88,7 +88,9 @@ export async function PATCH(request: Request, context: Context) {
     );
   }
   if (pythonPrimary()) return pythonUnavailable();
-  const body = await request.json().catch(() => null);
+  const parsedBody = await readMutationBody(request);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.body;
   if (!body || typeof body.workspaceName !== 'string')
     return NextResponse.json(
       { error: 'Workspace name required' },
@@ -103,14 +105,18 @@ export async function PATCH(request: Request, context: Context) {
     return NextResponse.json({ error: 'Workspace not found' }, { status: 404 });
   const orgName = body.organizationName;
   const slug = body.organizationSlug;
-  if (
-    workspace.kind === 'organization' &&
-    (typeof orgName !== 'string' || typeof slug !== 'string')
-  ) {
-    return NextResponse.json(
-      { error: 'Organization name and slug are required.' },
-      { status: 400 },
-    );
+  let organization = {};
+  if (workspace.kind === 'organization') {
+    if (typeof orgName !== 'string' || typeof slug !== 'string') {
+      return NextResponse.json(
+        { error: 'Organization name and slug are required.' },
+        { status: 400 },
+      );
+    }
+    organization = {
+      p_organization_name: orgName.trim(),
+      p_organization_slug: slug.trim().toLowerCase(),
+    };
   }
   if (
     workspace.kind === 'personal' &&
@@ -124,12 +130,7 @@ export async function PATCH(request: Request, context: Context) {
   const { data, error } = await supabase.rpc('update_workspace_settings', {
     p_workspace_id: workspaceId,
     p_workspace_name: body.workspaceName.trim(),
-    ...(workspace.kind === 'organization'
-      ? {
-          p_organization_name: orgName.trim(),
-          p_organization_slug: slug.trim().toLowerCase(),
-        }
-      : {}),
+    ...organization,
   });
   if (error)
     return NextResponse.json(

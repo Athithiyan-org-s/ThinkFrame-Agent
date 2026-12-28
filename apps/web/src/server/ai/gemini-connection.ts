@@ -1,3 +1,4 @@
+import { readTransportJson } from '@/server/python-json';
 import { z } from 'zod';
 import { privateCoreOrigin } from '../python-core';
 
@@ -25,24 +26,7 @@ type Mutation =
   | { method: 'POST'; body: z.infer<typeof verifySchema> };
 
 export async function boundedJson(message: Request | Response) {
-  const reader = message.body?.getReader();
-  if (!reader) throw new Error('Missing JSON');
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let body = '';
-  let size = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > 8192) throw new Error('JSON too large');
-      body += decoder.decode(value, { stream: true });
-    }
-    return JSON.parse(body + decoder.decode()) as unknown;
-  } finally {
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
-  }
+  return readTransportJson(message, 8192);
 }
 
 export async function readConnectionMutation(

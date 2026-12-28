@@ -1,3 +1,4 @@
+import { checkJsonFields } from '@/lib/json-fields';
 export type ProviderStreamEvent =
   | { type: 'text_delta'; text: string }
   | {
@@ -117,6 +118,7 @@ export async function* decodeTextStream(
       completed = true;
       return { type: 'finish', reason, usage };
     }
+    checkJsonFields(payload);
     const chunk = record(JSON.parse(payload) as unknown);
     if (chunk.error !== undefined && chunk.error !== null) {
       throw new ProviderStreamError('PROVIDER_STREAM_FAILED');

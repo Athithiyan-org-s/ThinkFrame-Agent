@@ -1,3 +1,4 @@
+import { checkJsonFields } from '@/lib/json-fields';
 import {
   aiCatalogSchema,
   aiModalitySchema,
@@ -158,6 +159,7 @@ export async function boundedJson(response: Response): Promise<unknown> {
       text += decoder.decode(chunk.value, { stream: true });
     }
     text += decoder.decode();
+    checkJsonFields(text);
     return JSON.parse(text) as unknown;
   } finally {
     reader.releaseLock();

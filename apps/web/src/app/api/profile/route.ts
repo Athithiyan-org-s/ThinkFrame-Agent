@@ -58,7 +58,9 @@ export async function PATCH(request: Request) {
     );
   }
   if (pythonPrimary()) return pythonUnavailable();
-  const b = await request.json().catch(() => null);
+  const parsedBody = await readMutationBody(request);
+  if (!parsedBody.ok) return parsedBody.response;
+  const b = parsedBody.body;
   if (!b || typeof b !== 'object')
     return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
   const patch: { display_name?: string; preferences?: NonNullable<Json> } = {};

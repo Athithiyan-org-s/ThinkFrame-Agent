@@ -1,3 +1,4 @@
+import { readTransportJson } from '@/server/python-json';
 // Server-side read compatibility; no database service credentials are used.
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -68,7 +69,7 @@ async function read<T>(
       }
       const body = z
         .object({ detail: z.string() })
-        .safeParse(await response.json());
+        .safeParse(await readTransportJson(response, 2 * 1024 * 1024));
       if (body.success) {
         const detail = body.data.detail;
         if (members && response.status === 403 && detail === 'Forbidden') {
@@ -94,7 +95,9 @@ async function read<T>(
       return errorResponse(unavailable, 503);
     }
     if (response.status !== 200) return errorResponse(unavailable, 502);
-    const data = schema.safeParse(await response.json());
+    const data = schema.safeParse(
+      await readTransportJson(response, 2 * 1024 * 1024),
+    );
     if (!data.success || !validate(data.data)) {
       return errorResponse(unavailable, 502);
     }

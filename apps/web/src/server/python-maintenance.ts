@@ -1,3 +1,4 @@
+import { readTransportJson } from '@/server/python-json';
 // Server-only compatibility transport. Never pass a browser token or retry
 // a selected maintenance operation through the old implementation.
 import 'server-only';
@@ -30,26 +31,7 @@ export async function boundedMaintenanceResponse(
   response: Response,
   maximum = 16384,
 ): Promise<unknown> {
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error('Maintenance response unavailable');
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let length = 0;
-  let text = '';
-  try {
-    while (true) {
-      const result = await reader.read();
-      if (result.done) break;
-      length += result.value.byteLength;
-      if (length > maximum) {
-        await reader.cancel();
-        throw new Error('Maintenance response too large');
-      }
-      text += decoder.decode(result.value, { stream: true });
-    }
-    return JSON.parse(text + decoder.decode()) as unknown;
-  } finally {
-    reader.releaseLock();
-  }
+  return readTransportJson(response, maximum);
 }
 
 async function callMaintenance(

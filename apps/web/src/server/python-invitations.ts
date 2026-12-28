@@ -1,3 +1,4 @@
+import { readTransportJson } from '@/server/python-json';
 import { pythonPrimary, pythonUnavailable } from '@/server/python-primary';
 // Retained browser-session adapter; invitation policy and writes live in Python.
 import { NextResponse } from 'next/server';
@@ -117,7 +118,7 @@ export async function pythonInvitationRequest(
         signal: AbortSignal.timeout(65_000),
       },
     );
-    const value: unknown = await response.json();
+    const value: unknown = await readTransportJson(response, 2 * 1024 * 1024);
     if (response.status === 401) return fail('Unauthorized', 401);
     if (!response.ok) {
       const parsed = failure.safeParse(value);

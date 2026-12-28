@@ -1,3 +1,4 @@
+import { readMutationBody } from '@/server/python-json';
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { pythonActiveWorkspace } from '@/server/workspaces/python-active-workspace';
@@ -65,7 +66,9 @@ export async function POST(request: Request) {
   } = await supabase.auth.getUser();
   if (!user)
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  const body = await request.json().catch(() => null);
+  const parsedBody = await readMutationBody(request);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.body;
   if (typeof body?.workspaceId !== 'string')
     return NextResponse.json(
       { error: 'Workspace id required' },

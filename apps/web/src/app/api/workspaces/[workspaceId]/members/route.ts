@@ -72,10 +72,13 @@ export async function PATCH(req: Request, ctx: C) {
     );
   }
   if (pythonPrimary()) return pythonUnavailable();
-  const b = await req.json().catch(() => null);
+  const parsedBody = await readMutationBody(req);
+  if (!parsedBody.ok) return parsedBody.response;
+  const b = parsedBody.body;
   if (
     !b ||
     typeof b.userId !== 'string' ||
+    typeof b.role !== 'string' ||
     !['admin', 'manager', 'member', 'viewer'].includes(b.role)
   )
     return NextResponse.json({ error: 'Invalid role change' }, { status: 400 });
@@ -118,7 +121,9 @@ export async function DELETE(req: Request, ctx: C) {
     );
   }
   if (pythonPrimary()) return pythonUnavailable();
-  const b = await req.json().catch(() => null);
+  const parsedBody = await readMutationBody(req);
+  if (!parsedBody.ok) return parsedBody.response;
+  const b = parsedBody.body;
   if (typeof b?.userId !== 'string')
     return NextResponse.json({ error: 'Member id required' }, { status: 400 });
   const { data, error } = await s

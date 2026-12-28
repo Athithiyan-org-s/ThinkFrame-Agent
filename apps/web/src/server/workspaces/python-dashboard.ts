@@ -1,3 +1,4 @@
+import { readTransportJson } from '@/server/python-json';
 // Server-only dashboard compatibility. Cookies/session selection stay in Next.js.
 import { z } from 'zod';
 import { privateReadOrigin } from '../python-core';
@@ -90,7 +91,9 @@ export async function readPythonDashboard(
       signal: AbortSignal.timeout(12_000),
     });
     if (response.status !== 200) return unavailable();
-    const parsed = schema.safeParse(await response.json());
+    const parsed = schema.safeParse(
+      await readTransportJson(response, 2 * 1024 * 1024),
+    );
     if (!parsed.success || !valid(parsed.data, workspaceId))
       return unavailable();
     return parsed.data;

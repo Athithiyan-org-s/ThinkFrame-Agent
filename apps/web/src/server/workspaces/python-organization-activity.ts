@@ -1,3 +1,4 @@
+import { readTransportJson } from '@/server/python-json';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { privateReadOrigin } from '../python-core';
@@ -90,7 +91,9 @@ export async function readPythonOrganizationActivity(
       return activityError('Invalid organization activity filters', 400);
     if (response.status !== 200)
       return activityError('Activity unavailable', 503);
-    const result = activityPageSchema.safeParse(await response.json());
+    const result = activityPageSchema.safeParse(
+      await readTransportJson(response, 2 * 1024 * 1024),
+    );
     if (!result.success) return activityError('Activity unavailable', 502);
     const { events, next_cursor } = result.data;
     const last = events.at(-1);

@@ -1,3 +1,4 @@
+import { readMutationBody } from '@/server/python-json';
 import { createHash, randomBytes } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { pythonInvitationRequest } from '@/server/python-invitations';
@@ -79,11 +80,14 @@ export async function POST(request: Request, context: Context) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   const { workspaceId } = await context.params;
-  const body = await request.json().catch(() => null);
+  const parsedBody = await readMutationBody(request);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.body;
   if (
     !body ||
     typeof body.email !== 'string' ||
     body.email.length > 254 ||
+    typeof body.role !== 'string' ||
     !['admin', 'manager', 'member', 'viewer'].includes(body.role)
   ) {
     return NextResponse.json(

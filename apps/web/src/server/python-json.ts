@@ -1,5 +1,6 @@
 // Bounded browser/core JSON transport. Domain normalization belongs to Python.
 import 'server-only';
+import { checkJsonFields } from '@/lib/json-fields';
 import { NextResponse } from 'next/server';
 
 export class JsonTransportError extends Error {
@@ -25,7 +26,9 @@ export async function readTransportJson(
       if (size > limit) throw new JsonTransportError(413);
       value += decoder.decode(part.value, { stream: true });
     }
-    return JSON.parse(value + decoder.decode()) as unknown;
+    value += decoder.decode();
+    checkJsonFields(value);
+    return JSON.parse(value) as unknown;
   } catch (error) {
     if (error instanceof JsonTransportError) throw error;
     throw new JsonTransportError(400);

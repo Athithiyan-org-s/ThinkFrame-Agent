@@ -78,7 +78,9 @@ export async function POST(request: Request) {
     return createPythonOrganization(coreUrl, session.access_token, input.body);
   }
   if (pythonPrimary()) return pythonUnavailable();
-  const body = await request.json().catch(() => null);
+  const parsedBody = await readMutationBody(request);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.body;
   if (
     !body ||
     typeof body.name !== 'string' ||

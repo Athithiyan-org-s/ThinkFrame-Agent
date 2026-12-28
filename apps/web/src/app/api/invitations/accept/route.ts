@@ -1,3 +1,4 @@
+import { readMutationBody } from '@/server/python-json';
 import { NextResponse } from 'next/server';
 import { pythonInvitationRequest } from '@/server/python-invitations';
 import { createSupabaseServerClient } from '@/server/supabase/server';
@@ -10,7 +11,9 @@ export async function POST(request: Request) {
   if (!user)
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-  const body = await request.json().catch(() => null);
+  const parsedBody = await readMutationBody(request);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.body;
   if (
     typeof body?.token !== 'string' ||
     body.token.length < 32 ||

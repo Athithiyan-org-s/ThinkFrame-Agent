@@ -1,3 +1,4 @@
+import { readTransportJson } from '@/server/python-json';
 // Private core remains responsible for caller-scoped activity authorization.
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -48,7 +49,8 @@ export async function readPythonWorkspaceActivity(
   if (
     new Set(keys).size !== keys.length ||
     keys.some(
-      (key) => !['limit', 'before_created_at', 'before_id', 'category'].includes(key),
+      (key) =>
+        !['limit', 'before_created_at', 'before_id', 'category'].includes(key),
     )
   )
     return activityError('Invalid activity pagination', 400);
@@ -93,7 +95,9 @@ export async function readPythonWorkspaceActivity(
       return activityError('Invalid activity pagination', 400);
     if (response.status !== 200)
       return activityError('Activity unavailable', 503);
-    const parsed = pageSchema.safeParse(await response.json());
+    const parsed = pageSchema.safeParse(
+      await readTransportJson(response, 2 * 1024 * 1024),
+    );
     if (!parsed.success) return activityError('Activity unavailable', 502);
     const { events, next_cursor } = parsed.data;
     const last = events.at(-1);

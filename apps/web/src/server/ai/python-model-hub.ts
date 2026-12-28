@@ -1,3 +1,4 @@
+import { readTransportJson } from '@/server/python-json';
 import {
   hubDetailQuerySchema,
   hubDetailSchema,
@@ -7,24 +8,7 @@ import {
 import { privateCoreOrigin } from '@/server/python-core';
 
 async function boundedJson(response: Response): Promise<unknown> {
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error('Missing catalog body');
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let text = '';
-  let bytes = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      if (bytes > 1024 * 1024) throw new Error('Catalog body too large');
-      text += decoder.decode(value, { stream: true });
-    }
-    return JSON.parse(text + decoder.decode()) as unknown;
-  } finally {
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
-  }
+  return readTransportJson(response, 1024 * 1024);
 }
 
 function fresh(timestamp: string) {

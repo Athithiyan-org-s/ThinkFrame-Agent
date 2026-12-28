@@ -3305,3 +3305,12 @@ JSON decoding. Transport failures trigger bounded read retries. Access
 denials and mismatched identities stop the watch. TypeScript, 12 fixture
 checks, nine offline stream checks and 402 web tests passed with 16 skipped.
 No provider was contacted.
+
+### PR #90 · Bound browser mutations and Core receipts
+
+In Progress · S2-02/04/05/08 · AAI-07/09.
+Invitation, profile, workspace, maintenance, catalog and Gemini connection
+transports reject repeated fields before parsing. Browser writes and Core
+reads use byte limits and strict UTF-8. TypeScript, 14 mutation cases,
+30 activity tests and 402 web tests passed with 16 skipped. Live credentials
+and hosted services were not used.
