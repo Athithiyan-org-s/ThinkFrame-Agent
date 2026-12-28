@@ -287,7 +287,7 @@ def capability_granted(reply: dict) -> bool:
     return reply["eligible"]
 
 
-def _validation_decision(reply: dict, flag: str, details: str) -> bool:
+def validation_decision(reply: dict, flag: str, details: str) -> bool:
     if not isinstance(reply, dict) or type(reply.get(flag)) is not bool:
         raise PlanReceiptError()
     problems = reply.get(details, [])
@@ -484,7 +484,7 @@ class PlanValidator:
 
         # Check for cycles
         cycle_result = await self._integrations.validate_dependency_graph(plan.steps)
-        if not _validation_decision(cycle_result, "valid", "errors"):
+        if not validation_decision(cycle_result, "valid", "errors"):
             validation_results["valid"] = False
             validation_results["errors"].extend(cycle_result.get("errors") or ["Invalid plan dependencies"])
 
@@ -510,7 +510,7 @@ class PlanValidator:
             "steps": plan.steps,
             "total_vram_mb": plan.total_estimated_vram_mb,
         })
-        if not _validation_decision(runtime_check, "compatible", "reasons"):
+        if not validation_decision(runtime_check, "compatible", "reasons"):
             validation_results["valid"] = False
             validation_results["errors"].extend(runtime_check.get("reasons") or ["Incompatible runtime"])
 
@@ -772,6 +772,7 @@ class AAIOrchestrator:
         objective_id: str,
         workspace_id: str,
         actor_id: str,
+        *, include_assignments: bool = False,
     ) -> dict:
         """Process an objective through the full AAI pipeline.
 
@@ -784,13 +785,16 @@ class AAIOrchestrator:
         )
         if not objective:
             raise HTTPException(404, "Objective unavailable")
-        return await self.process_objective_with_intake(objective, workspace_id, actor_id)
+        return await self.process_objective_with_intake(
+            objective, workspace_id, actor_id, include_assignments=include_assignments
+        )
 
     async def process_objective_with_intake(
         self,
         objective: "ObjectiveRecord",
         workspace_id: str,
         actor_id: str,
+        *, include_assignments: bool = False,
     ) -> dict:
         """Run the AAI pipeline for an already-read retained objective.
 
@@ -849,7 +853,7 @@ class AAIOrchestrator:
         await self._plan_persistence.save_root_budget(budget)
         await self._plan_persistence.save_agent_identities(plan, agents)
 
-        return {
+        summary = {
             "status": "planned",
             "plan_id": plan.plan_id,
             "intent": {
@@ -869,6 +873,19 @@ class AAIOrchestrator:
                 "total_vram_mb": budget.total_vram_mb,
             },
         }
+
+        if include_assignments:
+            # Pass structure to the executor without copying tool inputs into evidence.
+            summary["plan"]["steps"] = [
+                {key: step[key] for key in ("id", "capability", "depends_on")}
+                for step in plan.steps if step.get("executable") is not False
+            ]
+            summary["agents"] = [
+                {"member_id": agent.agent_id, "role": agent.role,
+                 "capabilities": agent.capabilities, "assigned_steps": agent.assigned_steps}
+                for agent in agents
+            ]
+        return summary
 
     async def prepare_execution(
         self,

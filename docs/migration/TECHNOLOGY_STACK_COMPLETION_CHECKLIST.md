@@ -3122,3 +3122,14 @@ workflow scheduling, team execution, usage and training reject numeric
 consent. Both Python images include explicit_consent.py. Local Python 3.12
 checks passed for 303 existing cases and 22 direct input cases. Pinned
 runtime and device acceptance remain open.
+
+### PR #90 · AAI planner assignments in the step executor
+
+In Progress · S2-03, S4-01, S8-06 · AAI-02–05, AAI-07–09.
+The step executor requests persisted plan structure and specialist assignments
+without tool arguments. It checks assignment coverage and explicit policy
+decisions before resource review. Repeated advances cannot cross a blocked
+dispatch gate. Review still grants no execution authority. The durable worker
+retains its separate execution path. Local AAI checks passed 268 cases and
+a direct planner handoff exercise with simulated receipts. Live deployment
+reservation and full client acceptance remain outstanding.

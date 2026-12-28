@@ -7,8 +7,8 @@ Implements the complete execution lifecycle from section 11 of the mission:
 4. Construct an executable plan
 5. Validate dependencies
 6. Validate permissions
-7. Allocate resources
-8. Select appropriate specialists
+7. Select appropriate specialists
+8. Allocate resources
 9. Execute the next authorized action
 10. Observe actual outcomes
 11. Persist execution evidence
@@ -46,7 +46,6 @@ from objective_intake import ObjectiveRecord, read_objective as read_objective_r
 from model_router import ModelRouter
 from local_inference import LocalUnavailable
 from compute_optimizer import get_compute_optimizer
-from agent_team import TeamRegistry, _team_registry, TeamRole, TeamMember, TeamDefinition
 from memory_system import search_memory_content as search_persistent_memory
 from mcp_tools import execute_mcp_tool, list_mcp_tools
 from aai_execution import (
@@ -63,9 +62,10 @@ from aai_execution import (
 )
 from aai_pipeline import (
     AAIOrchestrator,
+    capability_granted,
+    validation_decision,
     StructuredPlan,
     PlanStatus,
-    AgentIdentity,
     DependencyGraph,
     RootBudget,
     get_aai_orchestrator,
@@ -268,8 +268,8 @@ class AutonomousExecutor:
         4. Construct an executable plan
         5. Validate dependencies
         6. Validate permissions
-        7. Allocate resources
-        8. Select appropriate specialists
+        7. Select appropriate specialists
+        8. Allocate resources
         9. Execute the next authorized action
         10. Observe actual outcomes
         11. Persist execution evidence
@@ -287,9 +287,17 @@ class AutonomousExecutor:
                 raise HTTPException(404, "Execution not found")
             if record.workspace_id != workspace_id or record.actor_id != actor_id:
                 raise HTTPException(403, "Execution workspace mismatch")
+            if record.state in (ExecutionState.completed, ExecutionState.cancelled, ExecutionState.failed):
+                return record
             if record.cancellation_requested:
                 record.state = ExecutionState.cancelled
                 record.updated_at = datetime.now(timezone.utc)
+                return record
+
+            # Advancing a blocked run must never skip the gate that stopped it.
+            if record.state == ExecutionState.blocked and record.current_step not in (
+                ExecutionStep.evaluate_completion, ExecutionStep.correct_failure
+            ):
                 return record
 
             # Determine next step
@@ -376,7 +384,7 @@ class AutonomousExecutor:
                 raise HTTPException(404, "Execution not found")
             if record.workspace_id != workspace_id or record.actor_id != actor_id:
                 raise HTTPException(403, "Execution workspace mismatch")
-            if record.state != ExecutionState.failed:
+            if record.state != ExecutionState.failed or record.cancellation_requested:
                 raise HTTPException(409, "Only failed executions can be retried")
 
             record.state = ExecutionState.pending
@@ -526,8 +534,8 @@ class AutonomousExecutor:
             ExecutionStep.construct_plan,
             ExecutionStep.validate_dependencies,
             ExecutionStep.validate_permissions,
-            ExecutionStep.allocate_resources,
             ExecutionStep.select_specialists,
+            ExecutionStep.allocate_resources,
             ExecutionStep.execute_action,
             ExecutionStep.observe_outcome,
             ExecutionStep.persist_evidence,
@@ -687,7 +695,7 @@ class AutonomousExecutor:
         """
         # Get objective text from previous step evidence
         objective_text = ""
-        for step in record.steps:
+        for step in reversed(record.steps):
             if step.step == ExecutionStep.understand_objective and step.evidence:
                 objective_text = step.evidence.get("objective_text", "")
                 break
@@ -790,7 +798,7 @@ class AutonomousExecutor:
         fabricates a plan.
         """
         objective_id = None
-        for step in record.steps:
+        for step in reversed(record.steps):
             if step.step == ExecutionStep.understand_objective and step.evidence:
                 objective_id = step.evidence.get("objective_id")
                 break
@@ -812,77 +820,29 @@ class AutonomousExecutor:
 
         try:
             orchestrator = AAIOrchestrator(
-                ExecutorIntegrations(context.upstream, context.headers, context.workspace, context.actor)
+                ExecutorIntegrations(context.upstream, context.headers, context.workspace, context.actor),
+                require_persistence=True,
             )
             outcome = await orchestrator.process_objective(
-                objective_id=str(objective_id),
-                workspace_id=workspace_id,
-                actor_id=actor_id,
+                objective_id=str(objective_id), workspace_id=workspace_id, actor_id=actor_id,
+                include_assignments=True,
             )
-            if outcome.get("error"):
-                return {
-                    "result": f"Plan construction failed: {outcome['error']}",
-                    "evidence": {
-                        "workspace_id": workspace_id,
-                        "actor_id": actor_id,
-                        "step": "construct_plan",
-                        "plan_created": False,
-                        "outcome": outcome,
-                    },
-                    "units_consumed": 1,
-                    "output_bytes": 0,
-                    "next_state": ExecutionState.blocked,
-                }
-            if outcome.get("fast_path"):
-                return {
-                    "result": "Simple objective handled by the one-agent fast path.",
-                    "evidence": {
-                        "workspace_id": workspace_id,
-                        "actor_id": actor_id,
-                        "step": "construct_plan",
-                        "plan_created": True,
-                        "fast_path": True,
-                        "plan_id": outcome.get("plan_id"),
-                        "outcome": outcome,
-                    },
-                    "units_consumed": 1,
-                    "output_bytes": 0,
-                    "next_state": ExecutionState.validating,
-                }
-            plan = outcome.get("plan") or {}
-            return {
-                "result": f"Plan constructed via AAI pipeline: {plan.get('steps', 0)} steps.",
-                "evidence": {
-                    "workspace_id": workspace_id,
-                    "actor_id": actor_id,
-                    "step": "construct_plan",
-                    "plan_created": True,
-                    "plan_id": outcome.get("plan_id"),
-                    "intent": outcome.get("intent"),
-                    "plan": plan,
-                    "agents": outcome.get("agents"),
-                    "budget": outcome.get("budget"),
-                },
-                "units_consumed": 1,
-                "output_bytes": 0,
-                "next_state": ExecutionState.validating,
-            }
         except HTTPException:
             raise
-        except Exception as exc:
-            return {
-                "result": f"Plan construction error: {str(exc)}",
-                "evidence": {
-                    "workspace_id": workspace_id,
-                    "actor_id": actor_id,
-                    "step": "construct_plan",
-                    "plan_created": False,
-                    "error": str(exc),
-                },
-                "units_consumed": 1,
-                "output_bytes": 0,
-                "next_state": ExecutionState.blocked,
-            }
+        except Exception:
+            outcome = {"status": "unavailable"}
+
+        planned = outcome.get("status") == "planned"
+        evidence = {"workspace_id": workspace_id, "actor_id": actor_id, "step": "construct_plan",
+                    "plan_created": planned, "execution_authorized": False}
+        if planned:
+            evidence.update(outcome)
+            message = f"Validated {len(outcome['plan']['steps'])} executable steps."
+        else:
+            evidence["outcome"] = outcome
+            message = "Plan requires review or is unavailable."
+        return {"result": message, "evidence": evidence, "units_consumed": 1, "output_bytes": 0,
+                "next_state": ExecutionState.validating if planned else ExecutionState.blocked}
 
     async def _step_validate_dependencies(
         self, record: ExecutionRecord, workspace_id: str, actor_id: str,
@@ -897,13 +857,13 @@ class AutonomousExecutor:
         """
         plan_id = None
         plan_steps = []
-        for step in record.steps:
+        for step in reversed(record.steps):
             if step.step == ExecutionStep.construct_plan and step.evidence:
                 plan_id = step.evidence.get("plan_id")
                 plan_steps = (step.evidence.get("plan") or {}).get("steps", [])
                 break
 
-        if not plan_id or not plan_steps:
+        if not plan_id or not isinstance(plan_steps, list) or not plan_steps:
             return {
                 "result": "No plan to validate dependencies for.",
                 "evidence": {
@@ -958,15 +918,10 @@ class AutonomousExecutor:
                     context.upstream, context.headers, context.workspace, context.actor
                 )
                 result = await integrations.validate_dependency_graph(plan_steps)
-                if isinstance(result, dict):
-                    rpc_validation = "valid" if result.get("valid") else "invalid"
-                    if not result.get("valid"):
-                        errors.extend(result.get("errors", []) or [])
-                        local_valid = False
-                else:
-                    rpc_validation = "unrecognized"
-            except Exception as exc:
-                rpc_validation = f"unavailable: {str(exc)}"
+                local_valid = validation_decision(result, "valid", "errors")
+                rpc_validation = "valid" if local_valid else "invalid"
+            except Exception:
+                local_valid = False
 
         return {
             "result": "Dependencies validated." if local_valid else "Dependency validation failed.",
@@ -998,13 +953,13 @@ class AutonomousExecutor:
         """
         plan_id = None
         plan_steps = []
-        for step in record.steps:
+        for step in reversed(record.steps):
             if step.step == ExecutionStep.construct_plan and step.evidence:
                 plan_id = step.evidence.get("plan_id")
                 plan_steps = (step.evidence.get("plan") or {}).get("steps", [])
                 break
 
-        if not plan_id:
+        if not plan_id or not isinstance(plan_steps, list) or not plan_steps:
             return {
                 "result": "No plan to validate permissions for.",
                 "evidence": {
@@ -1039,29 +994,28 @@ class AutonomousExecutor:
             context.upstream, context.headers, context.workspace, context.actor
         )
         decisions = []
-        permissions_valid = True
+        permissions_valid = bool(capabilities)
         for capability in capabilities:
             entry = {"capability": capability, "eligible": None, "reason": None}
             try:
                 eligibility = await integrations.evaluate_capability_eligibility(capability)
                 if isinstance(eligibility, dict):
-                    entry["eligible"] = bool(eligibility.get("eligible", False))
+                    entry["eligible"] = capability_granted(eligibility)
                     entry["reason"] = eligibility.get("reason")
-                    if not entry["eligible"]:
-                        permissions_valid = False
-                else:
-                    entry["reason"] = "unrecognized eligibility response"
-            except Exception as exc:
-                entry["reason"] = f"eligibility unavailable: {str(exc)}"
+            except Exception:
+                entry["reason"] = "Eligibility unavailable"
+            permissions_valid = permissions_valid and entry["eligible"] is True
             decisions.append(entry)
 
         try:
             discovery = await integrations.check_permission_aware_discovery(
                 [{"name": cap} for cap in capabilities]
             )
-            permission_discovery = discovery if isinstance(discovery, dict) else {"raw": str(discovery)}
-        except Exception as exc:
-            permission_discovery = {"error": f"discovery unavailable: {str(exc)}"}
+            allowed = validation_decision(discovery, "allowed", "reasons")
+        except Exception:
+            allowed = False
+        permission_discovery = {"allowed": allowed}
+        permissions_valid = permissions_valid and allowed
 
         return {
             "result": "Permission validation complete." if permissions_valid else "Permission validation failed.",
@@ -1075,21 +1029,21 @@ class AutonomousExecutor:
             },
             "units_consumed": 1,
             "output_bytes": 0,
-            "next_state": ExecutionState.allocating if permissions_valid else ExecutionState.blocked,
+            "next_state": ExecutionState.selecting_specialists if permissions_valid else ExecutionState.blocked,
         }
 
     async def _step_allocate_resources(
         self, record: ExecutionRecord, workspace_id: str, actor_id: str,
         context: ExecutionContext | None = None,
     ) -> dict:
-        """Step 7: Allocate resources - VRAM/RAM/CPU from compute optimizer.
+        """Step 8: Allocate resources - VRAM/RAM/CPU from compute optimizer.
         
         Now integrates with AAI TeamAllocator for team-based resource allocation.
         """
         try:
             # Get plan from previous step evidence
             plan_id = None
-            for step in record.steps:
+            for step in reversed(record.steps):
                 if step.step == ExecutionStep.construct_plan and step.evidence:
                     plan_id = step.evidence.get("plan_id")
                     break
@@ -1111,7 +1065,7 @@ class AutonomousExecutor:
             
             # Get objective text for model routing
             objective_text = ""
-            for step in record.steps:
+            for step in reversed(record.steps):
                 if step.step == ExecutionStep.understand_objective and step.evidence:
                     objective_text = step.evidence.get("objective_text", "")
                     break
@@ -1138,167 +1092,34 @@ class AutonomousExecutor:
         self, record: ExecutionRecord, workspace_id: str, actor_id: str,
         context: ExecutionContext | None = None,
     ) -> dict:
-        """Step 8: Select appropriate specialists from agent team coordination.
-        
-        Now integrates with AAI TeamAllocator for dynamic team allocation.
-        """
-        try:
-            # Get plan from previous step evidence
-            plan_id = None
-            for step in record.steps:
-                if step.step == ExecutionStep.construct_plan and step.evidence:
-                    plan_id = step.evidence.get("plan_id")
-                    break
-            
-            if not plan_id:
-                return {
-                    "result": "No plan to select specialists for.",
-                    "evidence": {
-                        "workspace_id": workspace_id,
-                        "actor_id": actor_id,
-                        "step": "select_specialists",
-                        "specialists_selected": False,
-                        "error": "no_plan",
-                    },
-                    "units_consumed": 1,
-                    "output_bytes": 0,
-                    "next_state": ExecutionState.blocked,
-                }
-            
-            # Get required specialist roles from plan (would come from actual plan)
-            required_roles = []
-            
-            # If no specific roles in plan, infer from capabilities
-            if not required_roles:
-                # Default to general specialists
-                required_roles = ["researcher", "analyst", "coder"]
-            
-            # Get team registry and register team
-            registry = _team_registry
-            team_id = f"exec-{record.id[:8]}"
-            
+        """Use only the identities persisted for this plan. Selection grants no authority."""
+        plan = next((s.evidence for s in reversed(record.steps)
+                     if s.step == ExecutionStep.construct_plan and s.evidence), {})
+        agents = plan.get("agents")
+        steps = (plan.get("plan") or {}).get("steps")
+        valid = (plan.get("plan_created") is True and bool(plan.get("plan_id"))
+                 and (record.workspace_id, record.actor_id) == (workspace_id, actor_id)
+                 and (plan.get("workspace_id"), plan.get("actor_id")) == (workspace_id, actor_id)
+                 and isinstance(agents, list) and bool(agents) and isinstance(steps, list) and bool(steps))
+        if valid:
             try:
-                # Build TeamMember objects for each required role
-                members = []
-                for i, role_name in enumerate(required_roles):
-                    try:
-                        role = TeamRole(role_name)
-                    except ValueError:
-                        # Map common role names to TeamRole enum
-                        role_map = {
-                            "researcher": TeamRole.research,
-                            "analyst": TeamRole.data_analysis,
-                            "coder": TeamRole.coding,
-                            "planner": TeamRole.planner,
-                            "reasoner": TeamRole.reasoning,
-                            "reviewer": TeamRole.review,
-                            "verifier": TeamRole.verification,
-                            "coordinator": TeamRole.coordinator,
-                        }
-                        role = role_map.get(role_name, TeamRole.research)
-                    
-                    member = TeamMember(
-                        member_id=f"{team_id}-member-{i}",
-                        role=role,
-                        capabilities=[role.value],
-                        max_steps=5,
-                        max_output_bytes=1024,
-                        parallelism=1,
-                    )
-                    members.append(member)
-                
-                team_definition = TeamDefinition(
-                    team_id=team_id,
-                    workspace_id=workspace_id,
-                    actor_id=actor_id,
-                    objective_digest=str(record.objective_id) if record.objective_id else "autonomous execution",
-                    members=members,
-                    shared_budget_bytes=65536,
-                    total_step_limit=25,
-                    allow_parallel=False,
-                    require_consent=True,
-                )
-                
-                team_result = await registry.register_team(
-                    workspace_id=workspace_id,
-                    actor_id=actor_id,
-                    team=team_definition,
-                )
-                
-                specialists = []
-                for member in members:
-                    specialists.append({
-                        "role": member.role.value if hasattr(member.role, 'value') else str(member.role),
-                        "member_id": member.member_id,
-                        "capabilities": member.capabilities,
-                    })
-                
-                # Now use AAI TeamAllocator for dynamic allocation
-                try:
-                    # Get available agents (would come from actual team registry)
-                    available_agents = []
-                    for member in members:
-                        agent = AgentIdentity(
-                            agent_id=member.member_id,
-                            plan_id=plan_id,
-                            role=member.role.value if hasattr(member.role, 'value') else str(member.role),
-                            capabilities=member.capabilities,
-                            assigned_steps=[],
-                            budget_tokens=1000,
-                            budget_vram_mb=512,
-                        )
-                        available_agents.append(agent)
-                    
-                    # Initialize team allocator if not already
-                    if self._team_allocator is None:
-                        # In real implementation, would need proper integrations
-                        pass
-                    
-                except Exception:
-                    pass
-                
-                return {
-                    "result": f"Selected {len(specialists)} specialists for execution.",
-                    "evidence": {
-                        "workspace_id": workspace_id,
-                        "actor_id": actor_id,
-                        "step": "select_specialists",
-                        "specialists_selected": True,
-                        "team_id": team_id,
-                        "specialists": specialists,
-                    },
-                    "units_consumed": 1,
-                    "output_bytes": 0,
-                    "next_state": ExecutionState.executing,
-                }
-            except Exception as team_exc:
-                return {
-                    "result": f"Team registration failed: {str(team_exc)}",
-                    "evidence": {
-                        "workspace_id": workspace_id,
-                        "actor_id": actor_id,
-                        "step": "select_specialists",
-                        "specialists_selected": False,
-                        "error": str(team_exc),
-                    },
-                    "units_consumed": 1,
-                    "output_bytes": 0,
-                    "next_state": ExecutionState.blocked,
-                }
-        except Exception as exc:
-            return {
-                "result": f"Specialist selection error: {str(exc)}",
-                "evidence": {
-                    "workspace_id": workspace_id,
-                    "actor_id": actor_id,
-                    "step": "select_specialists",
-                    "specialists_selected": False,
-                    "error": str(exc),
-                },
-                "units_consumed": 1,
-                "output_bytes": 0,
-                "next_state": ExecutionState.blocked,
-            }
+                required = {step["id"]: step["capability"] for step in steps}
+                assigned = [key for agent in agents for key in agent["assigned_steps"]]
+                valid = (len(required) == len(steps) == len(assigned)
+                         and set(assigned) == set(required)
+                         and len({agent["member_id"] for agent in agents}) == len(agents)
+                         and all(agent["assigned_steps"] and agent["capabilities"] == [agent["role"]]
+                                 and all(required[key] == agent["role"] for key in agent["assigned_steps"])
+                                 for agent in agents))
+            except (KeyError, TypeError):
+                valid = False
+        evidence = {"workspace_id": workspace_id, "actor_id": actor_id, "step": "select_specialists",
+                    "specialists_selected": valid, "execution_authorized": False}
+        if valid:
+            evidence.update(team_id=plan["plan_id"], specialists=agents)
+        return {"result": f"Selected {len(agents)} specialists." if valid else "Review plan assignments.",
+                "evidence": evidence, "units_consumed": 1, "output_bytes": 0,
+                "next_state": ExecutionState.allocating if valid else ExecutionState.blocked}
 
     async def _step_execute_action(
         self, record: ExecutionRecord, workspace_id: str, actor_id: str,
