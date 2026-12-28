@@ -1152,7 +1152,7 @@ function LocalRoute({ workspace, objective, version, propose, planning }: {
         method: 'POST', cache: 'no-store', signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ workspace_id: workspace, objective_id: objective, operation,
-          id: run?.id, transition_id: transition?.id, confirmed: operation === 'cancel_switch' || undefined, ...(['prepare', 'dispatch'].includes(operation) ? { confirmed: true, objective_version: version,
+          id: run?.id, transition_id: transition?.id, objective_version: version, confirmed: operation === 'cancel_switch' || undefined, ...(['prepare', 'dispatch'].includes(operation) ? { confirmed: true,
             route_token: operation === 'prepare' ? suggestion?.token : token } : {}) }),
       });
       if (response.status === 409 && (operation === 'preview' || operation === 'dispatch')) {

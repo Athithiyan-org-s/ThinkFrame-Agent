@@ -1136,7 +1136,7 @@ struct ObjectiveIntake: View {
                     let rows = try JSONDecoder().decode([ObjectiveRelease].self, from: data)
                     guard rows.count <= 32, rows.allSatisfy({ row in
                         row.job_id == previous?.id && row.objective_id == saved.id &&
-                        row.objective_version == version && row.attempt > 0 && row.reservation_released &&
+                        row.objective_version == version && (1...5).contains(row.attempt) && row.reservation_released &&
                         ["cpu", "cuda"].contains(row.device) && row.release_reason.count <= 64 &&
                         !row.released_at.isEmpty && row.released_at.count <= 64
                     }), try await api.approvalIdentity() == saved.actor_id else { throw APIError.invalidResponse }

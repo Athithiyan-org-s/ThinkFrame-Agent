@@ -43,7 +43,7 @@ export async function boundedText(
       result += decoder.decode(next.value, { stream: true });
     }
     result += decoder.decode();
-    if ('method' in response) checkCommandFields(result);
+    checkJsonFields(result);
     return result;
   } finally {
     await reader.cancel().catch(() => undefined);
@@ -53,12 +53,12 @@ export async function boundedText(
 
 /**
  * A schema or JSON.parse alone only sees the last value for a repeated key.
- * Check the original request before any proxy can serialize a different command.
+ * Check both commands and receipts before the proxy can discard conflicting fields.
  * The caller's parser still validates the JSON grammar and command schema.
  */
-function checkCommandFields(raw: string) {
+function checkJsonFields(raw: string) {
   const scopes: Array<Set<string> | null> = [];
-  const invalid = () => new Error('Invalid command');
+  const invalid = () => new Error('Invalid JSON fields');
   for (let i = 0; i < raw.length; i++) {
     const char = raw[i];
     if (char === '{' || char === '[') {

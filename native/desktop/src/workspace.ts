@@ -91,7 +91,7 @@ function show(data:any){
 function command(label:string,endpoint:string,value:()=>Row){
   button(page,label,async()=>show(await call(endpoint,value())));
 }
-function runs(rows:Row[],resource:string){
+function runs(rows:Row[],resource:string,objective?:{id:string,version:number}){
   output.replaceChildren();
   if(!rows.length)text(output,"No retained runs.");
   for(const row of rows){
@@ -100,7 +100,13 @@ function runs(rows:Row[],resource:string){
     const answer=row.answer??row.result?.text;
     if(answer)text(node,answer,"pre");
     details(node,"Activity, evidence and usage",row);
-    button(node,"Refresh run",async()=>runs([await call(resource,{operation:"read",id:row.id})],resource));
+    button(node,"Refresh run",async()=>{
+      const workspace=space.value,owner=actor;
+      const refreshed=await call(resource,{operation:"read",id:row.id});
+      if(!node.isConnected||workspace!==space.value||owner!==actor)return;
+      if(refreshed?.id!==row.id)throw Error();
+      runs([refreshed],resource,objective);
+    });
     if(resource==="gemini"){
       button(node,"Open hosted objective",()=>hosted(row.id));
       if(["succeeded","failed","cancelled"].includes(row.state) && row.answer_state!=="accounting_pending")editHosted(node,row);
@@ -191,7 +197,8 @@ function runs(rows:Row[],resource:string){
           if(!Array.isArray(records)||records.length>32)throw Error();
           const lines=records.map(receipt=>{
             if(receipt?.job_id!==row.id||receipt.reservation_released!==true||
-              !Number.isSafeInteger(receipt.attempt)||receipt.attempt<1||
+              (objective&&(receipt.objective_id!==objective.id||receipt.objective_version!==objective.version))||
+              !Number.isSafeInteger(receipt.attempt)||receipt.attempt<1||receipt.attempt>5||
               !["cpu","cuda"].includes(receipt.device)||typeof receipt.release_reason!=="string"||
               typeof receipt.released_at!=="string"||!Number.isFinite(Date.parse(receipt.released_at)))throw Error();
             return "Attempt "+receipt.attempt+" · "+receipt.device.toUpperCase()+" reservation released "+
@@ -640,7 +647,7 @@ function objectiveIntake(){
             if(typeof run.id!=="string"||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(run.id)
                 ||typeof run.state!=="string")throw Error();
             fit.textContent="Submitted local run "+run.id+".";
-            runs([run],"local");
+            runs([run],"local",{id:result.id,version:objective_version});
           }catch{
             if(sameObjective())fit.textContent="Submission unconfirmed. Check recent local runs before retrying.";
           }

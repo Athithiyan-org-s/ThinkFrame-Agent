@@ -81,9 +81,11 @@ export async function POST(request: Request) {
       return Response.json({ bound: data.context_bound, attempts }, { headers });
     }
     if (operation === 'releases') {
-      if (!Array.isArray(data) || data.some(row => row?.job_id !== command.id ||
+      if (!Number.isSafeInteger(command.objective_version) || command.objective_version < 1 ||
+          command.objective_version > 16 || !Array.isArray(data) || data.length > 32 ||
+          data.some(row => row?.job_id !== command.id || row.objective_version !== command.objective_version ||
           row.objective_id !== command.objective_id || row.reservation_released !== true ||
-          !Number.isSafeInteger(row.attempt) || !['cpu', 'cuda'].includes(row.device) ||
+          !Number.isSafeInteger(row.attempt) || row.attempt < 1 || row.attempt > 5 || !['cpu', 'cuda'].includes(row.device) ||
           typeof row.release_reason !== 'string' || !Number.isFinite(Date.parse(row.released_at))))
         return unavailable(502);
       return Response.json(data.map(row => ({

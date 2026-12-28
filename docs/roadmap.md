@@ -1644,3 +1644,12 @@ Local model review and history passed 19 cases plus 10 release API exercises
 with simulated PostgREST. The eight previously skipped AAI cases passed with
 the Rust 1.92 sandbox on a temporary socket. Four Rust unit tests also passed.
 Live GPU reclamation and device acceptance remain open.
+
+### PR #90 · Objective release history across clients
+
+In Progress · S2-03, S4-01, S8-06 · AAI-06–09.
+Next.js, Python Web, Android and Tauri now check the objective revision as
+iOS does. All five clients enforce bounded attempt numbers. Tauri preserves
+the objective through run refresh. Next.js checks ambiguous fields in both
+commands and receipts. Desktop TypeScript and Vite build passed along with
+four isolated proxy exercises. Android and iOS device acceptance is pending.

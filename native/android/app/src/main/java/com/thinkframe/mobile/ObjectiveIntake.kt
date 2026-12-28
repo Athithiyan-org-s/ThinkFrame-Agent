@@ -664,9 +664,9 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                             val details = (0 until rows.length()).joinToString("\n") { index ->
                                 val row = rows.getJSONObject(index)
                                 val device = row.getString("device")
-                                val attempt = row.getInt("attempt")
-                                require(row.getString("job_id") == previous && row.getString("objective_id") == target &&
-                                    row.get("reservation_released") == true && device in setOf("cpu", "cuda") && attempt > 0)
+                                val attempt = row.get("attempt") as Int
+                                require(row.get("objective_version") == version && row.getString("job_id") == previous && row.getString("objective_id") == target &&
+                                    row.get("reservation_released") == true && device in setOf("cpu", "cuda") && attempt in 1..5)
                                 val released = row.get("released_at") as String
                                 val reason = label(row.get("release_reason") as String)
                                 "Attempt $attempt · ${device.uppercase()} reservation released $released · $reason"

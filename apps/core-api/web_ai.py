@@ -2697,10 +2697,13 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                     details = ''
                     for receipt in receipts:
                         if (receipt.get('job_id') != run_id or receipt.get('objective_id') != identity
+                                or type(receipt.get('objective_version')) is not int or receipt['objective_version'] != version
+                                or type(receipt.get('attempt')) is not int or not 1 <= receipt['attempt'] <= 5
                                 or receipt.get('reservation_released') is not True
                                 or receipt.get('device') not in ('cpu', 'cuda')):
                             bad_core()
-                        details += ('<li>' + e(receipt['device'].upper()) + ' reservation released '
+                        details += ('<li>Attempt ' + str(receipt['attempt']) + ' · '
+                                    + e(receipt['device'].upper()) + ' reservation released '
                                     + e(receipt.get('released_at')) + ' · '
                                     + e(receipt.get('release_reason')) + '</li>')
                     content += ('<ul>' + details + '</ul><p>Physical memory reclamation is unverified.</p>'
