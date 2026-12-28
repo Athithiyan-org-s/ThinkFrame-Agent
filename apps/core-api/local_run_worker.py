@@ -24,7 +24,7 @@ from pydantic import Field
 
 class LocalRPC(WorkerRPC):
     _names = WorkerRPC._names | {"claim_pinned_residency", "record_pinned_residency", "local_objective_route","route_still_current","consume_mixed_tool","consume_bound_local_tool","dispatch_branch","dispatch_answer_tool","dispatch_local_recovery","dispatch_objective", "read_local_ai_context", "purge_expired_local_ai_runs", "local_objective_checkpoint", "local_specialist", "bind_local_model_route","claim_profiled_text_capacity","local_context_binding",
-        "reserve_local_prompt_tokens","dispatch_local_prompt_tokens","settle_local_checkpoint","mark_local_prompt_uncertain","read_local_prompt_budget",
+        "reserve_local_prompt_tokens","reserve_local_checkpoint","dispatch_local_prompt_tokens","settle_local_checkpoint","mark_local_prompt_uncertain","read_local_prompt_budget",
         "read_graph_model_authorization","recover_graph_local_prompt_checkpoint","read_reserved_local_prompt"}
 
 
@@ -220,8 +220,8 @@ def make_handler(rpc,store,worker_id):
                         or measurement!=graph_authorization.prompt_measurement):
                     raise JobFailure("LOCAL_GRAPH_PROMPT_CHANGED")
 
-            async def reserve_prompt(node, prompt, measurement):
-                nonlocal reserved_input_tokens,reserved_output_tokens
+            async def reserve_prompt(node, prompt, measurement, start: Checkpoint | None = None):
+                nonlocal reserved_input_tokens, reserved_output_tokens, version
                 require_exact_prompt(node,prompt,measurement)
                 if graph_authorization is not None:
                     await authorize()
@@ -231,12 +231,30 @@ def make_handler(rpc,store,worker_id):
                         measurement.prompt_digest != resumable[node]
                         or (measurement.input_tokens, measurement.output_reserved) != prompt_reservations[node]):
                     raise JobFailure("LOCAL_PROMPT_CHANGED")
-                reply=json.loads(await rpc("reserve_local_prompt_tokens",{
+                payload = {
                     **binding,"p_node":node,"p_prompt_digest":measurement.prompt_digest,
                     "p_input_tokens":measurement.input_tokens,"p_output_tokens":measurement.output_reserved,
                     "p_route":measurement.route.model_dump(mode="json"),
                     "p_profile":measurement.profile.model_dump(mode="json"),
-                }))
+                }
+                if start is None:
+                    reply = json.loads(await rpc("reserve_local_prompt_tokens", payload))
+                else:
+                    # A missing acknowledgement leaves the lease recoverable.
+                    # Never dispatch on a partial reservation or checkpoint.
+                    raw = await rpc("reserve_local_checkpoint", {
+                        **payload, "p_expected": version,
+                        "p_snapshot": start.model_dump(mode="json", exclude_none=True),
+                    })
+                    try:
+                        response = json.loads(raw)
+                        written = StoredCheckpoint.model_validate_json(json.dumps(response["checkpoint"]))
+                        reply = response["reservation"]
+                    except (ValueError, TypeError, KeyError, RecursionError):
+                        raise JobOutcomeUnknown from None
+                    if written.version != version + 1 or written.snapshot != start:
+                        raise JobOutcomeUnknown
+                    version = written.version
                 if (not isinstance(reply,dict)
                         or reply.get("prompt_digest")!=measurement.prompt_digest
                         or reply.get("input_tokens")!=measurement.input_tokens
@@ -570,6 +588,10 @@ def make_handler(rpc,store,worker_id):
                 bound_tool_for=tool_for if grant else None,
                 delegate=delegate if selected_input is None and distributed() and graph_authorization is None and reviewed_plan is None else None,
                 reserve_prompt=reserve_prompt if saved.mode=="registered" else None,
+                reserve_start=reserve_prompt if (
+                    saved.mode == "registered" and job.attempt == 1 and initial is None
+                    and not distributed() and graph_authorization is None and grant is None and explicit is None
+                ) else None,
                 dispatch_prompt=dispatch_prompt if saved.mode=="registered" else None,
                 settle_prompt=stage_settlement if saved.mode=="registered" else None,
                 uncertain_prompt=uncertain_prompt if saved.mode=="registered" else None,

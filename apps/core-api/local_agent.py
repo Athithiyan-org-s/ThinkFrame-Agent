@@ -694,6 +694,7 @@ async def execute_local_plan(
     stream_answer: Callable[[LocalChatRequest, PromptMeasurement], Awaitable[LocalChatResult]] | None = None,
     delegate: Callable[[str, LocalChatRequest, PromptMeasurement], Awaitable[LocalChatResult]] | None = None,
     reserve_prompt: Callable[[str, LocalChatRequest, PromptMeasurement], Awaitable[None]] | None = None,
+    reserve_start: Callable[[str, LocalChatRequest, PromptMeasurement, Checkpoint], Awaitable[None]] | None = None,
     dispatch_prompt: Callable[[str, LocalChatRequest, PromptMeasurement], Awaitable[None]] | None = None,
     settle_prompt: Callable[[str, LocalChatRequest, PromptMeasurement, LocalChatResult], Awaitable[None]] | None = None,
     uncertain_prompt: Callable[[str, PromptMeasurement], Awaitable[None]] | None = None,
@@ -707,6 +708,12 @@ async def execute_local_plan(
             or sum(len(msg.content.encode()) for msg in request.messages) > MAX_CONTEXT_BYTES):
         raise JobFailure("INVALID_LOCAL_CONTEXT")
 
+    if reserve_start is not None and (
+            save is None or reserve_prompt is None or dispatch_prompt is None or settle_prompt is None
+            or uncertain_prompt is None or delegate is not None or initial is not None
+            or explicit_plan is not None or exact_prompt_measurement is not None
+            or tool_for is not None or bound_tool_for is not None):
+        raise JobFailure("INVALID_LOCAL_CONTEXT")
     resuming = resume_answer_digest is not None
     if resuming and (
             initial is None or initial.started != ["answer"] or exact_prompt_measurement is not None
@@ -748,6 +755,8 @@ async def execute_local_plan(
         raise JobFailure("LOCAL_CONTEXT_UNAVAILABLE") from None
     if isinstance(runtime,LocalInference):
         runtime=BoundLocalInference(runtime,route,reauthorize=reauthorize,profile=profile)
+    if reserve_start is not None and route.mode != "registered":
+        raise JobFailure("INVALID_LOCAL_CONTEXT")
     context=profile.effective
     if exact_prompt_measurement is not None and (
             route != exact_prompt_measurement.route or profile != exact_prompt_measurement.profile):
@@ -844,7 +853,7 @@ async def execute_local_plan(
             raise JobFailure("LOCAL_TOKEN_ACCOUNTING_MISMATCH")
 
     async def call(messages, limit, max_bytes=MAX_RESULT_BYTES, node=None, reservation_id=None,
-                   prepared_measurement=None):
+                   prepared_measurement=None, reserve=reserve_prompt):
         await reauthorize()
         try:
             prompt = prompt_request(messages, limit)
@@ -865,10 +874,10 @@ async def execute_local_plan(
             if resuming and (reservation_id != "answer" or measurement.route.mode != "registered"
                              or measurement.prompt_digest != resume_answer_digest):
                 raise JobFailure("LOCAL_PROMPT_CHANGED")
-            if reserve_prompt is not None:
+            if reserve is not None:
                 if reservation_id is None:
                     raise JobFailure("LOCAL_PROMPT_RESERVATION_ID_REQUIRED")
-                await reserve_prompt(reservation_id,prompt,measurement)
+                await reserve(reservation_id, prompt, measurement)
             if delegate and node:
                 # The remote specialist owns its preflight, dispatch and SQL
                 # settlement transitions for this already-reserved node.
@@ -988,12 +997,16 @@ async def execute_local_plan(
                 # answer still needs its own exact measurement and admission.
                 planner_measurement = None
             if planner_measurement is not None:
-                if save:
-                    # If interrupted after this point, the original checkpoint
-                    # prevents an automatic replay of a dispatched planner.
-                    await save(Checkpoint(proposal=proposal))
+                planner_start = Checkpoint(proposal=proposal)
+
+                async def reserve_planner(node, prompt, measurement):
+                    await reserve_start(node, prompt, measurement, planner_start)
+
+                if save and reserve_start is None:
+                    await save(planner_start)
                 planner = await call(planner_messages, planner_limit, SUPPORT_OUTPUT_BYTES,
-                                     reservation_id="planner", prepared_measurement=planner_measurement)
+                                     reservation_id="planner", prepared_measurement=planner_measurement,
+                                     reserve=reserve_planner if reserve_start else reserve_prompt)
                 planning = PlanningUsage(
                     prompt_tokens=planner.prompt_tokens, completion_tokens=planner.completion_tokens,
                 )
@@ -1060,10 +1073,25 @@ async def execute_local_plan(
         ]
         active = [task for task in tasks if task.task_id not in blocked]
         checkpoint = checkpoint.update(
-            missed=checkpoint.missed + blocked, started=[task.task_id for task in active],
+            missed=checkpoint.missed + blocked,
+            started=[] if reserve_start else [task.task_id for task in active],
         )
-        if save and not resuming:
+        if save and not resuming and (reserve_start is None or blocked):
             await save(checkpoint)
+
+        # Only ledger transitions are serialized. A sibling may finish while
+        # another is measuring its prompt, so build from the latest revision
+        # under the same lock used to persist completed answers.
+        revision_lock = asyncio.Lock()
+
+        async def reserve_task(node, prompt, measurement):
+            nonlocal checkpoint
+            async with revision_lock:
+                started = checkpoint.update(started=[*checkpoint.started, node])
+                await reserve_start(node, prompt, measurement, started)
+                checkpoint = started
+
+        reserve = reserve_task if reserve_start else reserve_prompt
 
         async def execute_task(task):
             if task.action == "tool":
@@ -1078,7 +1106,7 @@ async def execute_local_plan(
                 messages = list(request.messages)
                 if granted or answer_reference:
                     messages[-1] = Message(role="user", content=messages[-1].content + (granted or "") + (answer_reference or ""))
-                return await call(messages, request.max_output_tokens, reservation_id="answer")
+                return await call(messages, request.max_output_tokens, reservation_id="answer", reserve=reserve)
             evidence = {
                 identifier: clip(checkpoint.outputs[identifier].text)
                 for identifier in sorted(task.dependencies) if identifier in checkpoint.outputs
@@ -1141,7 +1169,7 @@ async def execute_local_plan(
             return await call(messages, limit, MAX_RESULT_BYTES if task.action == "finalize" else SUPPORT_OUTPUT_BYTES,
                 node=None if task.action == "finalize" else task.task_id,
                 reservation_id="answer" if task.action == "finalize" else task.task_id,
-                prepared_measurement=measured)
+                prepared_measurement=measured, reserve=reserve)
 
         async def observe(task):
             try:
@@ -1162,14 +1190,15 @@ async def execute_local_plan(
         try:
             for finished in asyncio.as_completed(running):
                 key, reply, unusable = await finished
-                checkpoint = checkpoint.update(
-                    started=[k for k in checkpoint.started if k!=key],
-                    outputs=checkpoint.outputs | ({key:reply} if reply is not None else {}),
-                    missed=sorted([*checkpoint.missed,key]) if reply is None else checkpoint.missed,
-                    unusable=sorted([*checkpoint.unusable,key]) if unusable else checkpoint.unusable,
-                )
-                if save and delegate is None:
-                    await save(checkpoint)
+                async with revision_lock:
+                    checkpoint = checkpoint.update(
+                        started=[k for k in checkpoint.started if k!=key],
+                        outputs=checkpoint.outputs | ({key:reply} if reply is not None else {}),
+                        missed=sorted([*checkpoint.missed,key]) if reply is None else checkpoint.missed,
+                        unusable=sorted([*checkpoint.unusable,key]) if unusable else checkpoint.unusable,
+                    )
+                    if save and delegate is None:
+                        await save(checkpoint)
             if save and delegate is not None and active:
                 await save(checkpoint)
         finally:

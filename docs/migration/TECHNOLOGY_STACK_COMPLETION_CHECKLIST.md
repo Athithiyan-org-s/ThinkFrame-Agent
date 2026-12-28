@@ -3049,3 +3049,13 @@ reservations and flag unresolved dispatches after a run ends.
 Local checks used PostgreSQL, PostgREST and synthetic listener output.
 The Windows desktop cross-build and client rendering checks are separate
 from device acceptance. No hosted migration or deployment was performed.
+
+### 2026-12-28 · PR #90 · Coordinator start recovery
+
+In Progress · S2-03, S4-01, S5-01/02, S8-06 · AAI-02–05/07/09.
+The local worker requires the exact returned snapshot and reservation
+before dispatch. PostgreSQL rechecks the lease and prior version and
+rejects altered starts. Local replacement leases recovered eight cases
+on each side of the transaction using a synthetic model listener. Forced
+checkpoint failures left no new reservation. Parallel completion order
+was exercised separately. No hosted database was changed.

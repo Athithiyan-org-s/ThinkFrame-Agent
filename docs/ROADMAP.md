@@ -1544,3 +1544,13 @@ of registered plans with saved grants. All five clients distinguish
 confirmed output from unresolved reservations for the selected run.
 Apply 20261216020400 before starting the new worker in a local environment.
 Distributed specialist ownership and the free-only policy are unchanged.
+
+## 2026-12-28 · PR #90 · Interrupted model starts
+
+In Progress · AAI-02–05/07/09 · Phases 08, 10, 13–14, 17, 19–21.
+A new registered coordinator run records each start together with the
+token reservation needed to recover it. A parallel task can finish
+while a sibling is still preparing its input. Only the checkpoint writes
+are serialized. Existing grants, externally owned tasks, graph operations
+and replacement leases keep their own recovery rules. Requires local
+migration 20261216020500 after 20261216020400.
