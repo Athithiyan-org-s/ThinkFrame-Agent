@@ -3194,3 +3194,14 @@ processed batches of 16 and 1. Stale acknowledgements left newer events
 intact and all jobs stayed queued. PostgreSQL 17.5 fixture replay reconciled
 396 identities with six worker assertion suites. Multi-host failure recovery
 and a real PostgREST deployment remain unverified.
+
+### PR #90 · Saved clarification answers
+
+In Progress · S2-03, S3-04, S4-01, S8-06 · AAI-02, AAI-08–09.
+All five clients can review earlier clarification answers and identify
+answers still in use. Core reconstructs receipt origins and suppresses
+unverified history. Go and gRPC admit scoped versioned history reads.
+Local checks passed for 60 clarification tests, 33 Next.js panel tests,
+the desktop frontend build and five Go to Core mTLS cases with fixture
+data. The Go review test still expects an ambiguous duplicate operation
+to pass. Both transports reject it. Device acceptance remains open.

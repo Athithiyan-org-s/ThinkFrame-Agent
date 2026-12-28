@@ -238,6 +238,13 @@ private struct IntakeSnapshot: Decodable {
         let version: Int
         let answer: String
     }
+    struct SavedAnswer: Decodable {
+        let version: Int
+        let question, answer: String
+        let active: Bool
+    }
+    let answer_history: [SavedAnswer]?
+    let answer_history_notice: String?
     let previous_answers: [String: PriorAnswer]?
     let evidence_review: EvidenceReview?
     let reference_choices: [[String: String]]?
@@ -680,6 +687,17 @@ struct ObjectiveIntake: View {
                     Text("Graph revision " + String(graph) + " · active jobs " +
                          (view.execution?.graph_active.map { String($0) } ?? "unknown") +
                          (view.execution?.graph_open == true ? " · open" : " · closed"))
+                }
+                if let message = view.answer_history_notice { Text(message) }
+                if let answers = view.answer_history, !answers.isEmpty {
+                    DisclosureGroup("Saved clarification answers") {
+                        ForEach(answers.indices, id: \.self) { index in
+                            let item = answers[index]
+                            Text("Revision " + String(item.version) + (item.active ? " · In use" : " · Earlier answer"))
+                            Text(item.question)
+                            Text(item.answer).textSelection(.enabled)
+                        }
+                    }
                 }
                 ForEach(view.intake_history ?? [], id: \.previous_version) { prior in
                     Text("Earlier revision " + String(prior.previous_version) + " · " + (prior.intake?.instructions ?? "Unavailable"))

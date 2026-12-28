@@ -700,6 +700,15 @@ function objectiveIntake(){
       }
     }
     if(result.execution?.graph_revision)text(view,"Graph revision "+result.execution.graph_revision+" · active jobs "+result.execution.graph_active+(result.execution.graph_open?" · open":" · closed"));
+    if(result.answer_history_notice)text(view,result.answer_history_notice);
+    if(result.answer_history?.length){
+      const history=document.createElement("details");view.append(history);
+      text(history,"Saved clarification answers","summary");
+      for(const item of result.answer_history){
+        text(history,"Revision "+item.version+" · "+(item.active?"In use":"Earlier answer"));
+        text(history,item.question);text(history,item.answer,"pre");
+      }
+    }
     for(const prior of result.intake_history??[])details(view,"Earlier revision "+prior.previous_version,prior.intake??{state:"unavailable"});
     let unsavedContract=()=>false;
     if(result.intake)text(view,result.intake.instructions);

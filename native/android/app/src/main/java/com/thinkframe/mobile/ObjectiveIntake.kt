@@ -816,6 +816,19 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
             if (execution?.has("graph_revision") == true)
                 Text("Graph revision " + execution.getInt("graph_revision") + " · active jobs " + execution.getInt("graph_active") +
                     if (execution.getBoolean("graph_open")) " · open" else " · closed")
+            if (retained.has("answer_history_notice")) Text(retained.getString("answer_history_notice"))
+            retained.optJSONArray("answer_history")?.let { history ->
+                var showAnswers by remember(owner, target, version, routeActor) { mutableStateOf(false) }
+                TextButton(onClick = { showAnswers = !showAnswers }) {
+                    Text(if (showAnswers) "Hide clarification answers" else "Saved clarification answers")
+                }
+                if (showAnswers) for (item in history.objects()) {
+                    val status = if (item.get("active") == true) "In use" else "Earlier answer"
+                    Text("Revision " + item.getInt("version") + " · " + status)
+                    Text(item.getString("question"))
+                    SelectionContainer { Text(item.getString("answer")) }
+                }
+            }
             for (prior in retained.optJSONArray("intake_history").objects())
                 Text("Earlier revision " + prior.getInt("previous_version") + " · " +
                     (prior.optJSONObject("intake")?.optString("instructions") ?: "Unavailable"))

@@ -2744,6 +2744,15 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         if execution.get('graph_revision'):
             content += '<p>Graph revision ' + e(execution['graph_revision']) + ' · active jobs ' + e(execution['graph_active']) + (
                 ' · open' if execution['graph_open'] else ' · closed') + '</p>'
+        if result.get("answer_history_notice"):
+            content += "<p>" + e(result["answer_history_notice"]) + "</p>"
+        if result.get("answer_history"):
+            content += "<details><summary>Saved clarification answers</summary>"
+            for item in rows(result["answer_history"], 120):
+                status = "In use" if item["active"] is True else "Earlier answer"
+                content += ("<p>Revision " + e(item["version"]) + " · " + status + "</p><p>"
+                            + e(item["question"]) + "</p><pre>" + e(item["answer"]) + "</pre>")
+            content += "</details>"
         for prior in rows(result.get('intake_history', []), 6):
             content += '<p>Earlier revision ' + e(prior['previous_version']) + ' · ' + e(
                 (prior.get('intake') or {}).get('instructions', 'Unavailable')) + '</p>'

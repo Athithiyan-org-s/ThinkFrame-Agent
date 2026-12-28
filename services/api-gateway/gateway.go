@@ -23,6 +23,7 @@ const maxResponse = 2 * 1024 * 1024
 
 const uuidPattern = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 
+var objectiveUUID = regexp.MustCompile("^" + uuidPattern + "$")
 var workspaceRoute = regexp.MustCompile("^/v1/workspaces/" + uuidPattern + "(/members|/activity|/usage|/gemini-connection)?$")
 var organizationRoute = regexp.MustCompile("^/v1/organizations/" + uuidPattern + "/activity$")
 var runRoute = regexp.MustCompile("^/v1/offline/runs/" + uuidPattern + "(/events|/cancel)?$")
@@ -164,7 +165,7 @@ func objectiveLookup(raw []byte) ([]byte, error) {
 			return nil, denied
 		}
 		switch key {
-		case "operation", "id", "workspace_id":
+		case "operation", "id", "workspace_id", "request_id":
 			var value string
 			if decoder.Decode(&value) != nil || value == "" {
 				return nil, denied
@@ -187,11 +188,21 @@ func objectiveLookup(raw []byte) ([]byte, error) {
 	}
 	switch lookup["operation"] {
 	case "read", "plans":
-		if lookup["version"] != nil {
+		if lookup["version"] != nil || lookup["request_id"] != nil {
 			return nil, denied
 		}
-	case "review_tools":
+	case "clarification_history":
 		if lookup["version"] == nil {
+			return nil, denied
+		}
+		for _, key := range []string{"workspace_id", "id", "request_id"} {
+			value, ok := lookup[key].(string)
+			if !ok || !objectiveUUID.MatchString(value) {
+				return nil, denied
+			}
+		}
+	case "review_tools":
+		if lookup["version"] == nil || lookup["request_id"] != nil {
 			return nil, denied
 		}
 	default:

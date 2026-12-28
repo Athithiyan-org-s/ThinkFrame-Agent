@@ -58,6 +58,12 @@ def route_allowed(method: str, path: str, command: dict | None = None) -> bool:
             if (os.getenv("THINKFRAME_GRPC_LOCAL_AI_ENABLED") != "true" or not isinstance(command, dict)
                     or any(not isinstance(command.get(k), str) or not command[k] for k in keys)):
                 return False
+            if command["operation"] == "clarification_history":
+                version = command.get("version")
+                return (set(command) == keys | {"version", "request_id"}
+                        and type(version) is int and 1 <= version <= 16
+                        and all(isinstance(command[k], str) and re.fullmatch(_UUID, command[k])
+                                for k in ("id", "workspace_id", "request_id")))
             if command["operation"] == "review_tools":
                 version = command.get("version")
                 return set(command) == keys | {"version"} and type(version) is int and 1 <= version <= 16

@@ -1320,7 +1320,30 @@ def clarification_chain(row):
     return result[::-1], prior_origins
 
 
-def previous_answers(row, intake):
+def answer_history(row, intake):
+    """Show only reconstructed receipts. An answer can survive a later revision."""
+    if not row.get("intake") or row.get("state") not in {
+        "ready_for_planning", "clarification_required", "admitted"
+    }:
+        return {}
+    if not (row.get("answers") or row.get("clarifications") or row.get("intake_history")):
+        return {}
+    try:
+        events, prior_origins = clarification_chain(row)
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError):
+        return {"answer_history_notice": "Saved answer history could not be verified."}
+    view = {"answer_history": [
+        {"version": event["version"], "question": event["questions"][key],
+         "answer": answer, "active": key in event["active_keys"]}
+        for event in events for key, answer in event["answers"].items()
+    ]} if events else {}
+    suggestions = previous_answers(row, intake, prior_origins)
+    if suggestions:
+        view["previous_answers"] = suggestions
+    return view
+
+
+def previous_answers(row, intake, prior_origins):
     """Suggest only matching questions from the immediately preceding local contract."""
     if (row.get("state") != "clarification_required" or row.get("execution")
             or intake.privacy != "local_only" or not row.get("intake_history")):
@@ -1328,7 +1351,6 @@ def previous_answers(row, intake):
     try:
         if type(row["version"]) is not int or not 1 < row["version"] < 15:
             return {}
-        _, prior_origins = clarification_chain(row)
         prior = row["intake_history"][-1]
         old = Intake.model_validate(prior["intake"])
         # Assignment-only revisions preserve the source identity, but answers
@@ -1353,7 +1375,8 @@ def project(row, *, actor, workspace, objective_id):
         raise HTTPException(502, "Objective response scope changed")
     row = {k: v for k, v in row.items() if k not in ("sandbox_output", "sandbox_notice", "synthesis_output", "synthesis_notice",
                                                         "studio_copy", "studio_notice", "summary_revision", "citation_review",
-                                                        "reference_copy", "reference_copy_notice")}
+                                                        "reference_copy", "reference_copy_notice",
+                                                        "answer_history", "answer_history_notice", "previous_answers")}
     raw = row.get("intake")
     if raw is None:
         return row
@@ -1362,7 +1385,6 @@ def project(row, *, actor, workspace, objective_id):
     except ValueError:
         raise HTTPException(502, "Stored objective contract unavailable") from None
     assessment = assess_objective(intake.instructions)
-    suggestions = previous_answers(row, intake)
     history = row.get("intake_history", [])
     editable = (row.get("state") in ("ready_for_planning", "clarification_required")
                 and not row.get("execution") and type(row.get("version")) is int and 1 <= row["version"] < 15
@@ -1375,10 +1397,9 @@ def project(row, *, actor, workspace, objective_id):
         "sources": [{"label": ("Sampled " if s.kind == "video_extraction" else "") + f"{s.kind} · {s.id}" + (f" · chunk {s.ordinal}" if s.ordinal is not None else "")
                      + f" · {s.digest[:12]}", "selected": s.assigned_to or ""} for s in intake.sources],
     } if targets else None
-    return {**row, "assessment": asdict(assessment),
+    return {**row, **answer_history(row, intake), "assessment": asdict(assessment),
             **({"evidence_review": review} if review else {}),
             **({"summary_revision": summary} if summary else {}),
-            **({"previous_answers": suggestions} if suggestions else {}),
             "tool_run_blocker": tool_run_blocker(intake),
             "can_continue_interpretation": not intake.exclusions,
             "can_interpret": bool(not intake.interpretation_only and not intake.constraints

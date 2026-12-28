@@ -20,6 +20,8 @@ type EvidenceReview = {
 type CopyTarget = { id: string; studio_copy?: Intake['studio_copy']; studio_notice?: string };
 type Intake = {
   evidence_review?: EvidenceReview;
+  answer_history?: { version: number; question: string; answer: string; active: boolean }[];
+  answer_history_notice?: string;
   previous_answers?: Record<string, { version: number; answer: string }>;
   id: string; actor_id?: string; state: string; version: number;
   release_notes?: { key: string; digest: string; outcome: string; anchor: string; answer: string;
@@ -694,6 +696,15 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
           void send('revise', { request_id: crypto.randomUUID(), version: open.version,
             intake: { ...open.intake, instructions: revisionText ?? open.intake!.instructions, sources } });
         }}>Save objective revision</button>
+      </details>}
+      {open.answer_history_notice && <p role="status">{open.answer_history_notice}</p>}
+      {!!open.answer_history?.length && <details>
+        <summary>Saved clarification answers</summary>
+        {open.answer_history.map((item, index) => <div key={index}>
+          <p>Revision {item.version} · {item.active ? 'In use' : 'Earlier answer'}</p>
+          <p>{item.question}</p>
+          <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{item.answer}</p>
+        </div>)}
       </details>}
       {open.intake_history?.map((entry) => <details key={entry.request_id}>
         <summary>Previous objective revision {entry.previous_version}</summary>
