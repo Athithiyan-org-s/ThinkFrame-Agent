@@ -1496,3 +1496,12 @@ knowledge search into a new local team run. The prompt records the original
 ranks and hit count. Users can still choose the whole step. Core and SQL
 enforce the 2,000-byte limit and recheck every dependency, including sources
 omitted from the copy. The new selection requires migration 20261216020100.
+
+## 2026-12-28 · PR #90 · Local assignment identity
+
+In Progress · AAI-02–05, AAI-07–09 · Phases 08, 10, 13–14, 17, 20.
+Local semantic proposals cannot reuse the planner reservation or refer to
+a later task. Combining identical independent work keeps both objective
+anchors. Repeating the same assignment under the same role no longer
+spends the last specialist slot. Direct prompts also check measurement
+identity before reservation.

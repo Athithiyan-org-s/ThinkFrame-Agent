@@ -128,7 +128,13 @@ class SemanticProposal(Proposal):
     interpretation: list[IntentEvidence] = Field(min_length=1, max_length=4, repr=False)
 
     def bound_interpretation(self, subject):
-        expected = {item.id for item in self.tasks}
+        # The planner has already spent this reservation. Model-assigned
+        # names cannot alias it or depend on a later assignment.
+        expected = set()
+        for task in self.tasks:
+            if task.id == "planner" or set(task.after) - expected:
+                raise ValueError("Invalid planner assignment")
+            expected.add(task.id)
         anchors = set()
         linked = set()
         for item in self.interpretation:
@@ -140,6 +146,18 @@ class SemanticProposal(Proposal):
         if linked != expected:
             raise ValueError("Specialist assignments need exact objective evidence")
         return self.interpretation
+
+    def assignments(self, subject: str) -> tuple[Proposal, list[IntentEvidence]]:
+        interpretation = self.bound_interpretation(subject)
+        suggested = consolidate(Proposal(tasks=self.tasks))
+        if len(suggested.tasks) < len(self.tasks):
+            # Only identical, independent assignments can collapse to one.
+            # Anchors for either (or both) still describe the surviving task.
+            interpretation = [
+                record.model_copy(update={"task_ids": [suggested.tasks[0].id]})
+                if record.task_ids else record for record in interpretation
+            ]
+        return suggested, interpretation
 
 
 class LocalGraph(Proposal):
@@ -823,7 +841,7 @@ async def execute_local_plan(
             measurement = prepared_measurement
             if measurement is None:
                 measurement = await runtime.measure_prompt(prompt)
-            elif (measurement.route != route or measurement.profile != profile
+            if (measurement.route != route or measurement.profile != profile
                     or measurement != build_prompt_measurement(route, profile, prompt, measurement.input_tokens)):
                 raise LocalUnavailable("LOCAL_PROMPT_CHANGED")
             if exact_prompt_measurement is not None and measurement != exact_prompt_measurement:
@@ -965,16 +983,12 @@ async def execute_local_plan(
                 try:
                     if planner.finish_reason == "stop":
                         semantic = SemanticProposal.model_validate(decode_execution_json(planner.text))
-                        interpretation = semantic.bound_interpretation(subject)
-                        suggested = consolidate(Proposal(tasks=semantic.tasks))
+                        suggested, interpretation = semantic.assignments(subject)
                         if len(suggested.tasks) <= slots and policy.permits(suggested):
-                            selected_ids = {task.id for task in suggested.tasks}
                             proposal = LocalGraph(tasks=suggested.tasks)
                             planning = PlanningUsage(
                                 prompt_tokens=planner.prompt_tokens, completion_tokens=planner.completion_tokens,
-                                interpretation=[record.model_copy(update={
-                                    "task_ids": [task_id for task_id in record.task_ids if task_id in selected_ids],
-                                }) for record in interpretation],
+                                interpretation=interpretation,
                             )
                 except ValueError:
                     # The complete original objective remains available to the direct answer.
@@ -1172,7 +1186,9 @@ async def execute_local_plan(
             if not revision:
                 revision = revise_incomplete(checkpoint.proposal, lead, result.text,
                                              result.finish_reason == "length", policy.roles)
-            if revision and policy.permits(revision):
+            if (revision and policy.permits(revision)
+                    and (revision.tasks[-1].role != lead.role
+                         or revision.tasks[-1].objective.strip() != lead.objective.strip())):
                 child = revision.tasks[-1]
                 checkpoint = checkpoint.update(
                     proposal=revision.model_dump(), previous_proposal=checkpoint.proposal.model_dump(),

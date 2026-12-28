@@ -2995,3 +2995,11 @@ Tamil excerpts, stale omitted hits, changed ranks, concurrent retries and
 caller isolation. Web and desktop checks covered preview and retry identity.
 Mobile syntax was checked. Device builds and real inference remain open.
 No hosted migration was applied.
+
+### 2026-12-28 · PR #90 · Local planner and reservation binding
+
+In Progress · S2-03, S5-01/02, S8-06 · AAI-02–05, AAI-07–09.
+Local planner, direct dispatch and durable replay checks covered aliases,
+duplicate work, scoped delegation and prompt drift. Six runs used the worker,
+PostgREST and a synthetic listener. Registered-model result reads still
+need support for the database prompt_accounting projection.
