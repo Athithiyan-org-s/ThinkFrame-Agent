@@ -1328,7 +1328,7 @@ function ObjectiveNode({
   const pending = useRef<string | null>(null);
   if (!nodes.success) return null;
   const entries = Object.entries(nodes.data).filter(
-    ([, data]) => !data.skipped,
+    ([, data]) => !('skipped' in data),
   );
   async function submit() {
     if (!node || !objective.trim() || busy) return;
@@ -1353,6 +1353,9 @@ function ObjectiveNode({
       });
       if (!response.ok) throw Error();
       const row = localRun.parse((await response.json()).data);
+      if (row.id !== id || row.workspace_id !== workspaceId ||
+          row.actor_id !== run.actor_id || row.resource_id !== id ||
+          row.mode !== 'team' || row.max_output !== 512) throw Error();
       setNotice('Saved local objective ' + row.id + ' · ' + row.state);
     } catch {
       setNotice(
@@ -1373,6 +1376,7 @@ function ObjectiveNode({
             value={node}
             onChange={(event) => {
               pending.current = null;
+              setNotice('');
               setNode(event.target.value);
             }}
           >
@@ -1394,6 +1398,7 @@ function ObjectiveNode({
             maxLength={600}
             onChange={(event) => {
               pending.current = null;
+              setNotice('');
               setObjective(event.target.value);
             }}
           />

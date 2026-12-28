@@ -1478,3 +1478,12 @@ Manual and scheduled objectives recheck knowledge behind both the selected
 input and its run conditions while queuing the local job. A changed or
 expired source blocks new dependent work. Unrelated branches and retained
 historical results stay available.
+
+## 2026-12-28 · PR #90 · Continue from a completed workflow step
+
+In Progress · AAI-06–09 · Phases 08, 12–15, 17, 20–21.
+Review a completed step and enter an objective to copy the result into a
+local team run. Use the workflow details on web, Read results in Tauri,
+or Read results under workflow templates on mobile. Skipped steps are
+excluded. The combined prompt is limited to 2,000 bytes. If confirmation
+is interrupted, check local activity before starting another request.

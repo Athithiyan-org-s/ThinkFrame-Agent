@@ -1,3 +1,4 @@
+import {workflowHandoff} from "./workflow-handoff";
 import {Channel,invoke} from "@tauri-apps/api/core";
 import {workspaceEntitlements} from "./workspace-entitlements";
 import {longformMedia} from "./longform-media";
@@ -1867,7 +1868,16 @@ function render(){
       command("Jobs","workflow",()=>({operation:"list"}));
       command("Schedules","schedules",()=>({operation:"list"}));
       const id=field("Workflow job ID");
-      for(const operation of ["progress","read","cancel"])command(operation,"workflow",()=>({operation,id:id.value}));
+      for(const operation of ["progress","cancel"])command(operation,"workflow",()=>({operation,id:id.value}));
+      button(page,"Read results",async()=>{
+        const workspace=space.value, owner=actor, source=id.value.toLowerCase();
+        const current=()=>space.value===workspace && actor===owner && tab.value==="Workflows" && id.value.toLowerCase()===source;
+        const job=await call("workflow",{operation:"read",id:source});
+        if(!current() || job.id!==source || job.resource_id!==source || job.kind!=="workflow_run" ||
+           job.workspace_id!==workspace || job.actor_id!==owner)throw Error();
+        show(job);
+        workflowHandoff(output,job,workspace,owner,payload=>call("local",payload),current);
+      });
       const plan=field("Workflow node array (JSON)","[]",true);
       command("Submit this plan to the isolated tool worker","workflow",()=>({operation:"submit",id:uuid(),plan:JSON.parse(plan.value)}));
       break;

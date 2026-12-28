@@ -2975,3 +2975,12 @@ source checks and existing node_unavailable receipt. Local PostgreSQL and
 PostgREST runs covered racing confirmations, cross-actor denial, changed
 prompts, expiry, independent branches and single-use trigger dispatch.
 No hosted change or actual model inference was performed.
+
+## 2026-12-28 · S5-01/02, S7-01–04, S8-06 · Reviewed workflow continuation
+
+In Progress. The five clients use the workflow_objective command with
+explicit user action and a caller-scoped local run. Checks covered the
+Python form, Next.js type check and web tests, desktop identity and
+uncertain receipt handling, a Windows cross-build and mobile syntax.
+The source check requires 20261216020000. Mobile builds and live local
+inference still require the corresponding SDKs and a registered model.
