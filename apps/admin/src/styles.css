@@ -307,3 +307,14 @@ td {
 .shell[data-theme=light] .notice{color:#1d4e9a}
 .resource-inputs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr));gap:1rem;border:1px solid var(--stroke);border-radius:12px;min-width:0}
 .resource-inputs input,.shell .card form label input:not([type=checkbox]){display:block;width:100%;margin-top:.35rem}
+.shell .topbar h1{display:flex;align-items:center;gap:.45rem}
+.shell .sidebar section{display:flex;flex-direction:column;gap:.2rem}
+.shell .sidebar h2{font-size:.68rem;text-transform:uppercase;letter-spacing:.12em;font-weight:650;color:var(--sub);margin:1rem .8rem .35rem}
+.shell .sidebar section:first-child h2{margin-top:.3rem}
+@media(min-width:769px){
+  .shell .sidebar{align-self:flex-start;position:sticky;top:0;max-height:100dvh;overflow-y:auto}
+}
+@media(max-width:768px){
+  .shell .sidebar section{flex-direction:row;align-items:center}
+  .shell .sidebar h2{white-space:nowrap;margin:.4rem .8rem}
+}

@@ -60,7 +60,7 @@ export default function TrainingWorkspace({ workspace, actor, canStart }: { work
       if (mutation || body.action === 'read' && body.id === recovery || body.action === 'list' && value.jobs.some((job) => job.id === recovery)) setRecovery(undefined);
       if (body.action === 'submit') setReview(undefined);
       setNotice(body.action === 'review' ? 'Exact profile and route review verified. Review alone does not authorize training.' :
-        body.action === 'submit' ? 'Training admission receipt confirmed. Read the job for current progress; the model remains inactive.' :
+        body.action === 'submit' ? 'Training request received. Read the job for current progress; the model remains inactive.' :
         body.action === 'cancel' ? 'Cancellation request returned the current durable job state. Unconfirmed process release continues to hold capacity.' :
         body.action === 'erase' ? 'Erasure request confirmed. Content is erased only when its lifecycle reports completion; unresolved process or storage holds remain visible.' :
         'Current caller-scoped training profiles and retained job evidence loaded.');
@@ -77,8 +77,8 @@ export default function TrainingWorkspace({ workspace, actor, canStart }: { work
   }
   const read = (identifier: string) => send({ workspace_id: workspace, action: 'read', id: identifier, consent: false });
   return <section className="app-page">
-    <h2>Managed local training</h2>
-    <p>Training uses an operator-registered, caller-bound model and dataset profile. Review the complete fixed contract before authorizing one durable job. Model activation, promotion, rollback and retirement remain separate operator decisions.</p>
+    <h2>My training requests</h2>
+    <p>Training uses an operator-registered, caller-bound model and dataset profile. Review the complete fixed contract before submitting a training request. Model activation, promotion, rollback and retirement remain separate operator decisions.</p>
     {!canStart && <p>New training review and submission are unavailable for this role or deployment setting. Current job reads, cancellation and erasure remain available through their existing authorization.</p>}
     {unreleased && <p>A returned job still has unconfirmed process release or requires reconciliation. Read and reconcile its existing attempt before reviewing another training job.</p>}
     <button type="button" disabled={busy} onClick={() => void send({ workspace_id: workspace, action: 'list', consent: false })}>Read registered profiles and retained jobs</button>
@@ -98,9 +98,9 @@ export default function TrainingWorkspace({ workspace, actor, canStart }: { work
         <p>Profile SHA-256 {offer.profile_sha256}<br />Registry SHA-256 {offer.registry_sha256}</p>
         <p>Worker observation {offer.observed_at} · Cooperative process slot {offer.capacity_available ? 'reported available' : 'unavailable at that observation'}. This does not measure GPU or CPU utilization and does not authorize execution.</p>
         <button type="button" disabled={busy || !canStart || !!recovery || unreleased || Date.parse(offer.profile.expires_at) <= Date.now()}
-          onClick={() => void send({ workspace_id: workspace, action: 'review', id: crypto.randomUUID(), profile_sha256: offer.profile_sha256, consent: false })}>Review one exact training job</button>
+          onClick={() => void send({ workspace_id: workspace, action: 'review', id: crypto.randomUUID(), profile_sha256: offer.profile_sha256, consent: false })}>Review training request</button>
       </article>)}
-      <h3>Retained training jobs</h3>
+      <h3>My training results</h3>
       <p>The list contains up to 30 retained caller-owned jobs. Read an older known job by its exact ID.</p>
       {!report.jobs.length && <p>No retained training jobs were returned.</p>}
       {report.jobs.map((job) => <article key={job.id}>
@@ -117,7 +117,7 @@ export default function TrainingWorkspace({ workspace, actor, canStart }: { work
       <p>Decision digest {review.decision_digest}<br />Profile {review.profile_sha256}<br />Registry {review.registry_sha256}</p>
       <details><summary>Complete immutable review and resource route</summary><pre>{JSON.stringify(review, null, 2)}</pre></details>
       <label><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /> Authorize this exact local training profile, model and dataset manifests, device, runtime, steps, resource ceilings and retention for the displayed job. No model activation or promotion is authorized.</label>
-      <button type="button" disabled={!confirmed || Date.parse(review.profile.expires_at) <= Date.now()} onClick={() => void send({ workspace_id: workspace, action: 'submit', id: review.job_id, profile_sha256: review.profile_sha256, decision_digest: review.decision_digest, consent: true }, review)}>Submit exact reviewed training job</button>
+      <button type="button" disabled={!confirmed || Date.parse(review.profile.expires_at) <= Date.now()} onClick={() => void send({ workspace_id: workspace, action: 'submit', id: review.job_id, profile_sha256: review.profile_sha256, decision_digest: review.decision_digest, consent: true }, review)}>Submit training request</button>
       <button type="button" onClick={() => { setReview(undefined); setConfirmed(false); }}>Discard training review</button>
     </fieldset>}
     {change && <fieldset disabled={busy}>

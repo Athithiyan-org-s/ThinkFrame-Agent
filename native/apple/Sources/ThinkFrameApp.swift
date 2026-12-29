@@ -118,7 +118,7 @@ struct WorkspaceView: View {
                 NavigationLink("Productivity studios") { Studios(api:api,workspace:membership.id) }
                 NavigationLink("Knowledge and memory") { KnowledgeView(api:api,workspace:membership.id).id(membership.id) }
                 NavigationLink("Integrations and connector activity") { ConnectorsView(api:api,membership:membership) }
-                NavigationLink("Managed training and retained jobs") { TrainingView(api:api,membership:membership) }
+                NavigationLink("My training requests and results") { TrainingView(api:api,membership:membership) }
             }
             if membership.role=="viewer" {
                 NavigationLink("Retained knowledge lifecycle") {KnowledgeLifecycleView(api:api,workspace:membership.id)}

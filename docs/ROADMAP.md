@@ -2011,3 +2011,5 @@ Phase 06 · In Progress — Personal policy, BYOK and usage use the authenticate
 Phase 20 · AAI-07 · In Progress — Admission controls present server-enforced job keys separately from client configuration and reject stale administrator changes. Owner validation pending.
 
 Phase 20 · In Progress — Scoped provider edits check current versions, individual provider choices and exact USD precision. Reservations serialize against policy creation. Automatic paid fallback remains disabled. Owner validation pending.
+
+Phase 20 · In Progress — Prioritize new chat and productivity, move caller-owned training to personal requests, separate model discovery and comparison, and group permission-filtered Admin tools under ThinkFrame branding. Owner validation pending.

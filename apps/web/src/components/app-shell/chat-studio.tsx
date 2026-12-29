@@ -94,6 +94,18 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
   function start(thread:Thread = blank()) {
     setThreads(old => [...old,thread]);selectThread(threads.length);
   }
+  useEffect(()=>{
+    function newChat(){
+      if(busy || controller.current)return;
+      if(artifact && !window.confirm('Close this artifact draft and open a new chat? Unsaved edits will be lost.')) return;
+      if(draft && !window.confirm('Discard the unsent message and start a new chat?'))return;
+      setArtifact(undefined);
+      setPlanner(previous=>previous && {...previous,visible:false});
+      start();
+    }
+    window.addEventListener('thinkframe:new-chat',newChat);
+    return ()=>window.removeEventListener('thinkframe:new-chat',newChat);
+  });
   function update(next: Thread) {
     setThreads(old => old.map((t,i) => i===index ? next : t));
   }

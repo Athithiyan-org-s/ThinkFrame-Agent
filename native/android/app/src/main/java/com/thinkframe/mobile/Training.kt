@@ -70,7 +70,7 @@ fun TrainingPanel(api:NativeApi,workspace:Workspace,foreground:Boolean,onBack:()
                 if(mutation||(action=="read"&&id==oldRecovery)||(action=="list"&&jobs.any{it.getString("id")==oldRecovery}))recovery=null
                 notice=when(action){
                     "review"->"Exact profile and route verified. Review alone does not authorize training."
-                    "submit"->"Training admission receipt confirmed. Read the job for current progress; its output remains inactive."
+                    "submit"->"Training request received. Read the job for current progress; its output remains inactive."
                     "cancel"->"Cancellation request returned the current durable state. Unconfirmed process release continues to hold capacity."
                     "erase"->"Erasure request confirmed. Physical cleanup and unresolved holds remain visible until settled."
                     else->"Current caller-scoped profiles and retained job evidence loaded."
@@ -84,9 +84,9 @@ fun TrainingPanel(api:NativeApi,workspace:Workspace,foreground:Boolean,onBack:()
     }
     LaunchedEffect(owner){send("list")}
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
-        Text("Managed local training",style=MaterialTheme.typography.headlineSmall)
+        Text("My training requests",style=MaterialTheme.typography.headlineSmall)
         OutlinedButton(onBack){Text("Back to workspace")}
-        Text("Review a fixed operator-registered model and dataset profile before authorizing one durable job. Activation, promotion, rollback and retirement remain separate operator decisions.")
+        Text("Review a fixed operator-registered model and dataset profile before submitting a training request. Activation, promotion, rollback and retirement remain separate operator decisions.")
         if(!canStart)Text("New training requires an authorized owner or administrator. Current authorized job reads, cancellation and erasure remain available.")
         if(unreleased)Text("A returned job still has unconfirmed process release or requires reconciliation. Read its existing attempt before reviewing another training job.")
         Button({send("list")},enabled=!busy&&foreground){Text("Read registered profiles and jobs")}
@@ -110,10 +110,10 @@ fun TrainingPanel(api:NativeApi,workspace:Workspace,foreground:Boolean,onBack:()
                 Text("Worker observation ${offer.getString("observed_at")} · Cooperative process slot "+if(offer.getBoolean("capacity_available"))"reported available"else"unavailable at that observation")
                 Text("This slot report is not physical CPU/GPU utilization and does not authorize training.")
                 Button({send("review",UUID.randomUUID().toString(),offer.getString("profile_sha256"))},
-                    enabled=!busy&&foreground&&canStart&&recovery==null&&!unreleased&&trainingTime(profile.getString("expires_at")).isAfter(Instant.now())){Text("Review one exact training job")}
+                    enabled=!busy&&foreground&&canStart&&recovery==null&&!unreleased&&trainingTime(profile.getString("expires_at")).isAfter(Instant.now())){Text("Review training request")}
                 HorizontalDivider()
             }
-            Text("Retained training jobs",style=MaterialTheme.typography.titleLarge)
+            Text("My training results",style=MaterialTheme.typography.titleLarge)
             Text("Up to 30 caller-owned retained jobs are listed. Older known jobs can be read by exact ID.")
             val jobs=trainingRows(value.getJSONArray("jobs"));if(jobs.isEmpty())Text("No retained jobs returned.")
             jobs.forEach{job->
@@ -133,7 +133,7 @@ fun TrainingPanel(api:NativeApi,workspace:Workspace,foreground:Boolean,onBack:()
             SelectionContainer{Text("Job ${exact.getString("job_id")} · Actor ${exact.getString("actor_id")} · Workspace ${exact.getString("workspace_id")}\nDecision digest ${exact.getString("decision_digest")}")}
             TrainingJSON("Complete immutable review and route",exact)
             Row{Checkbox(consent,{consent=it},enabled=!busy&&foreground);Text("Authorize this exact model, dataset, runtime, device, resource ceilings and retention. Do not activate or promote its output.")}
-            Button({send("submit",exact.getString("job_id"),exact.getString("profile_sha256"),exact)},enabled=!busy&&foreground&&canStart&&consent&&recovery==null&&!unreleased&&trainingTime(exact.getJSONObject("profile").getString("expires_at")).isAfter(Instant.now())){Text("Submit exact reviewed training job")}
+            Button({send("submit",exact.getString("job_id"),exact.getString("profile_sha256"),exact)},enabled=!busy&&foreground&&canStart&&consent&&recovery==null&&!unreleased&&trainingTime(exact.getJSONObject("profile").getString("expires_at")).isAfter(Instant.now())){Text("Submit training request")}
             TextButton({review=null;consent=false},enabled=!busy){Text("Discard training review")}
         }
         change?.let{job->

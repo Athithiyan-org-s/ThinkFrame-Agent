@@ -56,7 +56,7 @@ export async function workspaceTraining(parent:HTMLElement,workspace:string,acto
       report=value;review=command.action==='submit'?undefined:value.review??undefined;change=undefined;
       if(mutation||command.action==='read'&&command.id===oldRecovery||command.action==='list'&&value.jobs.some((job:Row)=>job.id===oldRecovery))recovery=undefined;
       render();notice.textContent=command.action==='review'?'Exact profile and route verified. Review alone does not authorize training.':
-        command.action==='submit'?'Training admission receipt confirmed. Read the job for progress; its output remains inactive.':
+        command.action==='submit'?'Training request received. Read the job for progress; its output remains inactive.':
         command.action==='cancel'?'Cancellation returned the current durable state. Unconfirmed process release continues to hold capacity.':
         command.action==='erase'?'Erasure request confirmed. Physical cleanup and unresolved holds remain visible until settled.':'Current caller-scoped profiles and retained job evidence loaded.';
     }catch{
@@ -66,8 +66,8 @@ export async function workspaceTraining(parent:HTMLElement,workspace:string,acto
     }finally{if(current()){busy=false;controls.disabled=false;}}
   }
   function render(){
-    controls.replaceChildren();text(controls,'Managed local training','h3');
-    text(controls,'Review a fixed operator-registered model and dataset profile before authorizing one durable job. Activation, promotion, rollback and retirement remain separate operator decisions.');
+    controls.replaceChildren();text(controls,'My training requests','h3');
+    text(controls,'Review a fixed operator-registered model and dataset profile before submitting a training request. Activation, promotion, rollback and retirement remain separate operator decisions.');
     text(controls,'Actor '+actor+' · Workspace '+workspace);
     if(!canStart)text(controls,'New training requires an authorized owner or administrator. Current authorized job reads, cancellation and erasure remain available.');
     if(unreleased())text(controls,'A returned job still has unconfirmed process release or requires reconciliation. Read its existing attempt before reviewing another training job.');
@@ -83,10 +83,10 @@ export async function workspaceTraining(parent:HTMLElement,workspace:string,acto
         const card=document.createElement('article');controls.append(card);profile(card,offer.profile);
         text(card,'Profile SHA-256 '+offer.profile_sha256+' · Registry SHA-256 '+offer.registry_sha256);
         text(card,'Worker observation '+offer.observed_at+' · Cooperative process slot '+(offer.capacity_available?'reported available':'unavailable at that observation')+'. This is not physical CPU/GPU utilization and does not authorize execution.');
-        const reviewButton=button(card,'Review one exact training job',()=>send({action:'review',id:crypto.randomUUID(),profile_sha256:offer.profile_sha256,consent:false}));
+        const reviewButton=button(card,'Review training request',()=>send({action:'review',id:crypto.randomUUID(),profile_sha256:offer.profile_sha256,consent:false}));
         reviewButton.disabled=!canStart||!!recovery||unreleased()||Date.parse(offer.profile.expires_at)<=Date.now();
       }
-      text(controls,'Retained training jobs','h3');text(controls,'Up to 30 caller-owned retained jobs are listed. Older known jobs can be read by exact ID.');
+      text(controls,'My training results','h3');text(controls,'Up to 30 caller-owned retained jobs are listed. Older known jobs can be read by exact ID.');
       if(!report.jobs.length)text(controls,'No retained jobs returned.');
       for(const job of report.jobs){
         const card=document.createElement('article');controls.append(card);jobEvidence(card,job);
@@ -100,7 +100,7 @@ export async function workspaceTraining(parent:HTMLElement,workspace:string,acto
       text(section,'Job '+exact.job_id+' · Actor '+exact.actor_id+' · Workspace '+exact.workspace_id+' · Decision digest '+exact.decision_digest);
       details(section,'Complete immutable review and resource route',exact);
       const approval=confirm(section,'Authorize this exact model, dataset, runtime, device, resource ceilings and retention for the displayed job. Do not activate or promote its output.');
-      const submit=button(section,'Submit exact reviewed training job',async()=>{
+      const submit=button(section,'Submit training request',async()=>{
         if(!approval.checked||Date.parse(exact.profile.expires_at)<=Date.now()){notice.textContent='A current exact review and explicit training confirmation are required.';return;}
         approval.checked=false;await send({action:'submit',id:exact.job_id,profile_sha256:exact.profile_sha256,decision_digest:exact.decision_digest,consent:true},exact);
       });submit.disabled=!canStart||!!recovery||unreleased();

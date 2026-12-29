@@ -171,7 +171,7 @@ fun ThinkFrame(api: NativeApi,foreground:Boolean) {
             if(workspace.role!="viewer") OutlinedButton({studios=true},enabled=!busy){Text("Productivity studios")}
             OutlinedButton({knowledge=true},enabled=!busy){Text(if(workspace.role=="viewer")"Retained knowledge lifecycle" else "Knowledge and memory")}
             if(workspace.role!="viewer") OutlinedButton({connectors=true},enabled=!busy){Text("Integrations and connector activity")}
-            if(workspace.role!="viewer") OutlinedButton({training=true},enabled=!busy){Text("Managed training and retained jobs")}
+            if(workspace.role!="viewer") OutlinedButton({training=true},enabled=!busy){Text("My training requests and results")}
             OutlinedButton({providers=true},enabled=!busy){Text("Personal Providers & BYOK")}
             if (workspace.kind=="organization") OutlinedButton({ approvals=true },enabled=!busy){Text("Organization approvals")}
             if(workspace.kind=="organization" && workspace.role!="viewer") OutlinedButton({boards=true},enabled=!busy){Text("Projects")}

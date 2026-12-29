@@ -597,7 +597,13 @@ export function AppShell({
                 'navigation-link' +
                 (isNavigationActive(pathname, item) ? ' active' : '')
               }
-              onClick={() => setMobileOpen(false)}
+              onClick={event => {
+                if (item.href === '/app/chat' && pathname === item.href && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+                  event.preventDefault();
+                  window.dispatchEvent(new Event('thinkframe:new-chat'));
+                }
+                setMobileOpen(false);
+              }}
             >
               <ShellIcon name={item.icon} size={18} />
               <span className="navigation-link-label">{item.label}</span>

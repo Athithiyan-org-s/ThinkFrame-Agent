@@ -109,9 +109,9 @@ def install_training_forms(app, *, invoke, access, ui, action, hidden, read_form
             content += "<article>" + evidence(offer["profile"]) + "<p>Profile SHA-256 " + e(offer["profile_sha256"]) + " · Registry SHA-256 " + e(offer["registry_sha256"]) + "</p>"
             content += "<p>Worker observation " + e(offer["observed_at"]) + " · Cooperative process slot " + ("reported available" if offer["capacity_available"] else "unavailable at that observation") + ". This does not measure hardware utilization or authorize training.</p>"
             if can_start:
-                content += action(request, target + "/review", fields({"actor_id": actor, "id": uuid4(), "profile_sha256": offer["profile_sha256"]}), "Review one exact training job")
+                content += action(request, target + "/review", fields({"actor_id": actor, "id": uuid4(), "profile_sha256": offer["profile_sha256"]}), "Review training request")
             content += "</article>"
-        content += "<h2>Retained training jobs</h2><p>At most 30 caller-owned retained jobs are listed. Older known jobs can be read by their exact ID.</p>"
+        content += "<h2>My training results</h2><p>At most 30 caller-owned retained jobs are listed. Older known jobs can be read by their exact ID.</p>"
         if not result["jobs"]:
             content += "<p>No retained jobs returned.</p>"
         for job in result["jobs"]:
@@ -134,7 +134,7 @@ def install_training_forms(app, *, invoke, access, ui, action, hidden, read_form
             elif job["state"] not in ("queued", "running") and job["erase_requested_at"] is None:
                 content += action(request, job_path + "/erase", common + confirm("Permanently erase this job's retained private outputs and profile content. Audit digests and unresolved resource holds remain"), "Confirm private training erasure")
             content += "</article>"
-        return ui(request, "Managed local training", content, row=row)
+        return ui(request, "My training requests", content, row=row)
 
     @app.get("/app/workspaces/{workspace_id}/training")
     async def listing(request: Request, workspace_id: UUID):
@@ -186,8 +186,8 @@ def install_training_forms(app, *, invoke, access, ui, action, hidden, read_form
                    "registry_sha256": review["registry_sha256"], "decision_digest": review["decision_digest"]}
         content = "<p>Reviewing this fixed profile does not authorize training. The confirmation below binds the exact actor, workspace, job, model and data manifests, runtime, device and resource ceilings. Model activation and promotion remain separate.</p>"
         content += evidence(review["profile"]) + "<pre>" + e(json.dumps(review, indent=2)) + "</pre>"
-        content += action(request, base(workspace) + "/submit", fields(payload) + confirm("Authorize this exact local training profile and resource contract for the displayed job. Do not activate or promote its output"), "Submit exact reviewed training job")
-        return ui(request, "Review managed training", content + link(base(workspace), "Discard review and read current jobs"), row=row)
+        content += action(request, base(workspace) + "/submit", fields(payload) + confirm("Authorize this exact local training profile and resource contract for the displayed job. Do not activate or promote its output"), "Submit training request")
+        return ui(request, "Review training request", content + link(base(workspace), "Discard review and read current jobs"), row=row)
 
     @app.post("/app/workspaces/{workspace_id}/training/jobs/{job_id}/{operation}")
     async def lifecycle(request: Request, workspace_id: UUID, job_id: UUID, operation: str):

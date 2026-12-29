@@ -12,13 +12,27 @@ export type NavigationGroup = { label: string; items: NavigationItem[] };
 
 export const navigationGroups: NavigationGroup[] = [
   {
-    label: 'Main',
+    label: 'Start',
     items: [
+      {
+        label: 'New chat',
+        phaseOwner: 'Phase 06',
+        href: '/app/chat',
+        icon: 'plus',
+        description: 'AI conversations',
+        availability: 'available',
+      },
       {
         label: 'Dashboard',
         href: '/app',
         icon: 'home',
         availability: 'available',
+      },
+      {
+        label: 'Projects', href: '/app/projects', icon: 'building', availability: 'available',
+      },
+      {
+        label: 'Library', href: '/app/library', icon: 'book', availability: 'available',
       },
     ],
   },
@@ -26,37 +40,7 @@ export const navigationGroups: NavigationGroup[] = [
     label: 'AI workspace',
     items: [
       {
-        label: 'Projects', href: '/app/projects', icon: 'building', availability: 'available',
-      },
-      {
-        label: 'Library', href: '/app/library', icon: 'book', availability: 'available',
-      },
-      {
         label: 'Objectives', href: '/app/objectives', icon: 'workflow', availability: 'available',
-      },
-      {
-        label: 'Chat',
-        phaseOwner: 'Phase 06',
-        href: '/app/chat',
-        icon: 'message',
-        description: 'AI conversations',
-        availability: 'available',
-      },
-      {
-        label: 'Models',
-        phaseOwner: 'Phase 07',
-        href: '/app/models',
-        icon: 'layers',
-        description: 'Read-only model catalog preview',
-        availability: 'available',
-      },
-      {
-        label: 'Compare',
-        phaseOwner: 'Phase 06',
-        href: '/app/compare',
-        icon: 'scale',
-        description: 'Compare models',
-        availability: 'available',
       },
       {
         label: 'Agents',
@@ -82,10 +66,26 @@ export const navigationGroups: NavigationGroup[] = [
         description: 'Workflow automation',
         availability: 'available',
       },
+      {
+        label: 'Models',
+        phaseOwner: 'Phase 07',
+        href: '/app/models',
+        icon: 'layers',
+        description: 'Discover and select a model',
+        availability: 'available',
+      },
+      {
+        label: 'Compare',
+        phaseOwner: 'Phase 06',
+        href: '/app/compare',
+        icon: 'scale',
+        description: 'Compare models',
+        availability: 'available',
+      },
     ],
   },
   {
-    label: 'Knowledge & productivity',
+    label: 'Create & explore',
     items: [
       {
         label: 'Knowledge',
@@ -142,18 +142,10 @@ export const navigationGroups: NavigationGroup[] = [
     ],
   },
   {
-    label: 'Operations',
+    label: 'Collaborate',
     items: [
       {
-        label: 'Managed training',
-        phaseOwner: 'Phase 17',
-        href: '/app/training',
-        icon: 'layers',
-        description: 'Registered profile reviews, durable training jobs and private checkpoint lifecycle',
-        availability: 'available',
-      },
-      {
-        label: 'Templates and marketplace',
+        label: 'Templates',
         phaseOwner: 'Phase 18',
         href: '/app/marketplace',
         icon: 'layers',
@@ -214,6 +206,9 @@ export const navigationGroups: NavigationGroup[] = [
     label: 'Account',
     items: [
       {
+        label: 'Personal providers', href: '/app/ai-settings', icon: 'plug', availability: 'available',
+      },
+      {
         label: 'Profile',
         href: '/app/profile',
         icon: 'user',
@@ -237,6 +232,8 @@ export const routeLabels: Record<string, string> = Object.fromEntries(
   navigationItems.map((item) => [item.href, item.label]),
 );
 
+routeLabels['/app/chat'] = 'Chat';
+routeLabels['/app/training'] = 'My training requests';
 routeLabels['/app/help'] = 'Help & support';
 routeLabels['/app/workspaces/[workspaceId]/team'] = 'Team';
 routeLabels['/app/workspaces/[workspaceId]/settings'] = 'Workspace settings';

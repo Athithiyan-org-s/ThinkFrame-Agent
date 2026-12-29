@@ -38,7 +38,7 @@ ROOT_RESOURCE_FIELDS = (
 MODALITIES = ("text", "image", "audio", "video", "file", "embeddings", "rerank", "speech", "transcription", "decisions")
 FEATURES = {"media":"Private media", "creative": "Creative", "integrations": "Integrations", "research": "Research", "coding": "Coding", "documents": "Documents", "data": "Data analysis", "chat": "Chat", "compare": "Compare", "agents": "Agent Studio", "agent-teams": "Agent teams", "workflows": "Workflows", "approvals": "Approvals", "local-ai": "Local AI", "gemini-chat": "Gemini chat", "gemini-compare": "Gemini comparison", "gemini-agents": "Gemini Agent Studio", "gemini-context": "Gemini private context", "knowledge": "Knowledge and memory", "ai-settings": "Gemini connection", "activity": "Workspace activity", "usage": "Workspace usage", "team": "Workspace team", "settings": "Workspace settings"}
 FEATURES["marketplace"] = "Templates and marketplace"
-FEATURES["training"] = "Managed local training"
+FEATURES["training"] = "My training requests"
 FEATURES.update(objectives="Objectives", projects="Projects", library="Workspace library")
 FEATURES["providers"] = "Personal providers"
 

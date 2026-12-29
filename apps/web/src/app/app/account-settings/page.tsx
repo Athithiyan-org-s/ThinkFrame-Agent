@@ -83,13 +83,18 @@ export default function AccountSettings() {
         <section className={styles.card} aria-labelledby="gemini-heading">
           <h3 id="gemini-heading">AI provider</h3>
           <p className="muted">
-            Connect your own Google Gemini API key for this workspace.
+            Manage personal provider connections, spending limits and usage receipts.
           </p>
           <Link className="button-secondary" href="/app/ai-settings">
-            Manage Gemini connection
+            Personal provider settings
           </Link>
         </section>
 
+        <section className={styles.card} aria-labelledby="requests-heading">
+          <h3 id="requests-heading">My training requests</h3>
+          <p>Read your results and request training with an eligible workspace profile.</p>
+          <Link className="button-secondary" href="/app/training">Requests and results</Link>
+        </section>
         <section className={styles.card} aria-labelledby="workspace-heading">
           <h3 id="workspace-heading">Workspaces</h3>
           <p className="muted">

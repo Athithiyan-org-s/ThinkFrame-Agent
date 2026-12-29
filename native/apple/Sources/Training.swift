@@ -22,8 +22,8 @@ struct TrainingView:View {
 
     var body:some View {
         Form {
-            Section("Managed local training") {
-                Text("Review a fixed operator-registered model and dataset profile before authorizing one durable training job. Activation, promotion, rollback and retirement remain separate operator decisions.")
+            Section("My training requests") {
+                Text("Review a fixed operator-registered model and dataset profile before submitting a training request. Activation, promotion, rollback and retirement remain separate operator decisions.")
                 if !canStart {Text("New training requires an authorized owner or administrator. Current authorized job reads, cancellation and erasure remain available.")}
                 if unreleased {Text("A returned job still has unconfirmed process release or requires reconciliation. Read its existing attempt before reviewing another training job.")}
                 Button("Read registered profiles and retained jobs"){send("list")}
@@ -47,11 +47,11 @@ struct TrainingView:View {
                         Text("Profile SHA-256 "+offer.profile_sha256+" · Registry SHA-256 "+offer.registry_sha256).font(.caption).textSelection(.enabled)
                         Text("Worker observation "+offer.observed_at+" · Cooperative process slot "+(offer.capacity_available ? "reported available":"unavailable at that observation"))
                         Text("This slot report is not physical CPU/GPU utilization and does not authorize execution.").font(.caption)
-                        Button("Review one exact training job"){send("review",id:UUID(),profile:offer.profile_sha256)}
+                        Button("Review training request"){send("review",id:UUID(),profile:offer.profile_sha256)}
                             .disabled(!canStart || recovery != nil || unreleased || (trainingTime(offer.profile.expires_at) ?? .distantPast)<=Date())
                     }
                 }
-                Section("Retained training jobs") {
+                Section("My training results") {
                     Text("Up to 30 caller-owned retained jobs are listed. Older known jobs can be read by exact ID.").font(.caption)
                     if report.jobs.isEmpty {Text("No retained jobs returned.")}
                     ForEach(report.jobs){job in
@@ -73,7 +73,7 @@ struct TrainingView:View {
                     Text("Decision digest "+review.decision_digest).textSelection(.enabled)
                     DisclosureGroup("Complete immutable review and route"){Text(trainingJSON(review)).font(.caption.monospaced()).textSelection(.enabled)}
                     Toggle("Authorize this exact model, dataset, runtime, device, resource ceilings and retention for this job. Do not activate or promote its output",isOn:$consent)
-                    Button("Submit exact reviewed training job"){send("submit",id:review.job_id,profile:review.profile_sha256,exact:review)}
+                    Button("Submit training request"){send("submit",id:review.job_id,profile:review.profile_sha256,exact:review)}
                         .disabled(!consent || !canStart || recovery != nil || unreleased || (trainingTime(review.profile.expires_at) ?? .distantPast)<=Date())
                     Button("Discard training review"){self.review=nil;consent=false}
                 }
@@ -90,7 +90,7 @@ struct TrainingView:View {
                     Button("Keep current job"){self.change=nil;changeConsent=false}
                 }
             }
-        }.disabled(busy).navigationTitle("Managed training")
+        }.disabled(busy).navigationTitle("My training requests")
         .overlay{if busy{ProgressView()}}
         .task(id:membership.id){invalidate(clear:true);send("list")}
         .onDisappear{invalidate(clear:false)}
@@ -130,7 +130,7 @@ struct TrainingView:View {
                 if mutation || (action=="read" && id==oldRecovery) || (action=="list" && value.jobs.contains{$0.id==oldRecovery}) {recovery=nil}
                 switch action {
                 case "review":notice="Exact profile and route verified. Review alone does not authorize training."
-                case "submit":notice="Training admission receipt confirmed. Read this job for current progress; its output remains inactive."
+                case "submit":notice="Training request received. Read this job for current progress; its output remains inactive."
                 case "cancel":notice="Cancellation request returned the current durable state. Unconfirmed release continues to hold capacity."
                 case "erase":notice="Erasure request confirmed. Physical cleanup and unresolved holds remain visible until settled."
                 default:notice="Current caller-scoped training profiles and job evidence loaded."

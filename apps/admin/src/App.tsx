@@ -47,6 +47,13 @@ const TABS: Array<{ key: TabKey; label: string }> = [
   { key: 'maintenance', label: 'Maintenance' },
 ];
 
+const categories: {title:string;tabs:TabKey[]}[]=[
+  {title:'Platform',tabs:['overview','users','workspaces']},
+  {title:'Models & compute',tabs:['models','hardware','training','providers']},
+  {title:'Operations',tabs:['objectives','workflows','usage','infrastructure']},
+  {title:'Governance',tabs:['features','security','maintenance']},
+];
+
 const required: Record<TabKey, string> = {
   overview: 'dashboard.read', users: 'users.read', workspaces: 'workspaces.read',
   objectives: 'objectives.read', models: 'models.read', training: 'models.read',
@@ -205,7 +212,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
     <div className="shell" data-theme={light?"light":"dark"}>
       <header className="topbar">
         <div>
-          <h1>ThinkFrame <span>Admin</span></h1>
+          <h1><img src="/brand/thinkframe.svg" width="32" height="32" alt=""/> ThinkFrame <span>Admin</span></h1>
           <span className="subtitle">Platform controls · AAL2 verified</span>
         </div>
         <div className="authbar">
@@ -220,7 +227,11 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
 
       <div className="layout">
         <nav id="console-nav" hidden={collapsed} className="sidebar" aria-label="Admin sections">
-          {TABS.filter(t => caps?.permissions.includes(required[t.key])).map((t) => (
+          {categories.map(group=>{
+            const items=TABS.filter(t=>group.tabs.includes(t.key)&&caps?.permissions.includes(required[t.key]));
+            return items.length>0 && <section key={group.title}>
+              <h2>{group.title}</h2>
+              {items.map(t=>(
             <button
               key={t.key}
               aria-current={tab===t.key?"page":undefined}
@@ -238,7 +249,9 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
             >
               {t.label}
             </button>
-          ))}
+              ))}
+            </section>;
+          })}
         </nav>
 
         <main className="content" aria-busy={loading}>
