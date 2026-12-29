@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import ctypes
 import hashlib
 import json
@@ -20,7 +19,7 @@ from uuid import UUID
 
 import asyncpg
 import redis.asyncio as aioredis
-from fastapi import APIRouter, FastAPI, Header, HTTPException, Query
+from fastapi import APIRouter, FastAPI, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from admin_ssrf import SSRFBlockedError, pinned_http_probe
@@ -71,32 +70,11 @@ def _llama_executable(name: str) -> Path | None:
     return Path(found) if found else None
 
 
-def _decode_jwt_claims(authorization: str | None) -> dict[str, Any]:
-    if not authorization:
-        raise HTTPException(401, "Missing Authorization header")
-    parts = authorization.split()
-    if len(parts) != 2 or parts[0].lower() != "bearer":
-        raise HTTPException(401, "Invalid Authorization header")
-    token = parts[1]
-    segments = token.split(".")
-    if len(segments) != 3:
-        raise HTTPException(401, "Malformed JWT")
-    try:
-        payload = segments[1] + "=" * (-len(segments[1]) % 4)
-        claims = json.loads(base64.urlsafe_b64decode(payload))
-    except Exception as exc:
-        raise HTTPException(401, "Invalid JWT payload") from exc
-    if not isinstance(claims, dict) or not claims.get("sub"):
-        raise HTTPException(401, "Missing subject claim")
-    return claims
-
-
 def _db_dsn() -> str:
-    return (
-        os.getenv("ADMIN_DATABASE_URL")
-        or os.getenv("DATABASE_URL")
-        or "postgresql://supabase_admin:rehearsal_pass_only@127.0.0.1:56432/postgres"
-    )
+    dsn = os.getenv("ADMIN_DATABASE_URL") or os.getenv("DATABASE_URL")
+    if not dsn:
+        raise HTTPException(503, "Control database not configured")
+    return dsn
 
 
 def _redis_url() -> str:
@@ -104,7 +82,10 @@ def _redis_url() -> str:
 
 
 async def _db_conn() -> asyncpg.Connection:
-    return await asyncpg.connect(_db_dsn(), timeout=5.0)
+    try:
+        return await asyncpg.connect(_db_dsn(), timeout=5.0, command_timeout=15.0)
+    except (OSError, ValueError, asyncpg.PostgresError):
+        raise HTTPException(503, "Control database unavailable") from None
 
 
 @dataclass
@@ -115,25 +96,10 @@ class AdminCaller:
     permissions: set[str]
 
 
-async def _require_admin(
-    authorization: str | None,
-    permission: str,
-) -> AdminCaller:
-    claims = _decode_jwt_claims(authorization)
-    try:
-        uid = UUID(str(claims["sub"]))
-    except ValueError as exc:
-        raise HTTPException(401, "Invalid user subject UUID") from exc
-
-    aal = str(claims.get("aal") or "")
-    if aal != "aal2":
-        raise HTTPException(403, "AAL2 MFA verification required")
-
-    try:
-        conn = await _db_conn()
-    except Exception as exc:
-        raise HTTPException(503, f"Database unavailable: {exc}") from exc
-
+async def _require_admin(uid: UUID, permission: str) -> AdminCaller:
+    # These routes operate on the entire platform. Scoped grants alone
+    # cannot authorize global inspection, mutation or role delegation.
+    conn = await _db_conn()
     try:
         rows = await conn.fetch(
             """
@@ -143,6 +109,7 @@ async def _require_admin(
             where a.user_id = $1
               and a.revoked_at is null
               and a.suspended_at is null
+              and a.organization_id is null and a.workspace_id is null
             """,
             uid,
         )
@@ -156,7 +123,7 @@ async def _require_admin(
     perms = {str(r["permission_key"]) for r in rows}
     if permission not in perms:
         raise HTTPException(403, f"Missing required permission: {permission}")
-    return AdminCaller(user_id=uid, aal=aal, roles=roles, permissions=perms)
+    return AdminCaller(user_id=uid, aal="aal2", roles=roles, permissions=perms)
 
 
 def _gpu_telemetry() -> dict[str, Any]:
@@ -191,7 +158,7 @@ def _gpu_telemetry() -> dict[str, Any]:
                 )
         return {"available": bool(gpus), "gpus": gpus}
     except Exception as exc:
-        return {"available": False, "gpus": [], "error": str(exc)}
+        return {"available": False, "gpus": [], "error": "Service unavailable"}
 
 
 def _ram_telemetry() -> dict[str, Any]:
@@ -323,12 +290,12 @@ def _resolve_approved_gguf(filename: str) -> Path:
     raise HTTPException(404, f"Approved GGUF file not found: {filename}")
 
 
-def install_admin_routes(app: FastAPI) -> None:
-    router = APIRouter(prefix="/v1/admin", tags=["admin"])
+def install_admin_routes(app: FastAPI, identity) -> None:
+    router = APIRouter(prefix="/v1/admin", tags=["admin"], route_class=app.router.route_class)
 
     @router.get("/capabilities")
-    async def get_capabilities(authorization: str | None = Header(default=None)):
-        caller = await _require_admin(authorization, "dashboard.read")
+    async def get_capabilities(actor: UUID = Depends(identity)):
+        caller = await _require_admin(actor, "dashboard.read")
         gpu = _gpu_telemetry()
         llama_cli = _llama_executable("llama-completion.exe") or _llama_executable("llama-cli.exe")
         llama_srv = _llama_executable("llama-server.exe")
@@ -348,8 +315,8 @@ def install_admin_routes(app: FastAPI) -> None:
         }
 
     @router.get("/telemetry/hardware")
-    async def get_hardware_telemetry(authorization: str | None = Header(default=None)):
-        await _require_admin(authorization, "telemetry.read")
+    async def get_hardware_telemetry(actor: UUID = Depends(identity)):
+        await _require_admin(actor, "telemetry.read")
         disk = shutil.disk_usage(Path.cwd())
         return {
             "cpu_count": os.cpu_count() or 0,
@@ -362,8 +329,8 @@ def install_admin_routes(app: FastAPI) -> None:
         }
 
     @router.get("/infrastructure/services")
-    async def get_infrastructure_services(authorization: str | None = Header(default=None)):
-        await _require_admin(authorization, "telemetry.read")
+    async def get_infrastructure_services(actor: UUID = Depends(identity)):
+        await _require_admin(actor, "telemetry.read")
         pg_ok = False
         pg_err = None
         try:
@@ -374,7 +341,7 @@ def install_admin_routes(app: FastAPI) -> None:
             finally:
                 await conn.close()
         except Exception as exc:
-            pg_err = str(exc)
+            pg_err = "Service unavailable"
 
         redis_ok = False
         redis_err = None
@@ -385,7 +352,7 @@ def install_admin_routes(app: FastAPI) -> None:
             finally:
                 await client.aclose()
         except Exception as exc:
-            redis_err = str(exc)
+            redis_err = "Service unavailable"
 
         llama_srv = _llama_executable("llama-server.exe")
         return {
@@ -402,18 +369,18 @@ def install_admin_routes(app: FastAPI) -> None:
         }
 
     @router.post("/models/health")
-    async def check_model_health(body: ModelHealthProbeRequest, authorization: str | None = Header(default=None)):
-        await _require_admin(authorization, "providers.read")
+    async def check_model_health(body: ModelHealthProbeRequest, actor: UUID = Depends(identity)):
+        await _require_admin(actor, "providers.read")
         try:
             return await pinned_http_probe(body.url, allow_local_inference=body.allow_local_inference)
         except SSRFBlockedError as exc:
-            raise HTTPException(400, f"SSRF policy blocked probe: {exc}") from exc
+            raise HTTPException(400, "Probe destination not permitted") from exc
         except Exception as exc:
-            raise HTTPException(502, f"Health probe failed: {exc}") from exc
+            raise HTTPException(502, "Health probe failed") from exc
 
     @router.post("/local-models/inspect")
-    async def inspect_local_models(body: LocalModelInspectRequest, authorization: str | None = Header(default=None)):
-        await _require_admin(authorization, "models.read")
+    async def inspect_local_models(body: LocalModelInspectRequest, actor: UUID = Depends(identity)):
+        await _require_admin(actor, "models.read")
         files = _scan_gguf_files()
         gpu = _gpu_telemetry()
         vram_avail = gpu["gpus"][0]["vram_free_mib"] if gpu["gpus"] else 0
@@ -453,9 +420,9 @@ def install_admin_routes(app: FastAPI) -> None:
         }
 
     @router.post("/local-models/load")
-    async def load_local_model(body: LocalModelLoadRequest, authorization: str | None = Header(default=None)):
+    async def load_local_model(body: LocalModelLoadRequest, actor: UUID = Depends(identity)):
         global _LLAMA_SERVER_PROC, _LLAMA_SERVER_MODEL
-        caller = await _require_admin(authorization, "models.manage")
+        caller = await _require_admin(actor, "models.manage")
         model_path = _resolve_approved_gguf(body.filename)
         exe = _llama_executable("llama-server.exe")
         if not exe:
@@ -505,9 +472,9 @@ def install_admin_routes(app: FastAPI) -> None:
         return {"loaded": True, "filename": body.filename, "pid": _LLAMA_SERVER_PROC.pid, "port": body.port}
 
     @router.post("/local-models/unload")
-    async def unload_local_model(authorization: str | None = Header(default=None)):
+    async def unload_local_model(actor: UUID = Depends(identity)):
         global _LLAMA_SERVER_PROC, _LLAMA_SERVER_MODEL
-        caller = await _require_admin(authorization, "models.manage")
+        caller = await _require_admin(actor, "models.manage")
         unloaded_model = _LLAMA_SERVER_MODEL
         if _LLAMA_SERVER_PROC is not None and _LLAMA_SERVER_PROC.returncode is None:
             _LLAMA_SERVER_PROC.terminate()
@@ -530,8 +497,8 @@ def install_admin_routes(app: FastAPI) -> None:
         return {"unloaded": True, "filename": unloaded_model}
 
     @router.post("/local-models/infer")
-    async def run_local_model_inference(body: LocalModelInferRequest, authorization: str | None = Header(default=None)):
-        await _require_admin(authorization, "models.manage")
+    async def run_local_model_inference(body: LocalModelInferRequest, actor: UUID = Depends(identity)):
+        await _require_admin(actor, "models.manage")
         model_path = _resolve_approved_gguf(body.filename)
         exe = _llama_executable("llama-completion.exe")
         if not exe:
@@ -579,8 +546,8 @@ def install_admin_routes(app: FastAPI) -> None:
         }
 
     @router.get("/overview")
-    async def get_overview(authorization: str | None = Header(default=None)):
-        await _require_admin(authorization, "dashboard.read")
+    async def get_overview(actor: UUID = Depends(identity)):
+        await _require_admin(actor, "dashboard.read")
         conn = await _db_conn()
         try:
             counts = await conn.fetchrow(
@@ -604,8 +571,8 @@ def install_admin_routes(app: FastAPI) -> None:
         }
 
     @router.get("/users")
-    async def list_users(limit: int = Query(default=50, ge=1, le=200), authorization: str | None = Header(default=None)):
-        await _require_admin(authorization, "users.read")
+    async def list_users(limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
+        await _require_admin(actor, "users.read")
         conn = await _db_conn()
         try:
             rows = await conn.fetch(
@@ -626,8 +593,8 @@ def install_admin_routes(app: FastAPI) -> None:
         return {"users": [dict(r) for r in rows]}
 
     @router.post("/users/{user_id}/suspend")
-    async def suspend_user(user_id: UUID, body: UserSuspendRequest, authorization: str | None = Header(default=None)):
-        caller = await _require_admin(authorization, "users.manage")
+    async def suspend_user(user_id: UUID, body: UserSuspendRequest, actor: UUID = Depends(identity)):
+        caller = await _require_admin(actor, "users.manage")
         conn = await _db_conn()
         try:
             async with conn.transaction():
@@ -642,14 +609,14 @@ def install_admin_routes(app: FastAPI) -> None:
                     json.dumps({"target_user_id": str(user_id), "suspended": body.suspended, "reason": body.reason}),
                 )
         except asyncpg.PostgresError as exc:
-            raise HTTPException(409, str(exc)) from exc
+            raise HTTPException(409, "Administrative change denied") from None
         finally:
             await conn.close()
         return {"user_id": str(user_id), "suspended": body.suspended}
 
     @router.post("/roles/assign")
-    async def assign_role(body: RoleAssignRequest, authorization: str | None = Header(default=None)):
-        caller = await _require_admin(authorization, "roles.assign")
+    async def assign_role(body: RoleAssignRequest, actor: UUID = Depends(identity)):
+        caller = await _require_admin(actor, "roles.assign")
         conn = await _db_conn()
         try:
             async with conn.transaction():
@@ -670,8 +637,8 @@ def install_admin_routes(app: FastAPI) -> None:
         return {"assigned": True, "user_id": str(body.user_id), "role_key": body.role_key}
 
     @router.get("/workspaces")
-    async def list_workspaces(limit: int = Query(default=50, ge=1, le=200), authorization: str | None = Header(default=None)):
-        await _require_admin(authorization, "workspaces.read")
+    async def list_workspaces(limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
+        await _require_admin(actor, "workspaces.read")
         conn = await _db_conn()
         try:
             rows = await conn.fetch(
@@ -683,8 +650,8 @@ def install_admin_routes(app: FastAPI) -> None:
         return {"workspaces": [dict(r) for r in rows]}
 
     @router.get("/objectives")
-    async def list_objectives(limit: int = Query(default=50, ge=1, le=200), authorization: str | None = Header(default=None)):
-        await _require_admin(authorization, "objectives.read")
+    async def list_objectives(limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
+        await _require_admin(actor, "objectives.read")
         conn = await _db_conn()
         try:
             rows = await conn.fetch(
@@ -696,8 +663,8 @@ def install_admin_routes(app: FastAPI) -> None:
         return {"objectives": [dict(r) for r in rows]}
 
     @router.post("/objectives/{objective_id}/cancel")
-    async def cancel_objective(objective_id: UUID, authorization: str | None = Header(default=None)):
-        caller = await _require_admin(authorization, "objectives.cancel")
+    async def cancel_objective(objective_id: UUID, actor: UUID = Depends(identity)):
+        caller = await _require_admin(actor, "objectives.cancel")
         conn = await _db_conn()
         try:
             async with conn.transaction():
@@ -717,8 +684,8 @@ def install_admin_routes(app: FastAPI) -> None:
         return {"objective_id": str(objective_id), "status": "cancelled"}
 
     @router.get("/agents")
-    async def list_agents(limit: int = Query(default=50, ge=1, le=200), authorization: str | None = Header(default=None)):
-        await _require_admin(authorization, "agents.read")
+    async def list_agents(limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
+        await _require_admin(actor, "agents.read")
         conn = await _db_conn()
         try:
             agents = await conn.fetch("select * from private.aai_agent_identities order by created_at desc limit $1", limit)
@@ -728,8 +695,8 @@ def install_admin_routes(app: FastAPI) -> None:
         return {"agents": [dict(r) for r in agents], "teams": [dict(r) for r in teams]}
 
     @router.get("/workflows")
-    async def list_workflows(limit: int = Query(default=50, ge=1, le=200), authorization: str | None = Header(default=None)):
-        await _require_admin(authorization, "workflows.read")
+    async def list_workflows(limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
+        await _require_admin(actor, "workflows.read")
         conn = await _db_conn()
         try:
             defs = await conn.fetch("select * from private.workflow_definitions order by created_at desc limit $1", limit)
@@ -739,8 +706,8 @@ def install_admin_routes(app: FastAPI) -> None:
         return {"definitions": [dict(r) for r in defs], "executions": [dict(r) for r in execs]}
 
     @router.get("/usage")
-    async def get_usage(authorization: str | None = Header(default=None)):
-        await _require_admin(authorization, "usage.read")
+    async def get_usage(actor: UUID = Depends(identity)):
+        await _require_admin(actor, "usage.read")
         conn = await _db_conn()
         try:
             accounts = await conn.fetch("select * from public.ai_free_accounts limit 50")
@@ -753,8 +720,8 @@ def install_admin_routes(app: FastAPI) -> None:
         }
 
     @router.get("/features")
-    async def list_features(authorization: str | None = Header(default=None)):
-        await _require_admin(authorization, "features.read")
+    async def list_features(actor: UUID = Depends(identity)):
+        await _require_admin(actor, "features.read")
         conn = await _db_conn()
         try:
             rows = await conn.fetch("select * from private.admin_feature_configs order by updated_at desc")
@@ -763,8 +730,8 @@ def install_admin_routes(app: FastAPI) -> None:
         return {"features": [dict(r) for r in rows]}
 
     @router.put("/features")
-    async def upsert_feature(body: FeatureConfigRequest, authorization: str | None = Header(default=None)):
-        caller = await _require_admin(authorization, "features.manage")
+    async def upsert_feature(body: FeatureConfigRequest, actor: UUID = Depends(identity)):
+        caller = await _require_admin(actor, "features.manage")
         conn = await _db_conn()
         try:
             row = await conn.fetchrow(
@@ -795,8 +762,8 @@ def install_admin_routes(app: FastAPI) -> None:
         return {"feature": dict(row)}
 
     @router.get("/api-keys")
-    async def list_api_keys(authorization: str | None = Header(default=None)):
-        await _require_admin(authorization, "api_keys.read")
+    async def list_api_keys(actor: UUID = Depends(identity)):
+        await _require_admin(actor, "api_keys.read")
         conn = await _db_conn()
         try:
             rows = await conn.fetch(
@@ -807,8 +774,8 @@ def install_admin_routes(app: FastAPI) -> None:
         return {"api_keys": [dict(r) for r in rows]}
 
     @router.post("/api-keys/rotate")
-    async def rotate_api_key(body: ApiKeyRotateRequest, authorization: str | None = Header(default=None)):
-        caller = await _require_admin(authorization, "api_keys.rotate")
+    async def rotate_api_key(body: ApiKeyRotateRequest, actor: UUID = Depends(identity)):
+        caller = await _require_admin(actor, "api_keys.rotate")
         raw_secret = f"tfk_{secrets.token_urlsafe(32)}"
         prefix = raw_secret[:12]
         digest = hashlib.sha256(raw_secret.encode("utf-8")).hexdigest()
@@ -831,8 +798,8 @@ def install_admin_routes(app: FastAPI) -> None:
         return {"id": str(new_id), "key_prefix": prefix, "secret": raw_secret}
 
     @router.get("/audit-events")
-    async def list_audit_events(limit: int = Query(default=50, ge=1, le=200), authorization: str | None = Header(default=None)):
-        await _require_admin(authorization, "audit.read")
+    async def list_audit_events(limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
+        await _require_admin(actor, "audit.read")
         conn = await _db_conn()
         try:
             rows = await conn.fetch(
@@ -844,8 +811,8 @@ def install_admin_routes(app: FastAPI) -> None:
         return {"events": redact_secrets([dict(r) for r in rows])}
 
     @router.get("/providers/policy")
-    async def get_platform_provider_policy(authorization: str | None = Header(default=None)):
-        await _require_admin(authorization, "providers.read")
+    async def get_platform_provider_policy(actor: UUID = Depends(identity)):
+        await _require_admin(actor, "providers.read")
         conn = await _db_conn()
         try:
             row = await conn.fetchrow(
@@ -856,8 +823,8 @@ def install_admin_routes(app: FastAPI) -> None:
         return {"policy": dict(row) if row else {}}
 
     @router.put("/providers/policy")
-    async def update_platform_provider_policy(body: ProviderPolicyUpdateRequest, authorization: str | None = Header(default=None)):
-        caller = await _require_admin(authorization, "providers.manage")
+    async def update_platform_provider_policy(body: ProviderPolicyUpdateRequest, actor: UUID = Depends(identity)):
+        caller = await _require_admin(actor, "providers.manage")
         if body.paid_enabled and not body.explicit_consent:
             raise HTTPException(400, "Explicit authorization consent required before enabling paid providers")
         conn = await _db_conn()
@@ -903,8 +870,8 @@ def install_admin_routes(app: FastAPI) -> None:
         return {"policy": dict(row)}
 
     @router.get("/training")
-    async def list_training_runs(limit: int = Query(default=50, ge=1, le=200), authorization: str | None = Header(default=None)):
-        await _require_admin(authorization, "models.read")
+    async def list_training_runs(limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
+        await _require_admin(actor, "models.read")
         conn = await _db_conn()
         try:
             rows = await conn.fetch("select * from private.model_training_runs order by created_at desc limit $1", limit)
@@ -913,8 +880,8 @@ def install_admin_routes(app: FastAPI) -> None:
         return {"training_runs": [dict(r) for r in rows]}
 
     @router.get("/maintenance")
-    async def get_maintenance(authorization: str | None = Header(default=None)):
-        await _require_admin(authorization, "dashboard.read")
+    async def get_maintenance(actor: UUID = Depends(identity)):
+        await _require_admin(actor, "dashboard.read")
         conn = await _db_conn()
         try:
             row = await conn.fetchrow("select * from private.admin_maintenance_state where id = true")
@@ -923,8 +890,8 @@ def install_admin_routes(app: FastAPI) -> None:
         return {"maintenance": dict(row) if row else {}}
 
     @router.post("/maintenance")
-    async def update_maintenance(body: MaintenanceUpdateRequest, authorization: str | None = Header(default=None)):
-        caller = await _require_admin(authorization, "maintenance.manage")
+    async def update_maintenance(body: MaintenanceUpdateRequest, actor: UUID = Depends(identity)):
+        caller = await _require_admin(actor, "maintenance.manage")
         conn = await _db_conn()
         try:
             async with conn.transaction():

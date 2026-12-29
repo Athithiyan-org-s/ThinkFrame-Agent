@@ -18,6 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import APIKeyHeader
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, JsonValue, ValidationError
 
 from caller_identity import authenticated_user, bounded_get
@@ -153,7 +154,12 @@ class CommandRoute(APIRoute):
             return handle
 
         async def checked(request: Request):
-            return await handle(CommandRequest(request.scope, request.receive))
+            try:
+                return await handle(CommandRequest(request.scope, request.receive))
+            except RequestValidationError:
+                if request.url.path.startswith(("/v1/providers/", "/v1/admin/")):
+                    raise HTTPException(422, "Invalid control request") from None
+                raise
 
         return checked
 
@@ -690,8 +696,34 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
     )
-    install_admin_routes(app)
-    install_provider_policy_routes(app)
+    async def control_identity(request: Request, authorization: BearerHeader) -> UUID:
+        if len(request.headers.getlist("authorization")) != 1:
+            raise HTTPException(401, "A single access token is required")
+        origin, headers = credentials(authorization)
+        try:
+            async with asyncio.timeout(8), client(origin) as upstream:
+                return await authenticated_user(upstream, headers, confirmed=True)
+        except (TimeoutError, httpx.HTTPError):
+            raise HTTPException(503, "Authentication unavailable") from None
+
+    async def platform_identity(request: Request, authorization: BearerHeader) -> UUID:
+        actor = await control_identity(request, authorization)
+        origin, headers = credentials(authorization)
+        try:
+            # PostgREST verifies the same caller token and obtains AAL from
+            # trusted request claims. Never infer MFA from a decoded header.
+            async with asyncio.timeout(5), client(origin) as upstream:
+                response = await upstream.post("/rest/v1/rpc/require_admin_aal2", headers=headers, json={})
+                if response.status_code in (401, 403):
+                    raise HTTPException(403, "Active administrator with AAL2 required")
+                if response.status_code != 200 or decode_execution_json(response.content) != str(actor):
+                    raise HTTPException(403, "Administrative identity unavailable")
+        except (ValueError, TimeoutError, httpx.HTTPError):
+            raise HTTPException(503, "Administrative authentication unavailable") from None
+        return actor
+
+    install_admin_routes(app, platform_identity)
+    install_provider_policy_routes(app, control_identity)
     return app
 
 

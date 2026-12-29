@@ -1937,3 +1937,5 @@ AAI-07 · S7-04 · In Progress — Session-only comparison ratings, preferred an
 AAI-07 · S7-04 · In Progress — Compare 2–3 released excerpts locally with exact preview, explicit approval and shared byte budget. Verified changed evidence rejection, Python forms and isolated Chromium desktop transfer, Python Web image offline as UID 65532, Core 1546 plus 34 subtests, web 402 passed and 16 skipped, TypeScript, desktop build, Kotlin compile and Swift parse.
 
 Phase 20 · S7-02/S7-03 · In Progress — Android system camera thumbnail and iOS camera permission flow prepare resized PNG pixels locally. Require separate upload confirmation under the active workspace and actor. Keep file selection available on denial. Owner validation pending.
+
+Phase 20 · S2-02 · In Progress — authenticated control APIs, platform scope enforcement and packaged routes. Owner validation pending.

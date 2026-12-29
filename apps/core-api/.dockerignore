@@ -227,3 +227,8 @@
 !objective_tools.py
 !objective_usage.py
 !objective_activity.py
+
+!admin_control_api.py
+!admin_ssrf.py
+!provider_policy_api.py
+!provider_execution.py

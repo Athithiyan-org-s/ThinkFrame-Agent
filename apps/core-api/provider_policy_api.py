@@ -10,20 +10,12 @@ from typing import Any
 from uuid import UUID
 
 import asyncpg
-from fastapi import APIRouter, FastAPI, Header, HTTPException
+from fastapi import APIRouter, FastAPI, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from admin_control_api import _db_conn, _decode_jwt_claims
+from admin_control_api import _db_conn
 from provider_execution import discover_available_models, execute_provider_chat, execute_with_policy_routing, stream_provider_chat
-
-
-def _require_user(authorization: str | None) -> UUID:
-    claims = _decode_jwt_claims(authorization)
-    try:
-        return UUID(str(claims["sub"]))
-    except ValueError as exc:
-        raise HTTPException(401, "Invalid user subject UUID") from exc
 
 
 def _seal_secret(raw: str) -> tuple[str, str]:
@@ -79,12 +71,11 @@ class RouteChatRequest(BaseModel):
     attachments: list[dict[str, str]] | None = None
 
 
-def install_provider_policy_routes(app: FastAPI) -> None:
-    router = APIRouter(prefix="/v1/providers", tags=["providers"])
+def install_provider_policy_routes(app: FastAPI, identity) -> None:
+    router = APIRouter(prefix="/v1/providers", tags=["providers"], route_class=app.router.route_class)
 
     @router.get("/policy")
-    async def get_user_provider_policy(authorization: str | None = Header(default=None)):
-        uid = _require_user(authorization)
+    async def get_user_provider_policy(uid: UUID = Depends(identity)):
         conn = await _db_conn()
         try:
             row = await conn.fetchrow(
@@ -100,8 +91,7 @@ def install_provider_policy_routes(app: FastAPI) -> None:
         return {"policy": dict(row) if row else {"default_mode": "free_local", "paid_enabled": False}}
 
     @router.put("/policy")
-    async def update_user_provider_policy(body: UserProviderPolicyRequest, authorization: str | None = Header(default=None)):
-        uid = _require_user(authorization)
+    async def update_user_provider_policy(body: UserProviderPolicyRequest, uid: UUID = Depends(identity)):
         if body.paid_enabled and not body.explicit_consent:
             raise HTTPException(400, "Explicit consent is required before enabling paid providers")
         conn = await _db_conn()
@@ -142,8 +132,7 @@ def install_provider_policy_routes(app: FastAPI) -> None:
         return {"policy": dict(row)}
 
     @router.get("/byok")
-    async def list_user_byok(authorization: str | None = Header(default=None)):
-        uid = _require_user(authorization)
+    async def list_user_byok(uid: UUID = Depends(identity)):
         conn = await _db_conn()
         try:
             rows = await conn.fetch(
@@ -160,8 +149,7 @@ def install_provider_policy_routes(app: FastAPI) -> None:
         return {"credentials": [dict(r) for r in rows]}
 
     @router.post("/byok")
-    async def create_user_byok(body: UserByokCreateRequest, authorization: str | None = Header(default=None)):
-        uid = _require_user(authorization)
+    async def create_user_byok(body: UserByokCreateRequest, uid: UUID = Depends(identity)):
         ciphertext, last4 = _seal_secret(body.api_key)
         conn = await _db_conn()
         try:
@@ -184,8 +172,7 @@ def install_provider_policy_routes(app: FastAPI) -> None:
         return {"credential": dict(row)}
 
     @router.delete("/byok/{credential_id}")
-    async def revoke_user_byok(credential_id: UUID, authorization: str | None = Header(default=None)):
-        uid = _require_user(authorization)
+    async def revoke_user_byok(credential_id: UUID, uid: UUID = Depends(identity)):
         conn = await _db_conn()
         try:
             row = await conn.fetchrow(
@@ -205,8 +192,7 @@ def install_provider_policy_routes(app: FastAPI) -> None:
         return {"revoked": True, "id": str(credential_id)}
 
     @router.post("/authorize")
-    async def authorize_paid(body: AuthorizePaidRequest, authorization: str | None = Header(default=None)):
-        uid = _require_user(authorization)
+    async def authorize_paid(body: AuthorizePaidRequest, uid: UUID = Depends(identity)):
         conn = await _db_conn()
         try:
             result = await conn.fetchval(
@@ -222,13 +208,11 @@ def install_provider_policy_routes(app: FastAPI) -> None:
         return result if isinstance(result, dict) else {"authorized": False, "reason": "Authorization failed"}
 
     @router.get("/models")
-    async def list_available_models(authorization: str | None = Header(default=None)):
-        uid = _require_user(authorization)
+    async def list_available_models(uid: UUID = Depends(identity)):
         return {"models": await discover_available_models(uid)}
 
     @router.get("/usage")
-    async def get_user_usage(authorization: str | None = Header(default=None)):
-        uid = _require_user(authorization)
+    async def get_user_usage(uid: UUID = Depends(identity)):
         conn = await _db_conn()
         try:
             rows = await conn.fetch(
@@ -246,8 +230,7 @@ def install_provider_policy_routes(app: FastAPI) -> None:
         return {"receipts": [dict(r) for r in rows]}
 
     @router.post("/chat")
-    async def chat_with_provider(body: ProviderChatRequest, authorization: str | None = Header(default=None)):
-        uid = _require_user(authorization)
+    async def chat_with_provider(body: ProviderChatRequest, uid: UUID = Depends(identity)):
         if body.stream:
             return StreamingResponse(
                 stream_provider_chat(
@@ -275,8 +258,7 @@ def install_provider_policy_routes(app: FastAPI) -> None:
         )
 
     @router.post("/route-chat")
-    async def route_chat_with_policy(body: RouteChatRequest, authorization: str | None = Header(default=None)):
-        uid = _require_user(authorization)
+    async def route_chat_with_policy(body: RouteChatRequest, uid: UUID = Depends(identity)):
         return await execute_with_policy_routing(
             user_id=uid,
             workspace_id=body.workspace_id,
