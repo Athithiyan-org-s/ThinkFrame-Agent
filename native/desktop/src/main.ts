@@ -1,13 +1,7 @@
 import "./workspace";
-import { fetchUserProviderPolicy, saveUserProviderPolicy, executeProviderChat } from "./provider-preferences";
 import { invoke } from "@tauri-apps/api/core";
 import "./style.css";
 
-(window as unknown as Record<string, unknown>).thinkframeProviders = {
-  fetchUserProviderPolicy,
-  saveUserProviderPolicy,
-  executeProviderChat,
-};
 
 const status = document.querySelector<HTMLParagraphElement>("#status")!;
 const open = document.querySelector<HTMLButtonElement>("#open")!;

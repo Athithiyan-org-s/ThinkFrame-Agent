@@ -389,6 +389,28 @@ pub(crate) async fn desktop_request(window:WebviewWindow,state:State<'_,DesktopS
         }
         return Ok(json!({"workspace_id":w,"actor_id":actor,"connection":result}));
     }
+    if resource=="personalProviders" {
+        if payload.to_string().len()>65536 {return Err(INVALID.into());}
+        let action=payload.as_object_mut().ok_or(INVALID)?.remove("action").ok_or(INVALID)?;
+        let base=format!("{}/v1/providers",service.api);
+        let request=match action.as_str() {
+            Some("policy"|"models"|"usage"|"byok") if payload==json!({}) =>
+                service.http.get(format!("{}/{}",base,action.as_str().ok_or(INVALID)?)),
+            Some("save")=>service.http.put(format!("{}/policy",base)).json(&payload),
+            Some("key")=>service.http.post(format!("{}/byok",base)).json(&payload),
+            Some("revoke")=>{
+                let id=payload["id"].as_str().filter(|id|uuid(id)).ok_or(INVALID)?;
+                service.http.delete(format!("{}/byok/{}",base,id))
+            },
+            Some("chat")=>{
+                payload["workspace_id"]=json!(w);
+                payload["stream"]=json!(false);
+                service.http.post(format!("{}/chat",base)).json(&payload).timeout(Duration::from_secs(75))
+            },
+            _=>return Err(INVALID.into())
+        };
+        return read(request.bearer_auth(token),524288).await;
+    }
     if resource=="members"{
         let endpoint=format!("{}/v1/workspaces/{}/members",service.api,w);
         if payload["action"]!="list"{

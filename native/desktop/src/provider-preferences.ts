@@ -1,58 +1,92 @@
-export interface UserProviderPolicy {
-  default_mode: 'free_local' | 'free_cloud' | 'hybrid' | 'paid_authorized';
-  paid_enabled: boolean;
-  explicit_consent: boolean;
-  allow_fallback_to_paid: boolean;
-  daily_spend_limit_usd: number;
-  monthly_spend_limit_usd: number;
-  allowed_providers: string[];
-}
+type Row = Record<string, any>;
+type Button = (parent: HTMLElement, label: string, run: () => Promise<void>) => void;
 
-export async function fetchUserProviderPolicy(apiBase: string, token: string): Promise<UserProviderPolicy> {
-  const res = await fetch(`${apiBase.replace(/\/$/, '')}/v1/providers/policy`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!res.ok) throw new Error(`Provider policy request failed (${res.status})`);
-  const data = (await res.json()) as { policy: UserProviderPolicy };
-  return data.policy;
-}
-
-export async function saveUserProviderPolicy(
-  apiBase: string,
-  token: string,
-  policy: UserProviderPolicy,
-): Promise<UserProviderPolicy> {
-  const res = await fetch(`${apiBase.replace(/\/$/, '')}/v1/providers/policy`, {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(policy),
-  });
-  if (!res.ok) throw new Error(`Provider policy save failed (${res.status})`);
-  const data = (await res.json()) as { policy: UserProviderPolicy };
-  return data.policy;
-}
-
-export async function executeProviderChat(
-  apiBase: string,
-  token: string,
-  payload: {
-    provider_key: string;
-    model_id: string;
-    messages: Array<{ role: string; content: string }>;
-    max_tokens?: number;
-  },
-): Promise<{ content: string; cost_usd: number; input_tokens: number; output_tokens: number }> {
-  const res = await fetch(`${apiBase.replace(/\/$/, '')}/v1/providers/chat`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) throw new Error(`Provider chat failed (${res.status})`);
-  return (await res.json()) as { content: string; cost_usd: number; input_tokens: number; output_tokens: number };
+export function personalProviders(panel: HTMLElement, call: (payload: Row) => Promise<Row>, button: Button) {
+  const paidProviders = ['openai', 'anthropic', 'gemini', 'openrouter', 'compatible'];
+  const line = (label: string, tag = 'p') => {
+    const el = document.createElement(tag);
+    el.textContent = label;
+    panel.append(el);
+    return el;
+  };
+  const input = (label: string, type: string, value = '') => {
+    const el = document.createElement('input');
+    el.type = type;
+    el.autocomplete = 'off';
+    el.value = value;
+    line(label, 'label').append(el);
+    return el;
+  };
+  async function refresh() {
+    panel.replaceChildren();
+    line('Personal providers', 'h3');
+    button(panel, 'Refresh settings and usage', refresh);
+    const {policy} = await call({action:'policy'});
+    const paid = input('Enable paid providers', 'checkbox');
+    paid.checked = policy.paid_enabled;
+    const daily = input('Daily limit in USD', 'number', policy.daily_spend_limit_usd ?? '0');
+    const monthly = input('Monthly limit in USD', 'number', policy.monthly_spend_limit_usd ?? '0');
+    const consent = input('I authorize paid requests within these limits', 'checkbox');
+    button(panel, 'Save policy', async () => {
+      if (paid.checked && !consent.checked) {
+        line('Confirm paid authorization before saving.');
+        return;
+      }
+      await call({action:'save', default_mode:policy.default_mode, paid_enabled:paid.checked,
+        explicit_consent:consent.checked, allow_fallback_to_paid:false,
+        daily_spend_limit_usd:Number(daily.value), monthly_spend_limit_usd:Number(monthly.value),
+        allowed_providers:['local_llama_cpp','gemini_free',...(paid.checked ? paidProviders : [])]});
+      await refresh();
+    });
+    const provider = document.createElement('select');
+    paidProviders.forEach(name => provider.add(new Option(name, name)));
+    line('Personal key provider','label').append(provider);
+    const label = input('Key label','text');
+    const key = input('API key','password');
+    button(panel,'Save personal paid key',async () => {
+      const api_key = key.value;
+      key.value = '';
+      await call({action:'key',provider_key:provider.value,label:label.value || provider.value,api_key,is_paid:true});
+      await refresh();
+    });
+    const {credentials} = await call({action:'byok'});
+    for (const item of credentials) {
+      line(item.provider_key+' · '+item.label+' · ****'+item.secret_last4+(item.requires_reentry?' · Re-enter key':''));
+      button(panel,'Revoke key',async () => {
+        await call({action:'revoke',id:item.id});
+        await refresh();
+      });
+    }
+    const prompt = input('One-message chat','text');
+    prompt.maxLength = 8000;
+    const answer = line('','pre');
+    const {models} = await call({action:'models'});
+    for (const model of models) {
+      const {provider_key,model_id,maximum_cost_usd} = model;
+      const charge = provider_key !== 'local_llama_cpp';
+      if (charge && (!policy.paid_enabled || !(maximum_cost_usd > 0))) continue;
+      const target = provider_key+' · '+model_id;
+      button(panel,'Send to '+target+(charge?' · up to $'+maximum_cost_usd:' · free'),async () => {
+        if (!prompt.value.trim()) return;
+        if (charge && !window.confirm('Send to '+target+' and reserve up to $'+maximum_cost_usd+' using your key?')) return;
+        answer.textContent = '';
+        try {
+          const result = await call({action:'chat',provider_key,model_id,maximum_cost_usd,
+            request_id:crypto.randomUUID(),paid_consent:charge,messages:[{role:'user',content:prompt.value}]});
+          answer.textContent = result.content;
+        } finally {
+          await usage();
+        }
+      });
+    }
+    line('Recent receipts','h4');
+    const list = line('','pre');
+    async function usage() {
+      const {receipts} = await call({action:'usage'});
+      list.textContent = receipts.map((r:Row) =>
+        [r.provider_key,r.model_id,r.settlement_status,'$'+r.estimated_cost_usd].join(' · ')).join('\n');
+    }
+    await usage();
+  }
+  void refresh().catch(() => line('Personal provider settings unavailable.'));
 }

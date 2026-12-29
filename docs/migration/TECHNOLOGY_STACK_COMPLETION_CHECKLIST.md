@@ -3450,3 +3450,5 @@ Phase 20 · S2-05 · In Progress — authenticated Next.js provider transport, a
 Phase 20 · S2-05 · In Progress — iOS personal provider reads, revocation, model cost confirmation and receipts. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — Android masked key input, personal policy retrieval, revocation, scoped message consent and receipts. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — Tauri personal provider panel, native bearer handling, paid ceiling confirmation and receipt refresh. Owner validation pending.

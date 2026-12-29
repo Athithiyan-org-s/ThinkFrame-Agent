@@ -1,3 +1,4 @@
+import {personalProviders} from "./provider-preferences";
 import {privateMedia} from "./private-media";
 import {mediaRender} from "./media-render";
 import {workflowHandoff} from "./workflow-handoff";
@@ -2006,6 +2007,15 @@ function render(){
       break;
     }
     case "Approvals":approvals();break;
+    case "Personal providers":{
+      const panel=document.createElement("section");page.append(panel);
+      const workspace=space.value,user=actor;
+      personalProviders(panel,payload=>{
+        if(!panel.isConnected||space.value!==workspace||actor!==user)throw Error();
+        return call("personalProviders",payload);
+      },button);
+      break;
+    }
     case "Training":{
       const container=document.createElement("section");page.append(container);
       const workspace=space.value,user=actor,role=space.selectedOptions[0]?.dataset.role??"viewer";
