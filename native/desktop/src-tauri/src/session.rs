@@ -1,4 +1,6 @@
 // Local launcher only. No bearer, refresh token, arbitrary URL or headers over IPC.
+#[path="media.rs"]
+mod media;
 use reqwest::{Client,RequestBuilder,redirect::Policy};
 use serde_json::{Value,json};
 use std::sync::atomic::{AtomicU64,Ordering};
@@ -266,6 +268,7 @@ pub(crate) async fn desktop_request(window:WebviewWindow,state:State<'_,DesktopS
         return Ok(result);
     }
     let w=workspace.filter(|id|uuid(id)).ok_or(INVALID)?;
+    if resource=="privateMedia"{return media::transfer(&service,token,&w,&actor,payload).await;}
     if resource=="auditActivity"{
         let (path,query)=audit_query(&payload,&w)?;
         let memberships=read(service.http.get(format!("{}/v1/workspaces",service.api)).bearer_auth(token),1048576).await?;

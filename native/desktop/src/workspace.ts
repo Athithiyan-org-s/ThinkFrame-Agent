@@ -1,3 +1,4 @@
+import {privateMedia} from "./private-media";
 import {mediaRender} from "./media-render";
 import {workflowHandoff} from "./workflow-handoff";
 import {Channel,invoke} from "@tauri-apps/api/core";
@@ -2111,6 +2112,7 @@ function render(){
     }
     case "Workflows":{
       const renderSpace=space.value,renderActor=actor;
+      privateMedia(page,renderSpace,renderActor,()=>tab.value==="Workflows"&&space.value===renderSpace&&actor===renderActor,call,button,download);
       mediaRender(page,renderSpace,renderActor,()=>tab.value==="Workflows"&&space.value===renderSpace&&actor===renderActor,
         payload=>call("workflow",payload),button,download);
       command("Tool catalog","workflow",()=>({operation:"catalog"}));

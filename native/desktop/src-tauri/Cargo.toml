@@ -6,6 +6,7 @@ publish = false
 [build-dependencies]
 tauri-build = "=2.8.1"
 [dependencies]
+base64 = "=0.22.1"
 tauri = "=2.13.0"
 url = "=2.5.7"
 serde = { version = "=1.0.228", features = ["derive"] }
