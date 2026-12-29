@@ -1,9 +1,27 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 interface ProviderPreferencesProps {
   apiBase?: string;
+}
+
+interface ByokCredential {
+  id: string;
+  provider_key: string;
+  label: string;
+  secret_last4: string;
+  is_paid: boolean;
+}
+
+interface UsageReceipt {
+  id: string;
+  provider_key: string;
+  model_id: string;
+  is_paid_execution: boolean;
+  input_tokens: number;
+  output_tokens: number;
+  estimated_cost_usd: number;
 }
 
 export default function ProviderPreferences({ apiBase = '' }: ProviderPreferencesProps) {
@@ -15,7 +33,51 @@ export default function ProviderPreferences({ apiBase = '' }: ProviderPreference
   const [providerKey, setProviderKey] = useState('openai');
   const [label, setLabel] = useState('');
   const [apiKey, setApiKey] = useState('');
+  const [credentials, setCredentials] = useState<ByokCredential[]>([]);
+  const [receipts, setReceipts] = useState<UsageReceipt[]>([]);
   const [status, setStatus] = useState<string | null>(null);
+
+  const loadState = useCallback(async () => {
+    try {
+      const [polRes, byokRes, usageRes] = await Promise.all([
+        fetch(`${apiBase}/v1/providers/policy`),
+        fetch(`${apiBase}/v1/providers/byok`),
+        fetch(`${apiBase}/v1/providers/usage`),
+      ]);
+      if (polRes.ok) {
+        const polData = (await polRes.json()) as {
+          policy?: {
+            default_mode?: typeof defaultMode;
+            paid_enabled?: boolean;
+            explicit_consent_at?: string | null;
+            daily_spend_limit_usd?: number;
+            monthly_spend_limit_usd?: number;
+          };
+        };
+        if (polData.policy) {
+          if (polData.policy.default_mode) setDefaultMode(polData.policy.default_mode);
+          setPaidEnabled(Boolean(polData.policy.paid_enabled));
+          setExplicitConsent(Boolean(polData.policy.explicit_consent_at));
+          setDailyLimit(String(polData.policy.daily_spend_limit_usd ?? 0));
+          setMonthlyLimit(String(polData.policy.monthly_spend_limit_usd ?? 0));
+        }
+      }
+      if (byokRes.ok) {
+        const byokData = (await byokRes.json()) as { credentials?: ByokCredential[] };
+        setCredentials(byokData.credentials ?? []);
+      }
+      if (usageRes.ok) {
+        const usageData = (await usageRes.json()) as { receipts?: UsageReceipt[] };
+        setReceipts(usageData.receipts ?? []);
+      }
+    } catch {
+      // Unconfigured API base or unauthenticated session leaves defaults
+    }
+  }, [apiBase]);
+
+  useEffect(() => {
+    void loadState();
+  }, [loadState]);
 
   const savePolicy = async () => {
     setStatus(null);
@@ -36,6 +98,7 @@ export default function ProviderPreferences({ apiBase = '' }: ProviderPreference
     });
     const body = (await res.json().catch(() => ({}))) as { detail?: string };
     setStatus(res.ok ? 'Personal provider policy saved.' : body.detail ?? `Error ${res.status}`);
+    if (res.ok) await loadState();
   };
 
   const saveByok = async () => {
@@ -55,9 +118,17 @@ export default function ProviderPreferences({ apiBase = '' }: ProviderPreference
       setApiKey('');
       setLabel('');
       setStatus('Personal BYOK key saved.');
+      await loadState();
     } else {
       setStatus(body.detail ?? `Error ${res.status}`);
     }
+  };
+
+  const revokeByok = async (id: string) => {
+    setStatus(null);
+    const res = await fetch(`${apiBase}/v1/providers/byok/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    setStatus(res.ok ? 'BYOK key revoked.' : `Error ${res.status}`);
+    if (res.ok) await loadState();
   };
 
   return (
@@ -93,6 +164,19 @@ export default function ProviderPreferences({ apiBase = '' }: ProviderPreference
         <input aria-label="API key" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="sk-..." />
         <button type="button" onClick={() => void saveByok()} disabled={!apiKey.trim()}>Save Personal BYOK</button>
       </div>
+      {credentials.length > 0 && (
+        <ul>
+          {credentials.map((c) => (
+            <li key={c.id}>
+              {c.provider_key} · {c.label} (****{c.secret_last4}){' '}
+              <button type="button" onClick={() => void revokeByok(c.id)}>Revoke</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {receipts.length > 0 && (
+        <p>Recent receipts: {receipts.length} · Paid total: ${receipts.reduce((acc, r) => acc + Number(r.estimated_cost_usd || 0), 0).toFixed(4)}</p>
+      )}
       {status && <p role="status">{status}</p>}
     </section>
   );

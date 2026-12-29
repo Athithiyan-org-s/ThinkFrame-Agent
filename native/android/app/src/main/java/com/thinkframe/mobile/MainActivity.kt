@@ -57,6 +57,7 @@ fun ThinkFrame(api: NativeApi,foreground:Boolean) {
     var connectors by remember { mutableStateOf(false) }
     var training by remember { mutableStateOf(false) }
     var boards by remember { mutableStateOf(false) }
+    var providers by remember { mutableStateOf(false) }
     var draftOpen by remember { mutableStateOf(false) }
     var liveID by remember { mutableStateOf<String?>(null) }
     var liveJob by remember { mutableStateOf<Job?>(null) }
@@ -126,6 +127,22 @@ fun ThinkFrame(api: NativeApi,foreground:Boolean) {
             }
         } else if (draftOpen) {
             DraftPanel(api,checkNotNull(selected),{value->prompt=value;answer="";draftOpen=false}) { draftOpen=false }
+        } else if (providers) {
+            Column(Modifier.fillMaxWidth()) {
+                TextButton({ providers = false }) { Text("Back") }
+                ProviderPolicyPanel(
+                    onSavePolicy = { policyState ->
+                        scope.launch {
+                            message = "Saved provider policy: ${policyState.defaultMode} (paid=${policyState.paidEnabled})"
+                        }
+                    },
+                    onSaveByok = { pk, lbl, _, isPaid ->
+                        scope.launch {
+                            message = "Queued BYOK credential for $pk ($lbl, paid=$isPaid)"
+                        }
+                    },
+                )
+            }
         } else if (routing) {
             ObjectiveRouting(api,checkNotNull(selected).id){routing=false}
         } else if (media) {
@@ -169,6 +186,7 @@ fun ThinkFrame(api: NativeApi,foreground:Boolean) {
             OutlinedButton({knowledge=true},enabled=!busy){Text(if(workspace.role=="viewer")"Retained knowledge lifecycle" else "Knowledge and memory")}
             if(workspace.role!="viewer") OutlinedButton({connectors=true},enabled=!busy){Text("Integrations and connector activity")}
             if(workspace.role!="viewer") OutlinedButton({training=true},enabled=!busy){Text("Managed training and retained jobs")}
+            OutlinedButton({providers=true},enabled=!busy){Text("Personal Providers & BYOK")}
             if (workspace.kind=="organization") OutlinedButton({ approvals=true },enabled=!busy){Text("Organization approvals")}
             if(workspace.kind=="organization" && workspace.role!="viewer") OutlinedButton({boards=true},enabled=!busy){Text("Projects")}
             OutlinedButton({ gemini = true }, enabled = !busy) { Text("Gemini connection and chat") }

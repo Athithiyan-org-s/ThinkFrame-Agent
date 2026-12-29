@@ -15,7 +15,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from admin_control_api import _db_conn, _decode_jwt_claims
-from provider_execution import discover_available_models, execute_provider_chat, stream_provider_chat
+from provider_execution import discover_available_models, execute_provider_chat, execute_with_policy_routing, stream_provider_chat
 
 
 def _require_user(authorization: str | None) -> UUID:
@@ -59,11 +59,24 @@ class ProviderChatRequest(BaseModel):
     provider_key: str = Field(default="local_llama_cpp", min_length=1, max_length=64)
     model_id: str = Field(min_length=1, max_length=160)
     workspace_id: UUID | None = None
-    messages: list[dict[str, str]] = Field(min_length=1)
+    messages: list[dict[str, Any]] = Field(min_length=1)
     max_tokens: int = Field(default=256, ge=1, le=4096)
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     stream: bool = False
     custom_base_url: str | None = None
+    tools: list[dict[str, Any]] | None = None
+    attachments: list[dict[str, str]] | None = None
+
+
+class RouteChatRequest(BaseModel):
+    workspace_id: UUID | None = None
+    preferred_provider: str | None = None
+    preferred_model: str | None = None
+    messages: list[dict[str, Any]] = Field(min_length=1)
+    max_tokens: int = Field(default=256, ge=1, le=4096)
+    temperature: float = Field(default=0.2, ge=0.0, le=2.0)
+    tools: list[dict[str, Any]] | None = None
+    attachments: list[dict[str, str]] | None = None
 
 
 def install_provider_policy_routes(app: FastAPI) -> None:
@@ -257,6 +270,23 @@ def install_provider_policy_routes(app: FastAPI) -> None:
             max_tokens=body.max_tokens,
             temperature=body.temperature,
             custom_base_url=body.custom_base_url,
+            tools=body.tools,
+            attachments=body.attachments,
+        )
+
+    @router.post("/route-chat")
+    async def route_chat_with_policy(body: RouteChatRequest, authorization: str | None = Header(default=None)):
+        uid = _require_user(authorization)
+        return await execute_with_policy_routing(
+            user_id=uid,
+            workspace_id=body.workspace_id,
+            messages=body.messages,
+            preferred_provider=body.preferred_provider,
+            preferred_model=body.preferred_model,
+            max_tokens=body.max_tokens,
+            temperature=body.temperature,
+            tools=body.tools,
+            attachments=body.attachments,
         )
 
     app.include_router(router)

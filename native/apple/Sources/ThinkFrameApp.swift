@@ -125,6 +125,16 @@ struct WorkspaceView: View {
             }
             Section("Gemini") {
                 NavigationLink("Connection and chat") { GeminiView(api: api, membership: membership) }
+                NavigationLink("Personal Providers & BYOK") {
+                    ProviderPolicyView(
+                        onSavePolicy = { policy in
+                            liveNotice = "Saved provider policy: \(policy.defaultMode) (paid=\(policy.paidEnabled))"
+                        },
+                        onSaveByok = { pk, lbl, _, isPaid in
+                            liveNotice = "Saved personal BYOK for \(pk) (\(lbl), paid=\(isPaid))"
+                        }
+                    )
+                }
             }
             Section("Saved local AI") {
                 NavigationLink("Chat and team runs") { LocalRunsView(api: api, membership: membership) }

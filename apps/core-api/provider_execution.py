@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import os
+import time
 from typing import Any, AsyncIterator
 from uuid import UUID
 
@@ -25,6 +26,19 @@ _COST_PER_1K_TOKENS_USD: dict[str, tuple[float, float]] = {
     "openrouter": (0.0010, 0.0030),
     "compatible": (0.0010, 0.0030),
 }
+_PROVIDER_COOLDOWNS: dict[str, float] = {}
+
+
+def is_provider_in_cooldown(provider_key: str) -> bool:
+    until = _PROVIDER_COOLDOWNS.get(provider_key, 0.0)
+    if until <= time.monotonic():
+        _PROVIDER_COOLDOWNS.pop(provider_key, None)
+        return False
+    return True
+
+
+def mark_provider_cooldown(provider_key: str, seconds: float = 30.0) -> None:
+    _PROVIDER_COOLDOWNS[provider_key] = time.monotonic() + max(1.0, seconds)
 
 
 def unseal_secret(ciphertext: str) -> str:
@@ -176,12 +190,16 @@ async def execute_provider_chat(
     workspace_id: UUID | None,
     provider_key: str,
     model_id: str,
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     max_tokens: int = 256,
     temperature: float = 0.2,
     custom_base_url: str | None = None,
+    tools: list[dict[str, Any]] | None = None,
+    attachments: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
-    prompt_chars = sum(len(m.get("content", "")) for m in messages)
+    if is_provider_in_cooldown(provider_key):
+        raise HTTPException(429, f"Provider {provider_key} is in cooldown")
+    prompt_chars = sum(len(str(m.get("content", ""))) for m in messages)
 
     if provider_key == "local_llama_cpp":
         port = int(os.getenv("LLAMA_SERVER_PORT", "18088"))
@@ -226,17 +244,23 @@ async def execute_provider_chat(
                 resolve_and_pin_url(base)
             except SSRFBlockedError as exc:
                 raise HTTPException(400, f"Blocked provider URL: {exc}") from exc
+            payload: dict[str, Any] = {"model": model_id, "messages": messages, "max_tokens": max_tokens, "temperature": temperature}
+            if tools:
+                payload["tools"] = tools
             resp = await client.post(
                 f"{base}/chat/completions",
                 headers={"Authorization": f"Bearer {api_key}"},
-                json={"model": model_id, "messages": messages, "max_tokens": max_tokens, "temperature": temperature},
+                json=payload,
             )
             if resp.status_code == 429:
+                mark_provider_cooldown(provider_key)
                 raise HTTPException(429, f"Provider rate limited ({provider_key}); retry after cooldown")
             if resp.status_code >= 400:
                 raise HTTPException(502, f"Provider {provider_key} error {resp.status_code}")
             data = resp.json()
-            text = data["choices"][0]["message"]["content"]
+            msg = data["choices"][0]["message"]
+            text = msg.get("content") or ""
+            tool_calls = msg.get("tool_calls") or []
             usage = data.get("usage", {})
             in_tok = int(usage.get("prompt_tokens", max(1, prompt_chars // 4)))
             out_tok = int(usage.get("completion_tokens", max(1, len(text) // 4)))
@@ -247,28 +271,39 @@ async def execute_provider_chat(
                 json={"model": model_id, "messages": messages, "max_tokens": max_tokens, "temperature": temperature},
             )
             if resp.status_code == 429:
+                mark_provider_cooldown("anthropic")
                 raise HTTPException(429, "Anthropic rate limited; retry after cooldown")
             if resp.status_code >= 400:
                 raise HTTPException(502, f"Anthropic error {resp.status_code}")
             data = resp.json()
             text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+            tool_calls = [b for b in data.get("content", []) if b.get("type") == "tool_use"]
             usage = data.get("usage", {})
             in_tok = int(usage.get("input_tokens", max(1, prompt_chars // 4)))
             out_tok = int(usage.get("output_tokens", max(1, len(text) // 4)))
         elif provider_key in {"gemini_free", "gemini"}:
-            contents = [{"role": "user" if m.get("role") != "assistant" else "model", "parts": [{"text": m.get("content", "")}]} for m in messages]
+            contents: list[dict[str, Any]] = []
+            for idx, m in enumerate(messages):
+                parts: list[dict[str, Any]] = [{"text": str(m.get("content", ""))}]
+                if idx == len(messages) - 1 and attachments:
+                    for att in attachments:
+                        if att.get("mime_type") and att.get("data_base64"):
+                            parts.append({"inlineData": {"mimeType": att["mime_type"], "data": att["data_base64"]}})
+                contents.append({"role": "user" if m.get("role") != "assistant" else "model", "parts": parts})
             resp = await client.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent",
                 headers={"x-goog-api-key": api_key},
                 json={"contents": contents, "generationConfig": {"maxOutputTokens": max_tokens, "temperature": temperature}},
             )
             if resp.status_code == 429:
+                mark_provider_cooldown(provider_key)
                 raise HTTPException(429, "Gemini rate limited; retry after cooldown")
             if resp.status_code >= 400:
                 raise HTTPException(502, f"Gemini error {resp.status_code}")
             data = resp.json()
             parts = data["candidates"][0]["content"]["parts"]
             text = "".join(p.get("text", "") for p in parts)
+            tool_calls = [p["functionCall"] for p in parts if "functionCall" in p]
             meta = data.get("usageMetadata", {})
             in_tok = int(meta.get("promptTokenCount", max(1, prompt_chars // 4)))
             out_tok = int(meta.get("candidatesTokenCount", max(1, len(text) // 4)))
@@ -288,10 +323,76 @@ async def execute_provider_chat(
         "provider_key": provider_key,
         "model_id": model_id,
         "content": text,
+        "tool_calls": tool_calls,
         "input_tokens": in_tok,
         "output_tokens": out_tok,
         "cost_usd": actual_cost,
     }
+
+
+async def execute_with_policy_routing(
+    *,
+    user_id: UUID,
+    workspace_id: UUID | None,
+    messages: list[dict[str, Any]],
+    preferred_provider: str | None = None,
+    preferred_model: str | None = None,
+    max_tokens: int = 256,
+    temperature: float = 0.2,
+    tools: list[dict[str, Any]] | None = None,
+    attachments: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Route chat through free/local defaults first, with optional explicitly authorized paid fallback."""
+    conn = await _db_conn()
+    try:
+        pol = await conn.fetchrow(
+            "select * from private.provider_routing_policies where scope_type = 'user' and scope_id = $1",
+            str(user_id),
+        )
+        if not pol:
+            pol = await conn.fetchrow(
+                "select * from private.provider_routing_policies where scope_type = 'platform' and scope_id = 'global'"
+            )
+    finally:
+        await conn.close()
+
+    candidates: list[tuple[str, str]] = []
+    if preferred_provider and preferred_model:
+        candidates.append((preferred_provider, preferred_model))
+    local_models = [f["filename"] for f in _scan_gguf_files() if not f["is_mmproj"]]
+    if local_models:
+        candidates.append(("local_llama_cpp", local_models[0]))
+    candidates.append(("gemini_free", "gemini-2.5-flash"))
+
+    if pol and pol["allow_fallback_to_paid"] and pol["paid_enabled"] and pol["explicit_consent_at"] is not None:
+        for pk, mid in (("openai", "gpt-4o-mini"), ("anthropic", "claude-3-5-haiku-latest"), ("gemini", "gemini-2.5-pro")):
+            if pk in (pol["allowed_providers"] or []):
+                candidates.append((pk, mid))
+
+    last_err: Exception | None = None
+    seen: set[tuple[str, str]] = set()
+    for pk, mid in candidates:
+        if (pk, mid) in seen or is_provider_in_cooldown(pk):
+            continue
+        seen.add((pk, mid))
+        try:
+            return await execute_provider_chat(
+                user_id=user_id,
+                workspace_id=workspace_id,
+                provider_key=pk,
+                model_id=mid,
+                messages=messages,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                tools=tools,
+                attachments=attachments,
+            )
+        except HTTPException as exc:
+            last_err = exc
+            continue
+    if isinstance(last_err, HTTPException):
+        raise last_err
+    raise HTTPException(503, "No available provider succeeded under current routing policy")
 
 
 async def stream_provider_chat(
