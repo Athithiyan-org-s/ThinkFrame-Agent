@@ -70,7 +70,7 @@ func TestObjectiveReviewAllowsOnlyScopedLookups(t *testing.T) {
 	}{
 		{objectives, query + `"read"}`, true, 200},
 		{objectives, query + `"plans"}`, true, 200},
-		{objectives, query + `"cancel","operation":"read"}`, true, 200},
+		{objectives, query + `"cancel","operation":"read"}`, true, 403},
 		{objectives, query + `"cancel"}`, true, 403},
 		{objectives, query + `"read","extra":"unsafe"}`, true, 403},
 		{objectives, query + `"read"}`, false, 404},
@@ -90,7 +90,7 @@ func TestObjectiveReviewAllowsOnlyScopedLookups(t *testing.T) {
 			t.Errorf("review %+v returned %d", c, w.Code)
 		}
 	}
-	if calls.Load() != 5 {
+	if calls.Load() != 4 {
 		t.Fatalf("forwarded %d requests", calls.Load())
 	}
 }
