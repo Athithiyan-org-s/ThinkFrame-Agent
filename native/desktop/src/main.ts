@@ -137,7 +137,8 @@ const updateStatus=document.querySelector<HTMLParagraphElement>("#update-status"
 const installPanel=document.querySelector<HTMLDivElement>("#install-panel")!;
 const installUpdate=document.querySelector<HTMLButtonElement>("#install-update")!;
 const confirmUpdate=document.querySelector<HTMLInputElement>("#confirm-update")!;
-let offered:string|null=null;
+type UpdateOffer = {version:string; review:string};
+let offered:UpdateOffer|null=null;
 function resetOffer(){
   offered=null;confirmUpdate.checked=false;installUpdate.disabled=true;installPanel.hidden=true;
 }
@@ -145,22 +146,23 @@ confirmUpdate.addEventListener("change",()=>{installUpdate.disabled=!offered||!c
 checkUpdate.addEventListener("click",async()=>{
   resetOffer();checkUpdate.disabled=true;
   try{
-    const result=await invoke<{version:string}|null>("check_release");
+    const result=await invoke<UpdateOffer|null>("check_release");
     if(result===null){updateStatus.textContent="No newer signed-release candidate announced.";return;}
-    if(typeof result.version!=="string"||result.version.length>96)throw Error();
-    offered=result.version;
-    updateStatus.textContent="Release candidate "+offered+" announced. Signature will be checked before installation.";
+    if(typeof result.version!=="string"||!result.version||result.version.length>96||
+       typeof result.review!=="string"||!/^\d{1,20}$/.test(result.review))throw Error();
+    offered=result;
+    updateStatus.textContent="Release candidate "+offered.version+" announced. Signature will be checked before installation.";
     installPanel.hidden=false;
   }catch{updateStatus.textContent="Release check unavailable.";}
   finally{checkUpdate.disabled=false;}
 });
 installUpdate.addEventListener("click",async()=>{
   if(!offered||!confirmUpdate.checked)return;
-  const version=offered;
+  const {version, review}=offered;
   resetOffer();checkUpdate.disabled=true;open.disabled=true;
   updateStatus.textContent="Downloading and verifying the selected signed release…";
   try{
-    await invoke("install_release",{version,confirmed:true});
+    await invoke("install_release",{version,review,confirmed:true});
     updateStatus.textContent="Update installed. Close and reopen ThinkFrame.";
   }catch{
     updateStatus.textContent="Update not confirmed. Close workspace windows and check again.";

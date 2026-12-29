@@ -1,6 +1,6 @@
 //! Explicit signed updates, isolated from the remote workspace and JS plugins.
 //! The release endpoint and public verification key are build-time inputs.
-use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
+use std::sync::{Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
@@ -12,6 +12,7 @@ const MAX_PACKAGE: usize = 256 * 1024 * 1024;
 const PENDING_TTL: Duration = Duration::from_secs(600);
 
 struct Pending {
+    review: u64,
     update: Update,
     observed: Instant,
 }
@@ -19,6 +20,7 @@ struct Pending {
 #[derive(Default)]
 pub(crate) struct UpdateState {
     busy: AtomicBool,
+    review: AtomicU64,
     pending: Mutex<Option<Pending>>,
     installed: AtomicBool,
 }
@@ -80,7 +82,7 @@ async fn fetch(url: Url, limit: usize, timeout: Duration) -> Result<Option<Vec<u
 }
 
 #[derive(Serialize)]
-pub(crate) struct UpdateOffer { version: String }
+pub(crate) struct UpdateOffer { version: String, review: String }
 
 #[tauri::command]
 pub(crate) fn updates_configured(window: WebviewWindow) -> Result<bool,String> {
@@ -96,7 +98,7 @@ pub(crate) async fn check_release(window: WebviewWindow, app: AppHandle,
     *state.pending.lock().map_err(|_| "Update state unavailable")? = None;
     let (endpoint,key) = config()?;
     let Some(raw) = fetch(endpoint.clone(),MAX_MANIFEST,Duration::from_secs(15)).await? else { return Ok(None); };
-    let manifest = serde_json::from_slice(&raw).map_err(|_| "Invalid release metadata")?;
+    let manifest = crate::receipt::decode(&raw).map_err(|_| "Invalid release metadata")?;
     let updater = app.updater_builder().pubkey(key).endpoints(vec![endpoint.clone()])
         .map_err(|_| "Invalid release configuration")?.build().map_err(|_| "Updater unavailable")?;
     // Treat fetched metadata as untrusted, like a restored manifest. This API
@@ -107,31 +109,40 @@ pub(crate) async fn check_release(window: WebviewWindow, app: AppHandle,
         || update.version.len() > 96 || update.signature.len() > 8192 {
         return Err("Release is outside the approved update origin".into());
     }
-    let offer = UpdateOffer { version: update.version.clone() };
+    // A second check can replace a candidate without changing its version.
+    // Bind confirmation to the exact in-memory update and signature reviewed.
+    let review = state.review.fetch_add(1, Ordering::Relaxed);
+    let offer = UpdateOffer { version: update.version.clone(), review: review.to_string() };
     *state.pending.lock().map_err(|_| "Update state unavailable")? =
-        Some(Pending { update, observed: Instant::now() });
+        Some(Pending { review, update, observed: Instant::now() });
     Ok(Some(offer))
 }
 
 #[tauri::command]
 pub(crate) async fn install_release(window: WebviewWindow, app: AppHandle,
-    state: State<'_,UpdateState>, version: String, confirmed: bool) -> Result<(),String> {
+    state: State<'_,UpdateState>, version: String, review: String, confirmed: bool) -> Result<(),String> {
     super::local_launcher(&window)?;
     let _busy = admission(&state)?;
     config()?;
     if !confirmed || app.get_webview_window("workspace").is_some() {
         return Err("Close the workspace and explicitly confirm installation".into());
     }
-    let pending = state.pending.lock().map_err(|_| "Update state unavailable")?.take()
-        .ok_or("Check for a release again")?;
-    if pending.observed.elapsed() >= PENDING_TTL || pending.update.version != version {
-        return Err("Release offer expired; check again".into());
+    let pending = {
+        let mut slot = state.pending.lock().map_err(|_| "Update state unavailable")?;
+        let candidate = slot.as_ref().ok_or("Check for a release again")?;
+        if candidate.review.to_string() != review || candidate.update.version != version {
+            return Err("Release offer changed. Review the current offer.".into());
+        }
+        slot.take().ok_or("Check for a release again")?
+    };
+    if pending.observed.elapsed() >= PENDING_TTL {
+        return Err("Release offer expired. Check again.".into());
     }
     let bytes = fetch(pending.update.download_url.clone(),MAX_PACKAGE,Duration::from_secs(180)).await?
         .ok_or("Release package unavailable")?;
     // Ensure no workspace was opened during the download. No automatic
     // restart on macOS/Linux; Windows may exit when its installer launches.
-    if app.get_webview_window("workspace").is_some() {
+    if pending.observed.elapsed() >= PENDING_TTL || app.get_webview_window("workspace").is_some() {
         return Err("Close the workspace and check again".into());
     }
     pending.update.install(bytes).map_err(|_| "Signed update installation failed")?;

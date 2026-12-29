@@ -3334,3 +3334,12 @@ usage or timing fields. Offline release cases passed in Rust (15), Kotlin
 graph. Kotlin 2.1.20 compiled all Android sources using Compose, API 35
 framework classes and fixture BuildConfig. Swift 6 parsed all app sources.
 Packaging, signing, Xcode and device acceptance remain open.
+
+### PR #90 · Bind desktop confirmation to one release offer
+
+In Progress · S7-01, S8-06 · AAI-07/09.
+Desktop rejects duplicate manifest fields and invalidates previous approval
+after each new check, including same-version replacements. Pending offers
+expire during transfer as well as before it. Five launcher checks, the
+frontend build and a locked Windows GNU check with signed-updates passed.
+No release was downloaded or installed.
