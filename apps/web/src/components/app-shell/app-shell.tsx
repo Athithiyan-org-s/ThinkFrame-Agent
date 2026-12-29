@@ -152,10 +152,12 @@ const commands: Command[] = [
 ];
 
 function CommandPalette({
+  capabilities,
   open,
   close,
   applyTheme,
 }: {
+  capabilities: Record<string,string>;
   open: boolean;
   close: () => void;
   applyTheme: (mode: ThemeMode) => void;
@@ -167,12 +169,14 @@ function CommandPalette({
   const closeRef = useRef<HTMLButtonElement>(null);
   const filtered = useMemo(
     () =>
-      commands.filter((command) =>
+      commands.map(command=>command.href && capabilities[command.href]
+        ? {...command,detail:command.detail.replace('Available',capabilities[command.href])}
+        : command).filter((command) =>
         (command.label + ' ' + command.detail)
           .toLowerCase()
           .includes(query.trim().toLowerCase()),
       ),
-    [query],
+    [query,capabilities],
   );
 
   useEffect(() => {
@@ -401,10 +405,12 @@ function Notifications({ open, close }: { open: boolean; close: () => void }) {
 }
 
 export function AppShell({
+  capabilities = {},
   children,
   userEmail,
 }: {
   children: ReactNode;
+  capabilities?: Record<string,string>;
   userEmail: string;
 }) {
   const pathname = usePathname() || '/app';
@@ -579,11 +585,10 @@ export function AppShell({
               key={item.href}
               href={item.href}
               aria-label={
-                item.label + (item.availability === 'planned' ? ' Planned' : '')
+                [item.label, capabilities[item.href]].filter(Boolean).join(' · ')
               }
               title={
-                item.label +
-                (item.availability === 'planned' ? ' · Planned' : '')
+                [item.label, item.description, capabilities[item.href]].filter(Boolean).join(' · ')
               }
               aria-current={
                 isNavigationActive(pathname, item) ? 'page' : undefined
@@ -596,8 +601,8 @@ export function AppShell({
             >
               <ShellIcon name={item.icon} size={18} />
               <span className="navigation-link-label">{item.label}</span>
-              {item.availability === 'planned' && (
-                <span className="navigation-status">{' Planned'}</span>
+              {capabilities[item.href] && (
+                <span className="navigation-status">{capabilities[item.href]}</span>
               )}
             </Link>
           ))}
@@ -843,6 +848,7 @@ export function AppShell({
         </main>
       </div>
       <CommandPalette
+        capabilities={capabilities}
         open={paletteOpen}
         close={() => setPaletteOpen(false)}
         applyTheme={applyTheme}

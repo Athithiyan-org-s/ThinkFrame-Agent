@@ -45,8 +45,15 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
       .then(async response => {
         if (!response.ok) throw Error();
         const {models} = await response.json();
-        return models as Model[];
-      }).catch(() => [] as Model[]).then(values => {
+        if (!Array.isArray(models)) throw Error();
+        return models.filter((model:Model)=>model && typeof model.model_id==='string' &&
+          ((model.provider_key==='local_llama_cpp' && model.maximum_cost_usd===undefined) ||
+          (['openai','anthropic','compatible','openrouter','gemini'].includes(model.provider_key)
+            && typeof model.maximum_cost_usd==='number' && model.maximum_cost_usd>0))) as Model[];
+       }).catch(() => {
+        if(!abort.signal.aborted) setNotice('Model discovery failed. Refresh models to retry.');
+        return [] as Model[];
+      }).then(values => {
         if (abort.signal.aborted) return;
         const available: Model[] = stream ? [{provider_key:'local',model_id:'thinkframe-local'},...values] : values;
         setModels(available);
