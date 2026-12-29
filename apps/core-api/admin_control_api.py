@@ -712,7 +712,16 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         conn = await _db_conn()
         try:
             rows = await conn.fetch(
-                "select id, workspace_id, status, created_at from private.objective_intakes order by created_at desc limit $1",
+                """select o.id, o.workspace_id, o.created_at, o.version,
+                    case when o.erased_at is not null then 'erased'
+                         when o.cancelled_at is not null then 'cancelled'
+                         when o.expires_at<=now() then 'expired' else 'active' end as status,
+                    (select count(*) from private.aai_execution_requests r
+                     left join private.durable_jobs j on j.id=r.job_id and j.workspace_id=r.workspace_id
+                     where r.objective_id=o.id and r.workspace_id=o.workspace_id and r.actor_id=o.actor_id
+                       and (r.status='pending' or (r.status='dispatched' and j.state in ('queued','running'))))
+                    as active_requests
+                    from private.objective_intakes o order by o.created_at desc limit $1""",
                 limit,
             )
         finally:
@@ -725,28 +734,64 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         conn = await _db_conn()
         try:
             async with conn.transaction():
-                row = await conn.fetchrow(
-                    "update private.objective_intakes set status = 'cancelled' where id = $1 returning id, status",
-                    objective_id,
-                )
+                requests = await conn.fetch("""
+                    select id from private.aai_execution_requests
+                    where objective_id=$1 and status in ('pending','dispatched')
+                    order by id for update
+                """, objective_id)
+                row = await conn.fetchrow("""
+                    select workspace_id, actor_id, cancelled_at, expires_at>now() as active
+                    from private.objective_intakes where id=$1 and erased_at is null for update
+                """, objective_id)
                 if not row:
                     raise HTTPException(404, "Objective not found")
+                scope = (objective_id, row["workspace_id"], row["actor_id"])
+                if row["active"] and not row["cancelled_at"]:
+                    await conn.execute("""
+                        update private.objective_intakes set cancelled_at=clock_timestamp(),version=version+1
+                        where id=$1
+                    """, objective_id)
+                await conn.execute("""
+                    update private.aai_execution_requests set status='cancelled',
+                        cancelled_at=clock_timestamp(),updated_at=clock_timestamp()
+                    where objective_id=$1 and workspace_id=$2 and actor_id=$3 and status='pending'
+                """, *scope)
+                jobs = await conn.fetch("""
+                    select j.id,j.state from private.aai_execution_requests r
+                    join private.durable_jobs j on j.id=r.job_id and j.workspace_id=r.workspace_id
+                      and j.actor_id=r.actor_id and j.resource_id=r.objective_id and j.kind='team_run'
+                    where r.objective_id=$1 and r.workspace_id=$2 and r.actor_id=$3
+                      and r.status='dispatched' and j.state in ('queued','running')
+                    order by j.id for update of j
+                """, *scope)
+                for job in jobs:
+                    await conn.execute("""
+                        with changed as (
+                          update private.durable_jobs set cancel_requested_at=clock_timestamp(),
+                            updated_at=clock_timestamp(),
+                            state=case when state='queued' then 'cancelled' else state end,
+                            finished_at=case when state='queued' then clock_timestamp() else null end,
+                            error_code=case when state='queued' then 'CANCELLED' else null end
+                          where id=$1 and cancel_requested_at is null returning durable_jobs as job
+                        ) select private.record_job_event(job,'CANCEL_REQUESTED') from changed
+                    """, job["id"])
+                status = "cancel_requested" if any(j["state"] == "running" for j in jobs) else "cancelled"
                 await conn.execute(
-                    "insert into public.audit_events (actor_user_id, event_type, metadata) values ($1, 'admin.objective_cancelled', $2::jsonb)",
+                    "insert into public.audit_events (actor_user_id, event_type, metadata) values ($1, 'admin.objective_cancel_requested', $2::jsonb)",
                     caller.user_id,
-                    json.dumps({"objective_id": str(objective_id)}),
+                    json.dumps({"objective_id": str(objective_id), "requests": len(requests), "status": status}),
                 )
         finally:
             await conn.close()
-        return {"objective_id": str(objective_id), "status": "cancelled"}
+        return {"objective_id": str(objective_id), "status": status}
 
     @router.get("/agents")
     async def list_agents(limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
         await _require_admin(actor, "agents.read")
         conn = await _db_conn()
         try:
-            agents = await conn.fetch("select * from private.aai_agent_identities order by created_at desc limit $1", limit)
-            teams = await conn.fetch("select * from private.agent_teams order by created_at desc limit $1", limit)
+            agents = await conn.fetch("select id,workspace_id,plan_id,role,budget_tokens,budget_vram_mb,created_at from private.aai_agent_identities order by created_at desc limit $1", limit)
+            teams = await conn.fetch("select id,workspace_id,total_step_limit,allow_parallel,state,created_at,expires_at from private.agent_teams order by created_at desc limit $1", limit)
         finally:
             await conn.close()
         return {"agents": [dict(r) for r in agents], "teams": [dict(r) for r in teams]}
@@ -756,8 +801,8 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         await _require_admin(actor, "workflows.read")
         conn = await _db_conn()
         try:
-            defs = await conn.fetch("select * from private.workflow_definitions order by created_at desc limit $1", limit)
-            execs = await conn.fetch("select * from private.workflow_executions order by created_at desc limit $1", limit)
+            defs = await conn.fetch("select id,workspace_id,trigger_type,schedule_frequency,created_at from private.workflow_definitions order by created_at desc limit $1", limit)
+            execs = await conn.fetch("select id,workspace_id,workflow_id,status,current_step,total_steps,attempt,created_at from private.workflow_executions order by created_at desc limit $1", limit)
         finally:
             await conn.close()
         return {"definitions": [dict(r) for r in defs], "executions": [dict(r) for r in execs]}
@@ -767,8 +812,8 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         await _require_admin(actor, "usage.read")
         conn = await _db_conn()
         try:
-            accounts = await conn.fetch("select * from public.ai_free_accounts limit 50")
-            health = await conn.fetch("select * from public.ai_provider_account_health limit 50")
+            accounts = await conn.fetch("select id,provider_id,enabled,verified_at,expires_at from public.ai_free_accounts limit 50")
+            health = await conn.fetch("select account_id,provider_id,observed_at,last_successful,failures,circuit_until,rate_limit_until from public.ai_provider_account_health limit 50")
         finally:
             await conn.close()
         return {
@@ -931,7 +976,10 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         await _require_admin(actor, "models.read")
         conn = await _db_conn()
         try:
-            rows = await conn.fetch("select * from private.model_training_runs order by created_at desc limit $1", limit)
+            rows = await conn.fetch("""select r.id,j.workspace_id,j.state,j.created_at,j.attempt,j.cancel_requested_at,
+                j.finished_at,r.dispatched_at,r.retained_until,r.profile_sha256
+                from private.model_training_runs r join private.durable_jobs j on j.id=r.id
+                order by j.created_at desc limit $1""", limit)
         finally:
             await conn.close()
         return {"training_runs": [dict(r) for r in rows]}

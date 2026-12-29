@@ -1957,3 +1957,5 @@ Phase 20 · S2-05 · In Progress — Tauri personal provider panel, native beare
 Phase 20 · S2-05 · In Progress — Python compatibility forms for personal policy, encrypted credentials, paid cost confirmation, messages and receipts. Owner validation pending.
 
 Phase 20 · S2-02 · In Progress — in-memory Admin sign-in, TOTP challenge, expiry cleanup and explicit disconnect. Owner validation pending.
+
+Phase 20 · AAI-07 · In Progress — Admin intake cancellation, cooperative job cancellation, audit events and scoped operational metadata. Owner validation pending.

@@ -80,6 +80,8 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
     if (!token.trim()) return;
     setLoading(true);
     setError(null);
+    setRows([]);
+    setCaps(null);
     try {
       const c = await adminApi.capabilities(apiBase, token);
       setCaps(c);
@@ -102,9 +104,11 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
       } else if (tab === 'objectives') {
         const [objRes, agRes] = await Promise.all([
           adminApi.objectives(apiBase, token),
-          adminApi.agents(apiBase, token),
+          c.permissions.includes('agents.read') ? adminApi.agents(apiBase, token) : { agents: [], teams: [] },
         ]);
-        setRows([...objRes.objectives, ...agRes.agents]);
+        setRows([...objRes.objectives.map(item => ({ ...item, kind: 'objective' })),
+          ...agRes.agents.map(item => ({ ...item, kind: 'agent' })),
+          ...agRes.teams.map(item => ({ ...item, kind: 'team' }))]);
       } else if (tab === 'hardware') {
         const hw = await adminApi.hardware(apiBase, token);
         setHardware(hw);
@@ -123,7 +127,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
         setRows(res.training_runs);
       } else if (tab === 'workflows') {
         const res = await adminApi.workflows(apiBase, token);
-        setRows(res.definitions);
+        setRows([...res.definitions, ...res.executions]);
       } else if (tab === 'models') {
         const scan = await adminApi.inspectLocalModels(apiBase, token, {
           action: 'scan',
@@ -184,7 +188,15 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
               key={t.key}
               type="button"
               className={tab === t.key ? 'nav-btn active' : 'nav-btn'}
-              onClick={() => setTab(t.key)}
+              disabled={loading}
+              onClick={() => {
+                if (t.key !== tab) {
+                  setRows([]);
+                  setRotatedSecret(null);
+                  setPaidConsent(false);
+                  setTab(t.key);
+                }
+              }}
             >
               {t.label}
             </button>
@@ -525,6 +537,27 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
               </ul>
             </section>
           )}
+
+          {caps && tab === 'objectives' && caps.permissions.includes('objectives.cancel') &&
+            rows.filter(row => row.kind === 'objective' && (row.status === 'active' || Number(row.active_requests) > 0))
+              .map(row => (
+                <section className="card" key={String(row.id)}>
+                  <p>Objective {String(row.id)} · workspace {String(row.workspace_id)}</p>
+                  <p>{String(row.status)} · {Number(row.active_requests)} pending or running</p>
+                  <button type="button" disabled={loading} onClick={async () => {
+                    if (!window.confirm('Cancel this intake and request cancellation of its active AAI jobs?')) return;
+                    setLoading(true);
+                    try {
+                      await adminApi.cancelObjective(apiBase, token, String(row.id));
+                      await loadActiveTab();
+                    } catch {
+                      setError('Cancellation unconfirmed. Refresh before retrying.');
+                    } finally {
+                      setLoading(false);
+                    }
+                  }}>Request cancellation</button>
+                </section>
+              ))}
 
           {caps && !['overview', 'models', 'security', 'maintenance', 'users', 'features', 'providers', 'hardware', 'infrastructure'].includes(tab) && (
             <section className="card">
