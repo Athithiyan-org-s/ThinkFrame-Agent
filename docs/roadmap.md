@@ -1873,3 +1873,5 @@ AAI-05 · S3-01/S5-01/05/S8-01 · In Progress — Network-disabled UID 65532 ima
 AAI-05 · S5-01/05 · In Progress — Runtime checks with pinned LangGraph and Pydantic AI passed three steps, one failed invocation without replay, tracing refusal via both environment flags and inherited context, and no network calls. Agent suite passed 10 tests and 23 subtests.
 
 AAI-01 · S3-01/04 · S8-01 · In Progress — Local Linux gateway image built with verified modules and offline linking. Its extracted binary passed five mTLS gRPC exchanges against isolated Core fixtures.
+
+AAI-07 · S5-07/S7-01 · In Progress — Desktop now supports reviewed submission, history, cancellation, erase and verified private downloads. TypeScript and Vite passed. Isolated Chromium checks exercised consent, altered content, actor mismatch and stale workspace protection through a fixture bridge. Native OS execution remains open.

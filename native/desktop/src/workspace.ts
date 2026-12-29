@@ -1,3 +1,4 @@
+import {mediaRender} from "./media-render";
 import {workflowHandoff} from "./workflow-handoff";
 import {Channel,invoke} from "@tauri-apps/api/core";
 import {workspaceEntitlements} from "./workspace-entitlements";
@@ -2109,6 +2110,9 @@ function render(){
       break;
     }
     case "Workflows":{
+      const renderSpace=space.value,renderActor=actor;
+      mediaRender(page,renderSpace,renderActor,()=>tab.value==="Workflows"&&space.value===renderSpace&&actor===renderActor,
+        payload=>call("workflow",payload),button,download);
       command("Tool catalog","workflow",()=>({operation:"catalog"}));
       command("Jobs","workflow",()=>({operation:"list"}));
       command("Schedules","schedules",()=>({operation:"list"}));
