@@ -1985,3 +1985,5 @@ Phase 09 · In Progress — Authenticated table summaries reuse the local decima
 Phase 20 · In Progress — Permission-scoped administration uses live telemetry, visible-tab refresh, themes, sorting and filtering. Owner validation pending.
 
 Phase 20 · In Progress — Server-derived workspace labels distinguish editing, analysis and disabled execution. Provider discovery handles failures separately. Owner validation pending.
+
+Phase 20 · In Progress — Loopback development only session recovery rechecks Supabase AAL2, verified identity and platform permissions. Production persistence unchanged. Owner validation pending.

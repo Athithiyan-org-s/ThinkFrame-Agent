@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
-import { adminApi } from './api';
-import { apiBase, client } from './admin-auth';
+import { adminApi, AdminApiError } from './api';
+import { apiBase, client, forgetPreview } from './admin-auth';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 type Factor = {id: string; label: string};
@@ -37,7 +37,7 @@ export function AdminSession({ children }: {
     try {
       const {error} = await client.auth.signOut({scope:'local'});
       if (error) setNotice('Session closed here. Server sign-out could not be confirmed.');
-    } finally { setBusy(false); }
+    } finally { forgetPreview(); setBusy(false); }
   }
 
   useEffect(() => {
@@ -47,14 +47,34 @@ export function AdminSession({ children }: {
     const {data} = auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_OUT') clear();
       if ((event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') && session) {
-        const version = generation.current;
+        const version = ++generation.current;
         const restore = async () => {
           const level = await auth.mfa.getAuthenticatorAssuranceLevel(session.access_token);
-          if (!active || version !== generation.current || level.data?.currentLevel !== 'aal2') return;
-          const caps = await adminApi.capabilities(apiBase, session.access_token);
           if (!active || version !== generation.current) return;
-          if (caps.user_id !== session.user.id || !caps.permissions.includes('dashboard.read')) throw Error();
-          setToken(session.access_token);
+          if (level.data?.currentLevel !== 'aal2' || !session.user.email_confirmed_at) {
+            clear();
+            forgetPreview();
+            return;
+          }
+          for (const delay of [0, 1000, 2500, 5000]) {
+            if (delay) await new Promise(resolve=>window.setTimeout(resolve,delay));
+            if (!active || version !== generation.current) return;
+            try {
+              const caps = await adminApi.capabilities(apiBase, session.access_token);
+              if (!active || version !== generation.current) return;
+              if (caps.user_id !== session.user.id || !caps.permissions.includes('dashboard.read')) break;
+              setToken(session.access_token);
+              setNotice('');
+              return;
+            } catch (error) {
+              if (error instanceof AdminApiError && error.status < 500) break;
+              if (active && version === generation.current) {
+                setToken('');
+                setNotice('Reconnecting to the administration service…');
+              }
+            }
+          }
+          throw Error();
         };
         window.setTimeout(() => void restore().catch(() => {
           if (active && version === generation.current) {
@@ -76,6 +96,7 @@ export function AdminSession({ children }: {
       if (generation.current !== current) return;
       if (error || !data.session || data.session.expires_at! * 1000 <= Date.now()) {
         clear();
+        forgetPreview();
         setNotice('Session expired. Sign in again.');
       }
     };
@@ -94,6 +115,7 @@ export function AdminSession({ children }: {
     setNotice('');
     try {
       if (step === 'password') {
+        generation.current++;
         const login = await auth.signInWithPassword({
           email: String(data.get('email')).trim(), password: String(data.get('password')),
         });
