@@ -1,0 +1,78 @@
+import {useState} from 'react';
+import {adminApi,AdminApiError} from './api';
+
+const providers=['openai','anthropic','gemini','openrouter','compatible'];
+type Policy=Record<string,unknown>;
+
+export function ProviderLimits({base,token,manage,platform}:{
+  base:string;token:string;manage:boolean;platform:Policy;
+}){
+  const [scope,setScope]=useState('platform');
+  const [target,setTarget]=useState('');
+  const [row,setRow]=useState<Policy|null>(platform);
+  const [pending,setPending]=useState(false);
+  const [message,setMessage]=useState('');
+  const id=scope==='platform'?'global':target.trim().toLowerCase();
+  const valid=scope==='platform'||/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id);
+  function reset(){setRow(null);setMessage('');}
+  async function read(){
+    if(!valid||pending)return;
+    reset();setPending(true);
+    try{
+      const {policy}=await adminApi.providerPolicy(base,token,scope,id);
+      if(Object.keys(policy).length&&(policy.scope_id!==id||policy.scope_type!==scope))throw Error();
+      setRow(policy);
+    }catch{setMessage('Unable to read this policy. Check the target and your access.');}
+    finally{setPending(false);}
+  }
+  async function save(fields:FormData){
+    if(!manage||!row||pending||!valid)return;
+    const paid=fields.has('paid');
+    const selected=providers.filter(name=>fields.has(name));
+    const daily=Number(fields.get('daily')),monthly=Number(fields.get('monthly'));
+    if(paid&&(!selected.length||daily<=0||monthly<=0)){
+      setMessage('Select at least one provider and positive daily and monthly limits.');return;
+    }
+    const summary=paid?'Allow '+selected.join(', ')+' up to $'+daily+' per day and $'+monthly+' per month':'Block paid requests';
+    if(!window.confirm(summary+' for '+scope+' '+id+'?'))return;
+    setPending(true);setMessage('');
+    try{
+      const result=await adminApi.updateProviderPolicy(base,token,{
+        scope_type:scope,scope_id:id,expected_updated_at:typeof row.updated_at==='string'?row.updated_at:null,
+        default_mode:paid?'hybrid':'free_local',paid_enabled:paid,explicit_consent:paid,
+        allow_fallback_to_paid:false,daily_spend_limit_usd:daily,monthly_spend_limit_usd:monthly,
+        allowed_providers:['local_llama_cpp','gemini_free',...(paid?selected:[])],
+      });
+      if(result.policy.scope_id!==id||result.policy.scope_type!==scope)throw Error();
+      setRow(result.policy);setMessage('Policy saved.');
+    }catch(error){
+      setRow(null);
+      setMessage(error instanceof AdminApiError?error.message:'Change unconfirmed. Read the current policy before retrying.');
+    }finally{setPending(false);}
+  }
+  return <section className="card">
+    <h2>Provider access and spending limits</h2>
+    <p>Local execution remains the default. Paid requests require a personal key, explicit user consent and budget at every applicable scope.</p>
+    <fieldset className="resource-inputs" disabled={pending}>
+      <legend>Policy scope</legend>
+      <select aria-label="Policy scope" value={scope} onChange={e=>{reset();setScope(e.target.value);setTarget('');}}>
+        <option value="platform">Platform</option><option value="organization">Organization</option><option value="workspace">Workspace</option>
+      </select>
+      {scope!=='platform'&&<input aria-label="Scope UUID" placeholder="Scope UUID" value={target} onChange={e=>{reset();setTarget(e.target.value);}}/>}
+      <button disabled={!valid} onClick={()=>void read()}>{pending?'Working…':'Read policy'}</button>
+    </fieldset>
+    {row&&<form key={String(row.updated_at??'new')} onSubmit={e=>{e.preventDefault();void save(new FormData(e.currentTarget));}}>
+      <p>{row.updated_at?'Last updated '+new Date(String(row.updated_at)).toLocaleString():'No policy at this scope. Saving creates a new restriction.'}</p>
+      <fieldset disabled={!manage||pending} className="resource-inputs">
+        <legend>USD limits</legend>
+        <label>Daily<input name="daily" type="number" required min={0} max={100000} step="0.0001" defaultValue={String(row.daily_spend_limit_usd??0)}/></label>
+        <label>Monthly<input name="monthly" type="number" required min={0} max={999999.9999} step="0.0001" defaultValue={String(row.monthly_spend_limit_usd??0)}/></label>
+        <label><input type="checkbox" name="paid" defaultChecked={row.paid_enabled===true}/> Allow paid requests</label>
+        {providers.map(name=><label key={name}><input name={name} type="checkbox"
+          defaultChecked={Array.isArray(row.allowed_providers)&&row.allowed_providers.includes(name)}/> {name}</label>)}
+        {manage&&<button>Review and save</button>}
+      </fieldset>
+    </form>}
+    <p role="status">{message}</p>
+  </section>;
+}

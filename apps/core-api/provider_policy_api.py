@@ -23,8 +23,8 @@ class UserProviderPolicyRequest(BaseModel):
     paid_enabled: StrictBool = False
     explicit_consent: StrictBool = False
     allow_fallback_to_paid: bool = False
-    daily_spend_limit_usd: float = Field(default=0.0, ge=0.0, le=10000.0)
-    monthly_spend_limit_usd: float = Field(default=0.0, ge=0.0, le=100000.0)
+    daily_spend_limit_usd: Decimal = Field(default=Decimal(0), ge=0, le=10000, decimal_places=4)
+    monthly_spend_limit_usd: Decimal = Field(default=Decimal(0), ge=0, le=100000, decimal_places=4)
     allowed_providers: list[str] = Field(default_factory=lambda: ["local_llama_cpp", "gemini_free"])
 
 
@@ -87,6 +87,8 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
 
     @router.put("/policy")
     async def update_user_provider_policy(body: UserProviderPolicyRequest, uid: UUID = Depends(identity)):
+        if body.allow_fallback_to_paid:
+            raise HTTPException(422, "Automatic paid fallback is unavailable")
         if body.paid_enabled and not body.explicit_consent:
             raise HTTPException(400, "Explicit consent is required before enabling paid providers")
         conn = await _db_conn()

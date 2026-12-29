@@ -1,3 +1,4 @@
+import { ProviderLimits } from './ProviderLimits';
 import { WorkloadControls } from './WorkloadControls';
 import { Records } from './Records';
 import { Catalog } from './Catalog';
@@ -89,10 +90,6 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
   const [inferPrompt, setInferPrompt] = useState('Summarize ThinkFrame autonomous execution in one sentence.');
   const [inferOutput, setInferOutput] = useState<string | null>(null);
   const [rotatedSecret, setRotatedSecret] = useState<string | null>(null);
-  const [paidEnabled, setPaidEnabled] = useState(false);
-  const [paidConsent, setPaidConsent] = useState(false);
-  const [dailyLimit, setDailyLimit] = useState('0');
-  const [monthlyLimit, setMonthlyLimit] = useState('0');
 
   const loadActiveTab = useCallback(async () => {
     if (!token.trim()) return;
@@ -142,10 +139,6 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
       } else if (tab === 'providers') {
         const res = await adminApi.providerPolicy(apiBase, token);
         setRows([res.policy]);
-        setPaidConsent(false);
-        setPaidEnabled(Boolean(res.policy.paid_enabled));
-        setDailyLimit(String(res.policy.daily_spend_limit_usd ?? 0));
-        setMonthlyLimit(String(res.policy.monthly_spend_limit_usd ?? 0));
       } else if (tab === 'training') {
         const res = await adminApi.trainingRuns(apiBase, token);
         setRows(res.training_runs);
@@ -239,7 +232,6 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                   setRows([]);
                   setHardware(null);setServices([]);setOverview(null);
                   setRotatedSecret(null);
-                  setPaidConsent(false);
                   setTab(t.key);
                 }
               }}
@@ -462,47 +454,8 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
             </section>
           )}
 
-          {caps && tab === 'providers' && !caps.permissions.includes('providers.manage') && (
-            <section className="card"><h2>Platform provider policy</h2><Records key={tab} rows={rows} loading={loading}/></section>
-          )}
-          {caps && tab === 'providers' && caps.permissions.includes('providers.manage') && (
-            <section className="card">
-              <h2>AI Providers Policy (Free/Local Default · Optional Paid)</h2>
-              <div className="authbar">
-                <label>
-                  <input type="checkbox" checked={paidEnabled} onChange={(e) => setPaidEnabled(e.target.checked)} />{' '}
-                  Enable Optional Paid Providers
-                </label>
-                <label>
-                  <input type="checkbox" checked={paidConsent} onChange={(e) => setPaidConsent(e.target.checked)} />{' '}
-                  Explicit Authorization Consent
-                </label>
-                <input value={dailyLimit} onChange={(e) => setDailyLimit(e.target.value)} placeholder="Daily USD limit" aria-label="Daily USD limit" />
-                <input value={monthlyLimit} onChange={(e) => setMonthlyLimit(e.target.value)} placeholder="Monthly USD limit" aria-label="Monthly USD limit" />
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (!caps.permissions.includes("providers.manage")) return;
-                    await adminApi.updateProviderPolicy(apiBase, token, {
-                      default_mode: paidEnabled ? 'hybrid' : 'free_local',
-                      paid_enabled: paidEnabled,
-                      explicit_consent: paidConsent,
-                      allow_fallback_to_paid: false,
-                      daily_spend_limit_usd: Number(dailyLimit) || 0,
-                      monthly_spend_limit_usd: Number(monthlyLimit) || 0,
-                      allowed_providers: paidEnabled
-                        ? ['local_llama_cpp', 'gemini_free', 'openai', 'anthropic', 'gemini', 'openrouter', 'compatible']
-                        : ['local_llama_cpp', 'gemini_free'],
-                    });
-                    await loadActiveTab();
-                  }}
-                >
-                  Save Provider Policy
-                </button>
-              </div>
-              <Records key={tab} rows={rows} loading={loading}/>
-            </section>
-          )}
+          {caps && tab === 'providers' && rows[0] &&
+            <ProviderLimits base={apiBase} token={token} manage={caps.permissions.includes('providers.manage')} platform={rows[0]}/>}
 
           {caps && tab === 'hardware' && hardware && (
             <section className="card">

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal
+from datetime import datetime
 from contextlib import asynccontextmanager
 import httpx
 import ctypes
@@ -405,13 +407,28 @@ class ApiKeyRotateRequest(BaseModel):
     scopes: list[str] = Field(default_factory=lambda: ["admin.read"])
 
 
+def policy_scope(kind, target):
+    if kind == "platform" and target == "global":
+        return target
+    if kind in ("organization", "workspace"):
+        try:
+            return str(UUID(target))
+        except ValueError:
+            pass
+    raise HTTPException(422, "Invalid provider policy scope")
+
+
 class ProviderPolicyUpdateRequest(BaseModel):
+    scope_type: str = "platform"
+    scope_id: str = "global"
+    expected_updated_at: datetime | None
+
     default_mode: str = Field(default="free_local", pattern="^(free_local|free_cloud|hybrid|paid_authorized)$")
     paid_enabled: StrictBool = False
     explicit_consent: StrictBool = False
     allow_fallback_to_paid: bool = False
-    daily_spend_limit_usd: float = Field(default=0.0, ge=0.0, le=100000.0)
-    monthly_spend_limit_usd: float = Field(default=0.0, ge=0.0, le=1000000.0)
+    daily_spend_limit_usd: Decimal = Field(default=Decimal(0), ge=0, le=100000, decimal_places=4)
+    monthly_spend_limit_usd: Decimal = Field(default=Decimal(0), ge=0, lt=1000000, decimal_places=4)
     allowed_providers: list[str] = Field(default_factory=lambda: ["local_llama_cpp", "gemini_free"])
 
 
@@ -1136,12 +1153,13 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         return {"events": redact_secrets([{**dict(r), "metadata": json.loads(r["metadata"])} for r in rows])}
 
     @router.get("/providers/policy")
-    async def get_platform_provider_policy(actor: UUID = Depends(identity)):
+    async def get_platform_provider_policy(scope_type: str = "platform", scope_id: str = "global", actor: UUID = Depends(identity)):
         await _require_admin(actor, "providers.read")
+        target = policy_scope(scope_type, scope_id)
         conn = await _db_conn()
         try:
             row = await conn.fetchrow(
-                "select * from private.provider_routing_policies where scope_type = 'platform' and scope_id = 'global'"
+                "select * from private.provider_routing_policies where scope_type=$1 and scope_id=$2", scope_type, target
             )
         finally:
             await conn.close()
@@ -1150,17 +1168,36 @@ def install_admin_routes(app: FastAPI, identity) -> None:
     @router.put("/providers/policy")
     async def update_platform_provider_policy(body: ProviderPolicyUpdateRequest, actor: UUID = Depends(identity)):
         caller = await _require_admin(actor, "providers.manage")
+        target = policy_scope(body.scope_type, body.scope_id)
+        if body.allow_fallback_to_paid:
+            raise HTTPException(422, "Automatic paid fallback is unavailable")
+        if body.paid_enabled and (not body.daily_spend_limit_usd or not body.monthly_spend_limit_usd
+                or not set(body.allowed_providers).intersection({"openai","anthropic","gemini","openrouter","compatible"})):
+            raise HTTPException(422, "Select providers and positive spending limits")
         if body.paid_enabled and not body.explicit_consent:
             raise HTTPException(400, "Explicit authorization consent required before enabling paid providers")
         conn = await _db_conn()
         try:
             async with conn.transaction():
+                # Serialize creation of previously absent scope rows with paid
+                # reservations, which also lock the platform policy.
+                await conn.execute("select id from private.provider_routing_policies where scope_type='platform' and scope_id='global' for update")
+                if body.scope_type != "platform":
+                    table = "public.workspaces" if body.scope_type == "workspace" else "public.organizations"
+                    if not await conn.fetchval(f"select id from {table} where id=$1 for share", UUID(target)):
+                        raise HTTPException(404, "Target unavailable")
+                previous = await conn.fetchval("""
+                    select updated_at from private.provider_routing_policies
+                    where scope_type=$1 and scope_id=$2 for update
+                """, body.scope_type, target)
+                if previous != body.expected_updated_at:
+                    raise HTTPException(409, "Policy changed. Reload and review the current policy.")
                 row = await conn.fetchrow(
                     """
                     insert into private.provider_routing_policies
                       (scope_type, scope_id, default_mode, paid_enabled, explicit_consent_at, explicit_consent_by,
                        allow_fallback_to_paid, daily_spend_limit_usd, monthly_spend_limit_usd, allowed_providers, updated_by)
-                    values ('platform', 'global', $1, $2, case when $2 and $3 then now() else null end,
+                    values ($9, $10, $1, $2, case when $2 and $3 then now() else null end,
                             case when $2 and $3 then $4::uuid else null::uuid end, $5, $6, $7, $8, $4::uuid)
                     on conflict (scope_type, scope_id)
                     do update set
@@ -1183,12 +1220,15 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                     body.allow_fallback_to_paid,
                     body.daily_spend_limit_usd,
                     body.monthly_spend_limit_usd,
-                    body.allowed_providers,
+                    body.allowed_providers, body.scope_type, target,
                 )
                 await conn.execute(
                     "insert into public.audit_events (actor_user_id, event_type, metadata) values ($1, 'admin.provider_policy_updated', $2::jsonb)",
                     caller.user_id,
-                    json.dumps({"default_mode": body.default_mode, "paid_enabled": body.paid_enabled}),
+                    json.dumps({"default_mode": body.default_mode, "paid_enabled": body.paid_enabled,
+                                "scope_type": body.scope_type, "scope_id": target,
+                                "daily_usd":str(body.daily_spend_limit_usd),"monthly_usd":str(body.monthly_spend_limit_usd),
+                                "providers":body.allowed_providers}),
                 )
         finally:
             await conn.close()

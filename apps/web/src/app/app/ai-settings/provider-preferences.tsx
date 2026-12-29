@@ -116,7 +116,7 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
   const savePolicy = async () => {
     if(!policyReady)return;
     if(paidEnabled && (!explicitConsent || !allowed.length ||
-      ![dailyLimit,monthlyLimit].every(value=>/^\d+(?:\.\d{1,6})?$/.test(value)&&Number(value)>0))){
+      ![dailyLimit,monthlyLimit].every(value=>/^\d+(?:\.\d{1,4})?$/.test(value)&&Number(value)>0))){
       setStatus('Choose paid providers, enter positive USD limits and confirm consent.');
       return;
     }

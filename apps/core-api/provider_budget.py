@@ -67,6 +67,9 @@ async def reserve(uid, workspace, provider, model, amount, request_id, *, creden
         async with conn.transaction():
             await conn.execute("set local time zone 'UTC'")
             org = await provider_admission(conn, uid, workspace)
+            # Acquire before the scoped SELECT so its snapshot includes any
+            # newly created organization or workspace policy.
+            await conn.execute("select id from private.provider_routing_policies where scope_type='platform' and scope_id='global' for update")
             rows = await conn.fetch("""
                 select * from private.provider_routing_policies
                 where (scope_type='platform' and scope_id='global')

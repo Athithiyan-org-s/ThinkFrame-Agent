@@ -252,12 +252,13 @@ export const adminApi = {
     ),
   auditEvents: (base: string, token: string) =>
     request<{ events: Array<Record<string, unknown>> }>(base, token, '/v1/admin/audit-events'),
-  providerPolicy: (base: string, token: string) =>
-    request<{ policy: Record<string, unknown> }>(base, token, '/v1/admin/providers/policy'),
+  providerPolicy: (base: string, token: string,scope_type="platform",scope_id="global") =>
+    request<{ policy: Record<string, unknown> }>(base, token, '/v1/admin/providers/policy?'+new URLSearchParams({scope_type,scope_id})),
   updateProviderPolicy: (
     base: string,
     token: string,
     payload: {
+      scope_type:string; scope_id:string; expected_updated_at:string|null;
       default_mode: string;
       paid_enabled: boolean;
       explicit_consent: boolean;

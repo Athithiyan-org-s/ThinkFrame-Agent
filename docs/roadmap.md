@@ -2009,3 +2009,5 @@ Phase 20 · In Progress — GGUF startup and diagnostics enforce CPU allocation,
 Phase 06 · In Progress — Personal policy, BYOK and usage use the authenticated gateway. Provider selection requires fresh consent. Atomic reservation checks credential revocation and settlement requires a matched receipt. Owner validation pending.
 
 Phase 20 · AAI-07 · In Progress — Admission controls present server-enforced job keys separately from client configuration and reject stale administrator changes. Owner validation pending.
+
+Phase 20 · In Progress — Scoped provider edits check current versions, individual provider choices and exact USD precision. Reservations serialize against policy creation. Automatic paid fallback remains disabled. Owner validation pending.
