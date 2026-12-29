@@ -26,6 +26,7 @@ LINKS = (("/app", "Dashboard"), ("/app/chat", "Chat"), ("/app/models", "Models")
          ("/app/compare", "Compare"), ("/app/agents", "Agents"), ("/app/agent-teams", "Agent teams"), ("/app/knowledge", "Knowledge"), ("/app/documents", "Documents"), ("/app/research", "Research"), ("/app/coding", "Coding"), ("/app/data", "Data"), ("/app/creative", "Creative"), ("/app/media","Media"), ("/app/workflows", "Workflows"), ("/app/approvals", "Approvals"), ("/app/integrations", "Integrations"), ("/app/local-ai", "Local AI"), ("/app/gemini-chat", "Gemini chat"),
          ("/app/marketplace", "Templates and marketplace"),
          ("/app/training", "Managed training"),
+         ("/app/providers", "Personal providers"),
          ("/app/workspaces", "Workspaces"), ("/app/activity", "Activity"), ("/app/usage", "Usage"),
          ("/app/profile", "Profile"), ("/app/ai-settings", "AI settings"),
          ("/app/account-settings", "Account settings"), ("/app/help", "Help"))
@@ -155,7 +156,7 @@ async def core(transport, session, method: str, path: str, body=None, *, array=F
                130 if path == '/internal/local/command' else
                65 if path in ('/internal/invitations', '/internal/profile/avatar') else
                125 if path == '/v1/local/context-chat' else
-               75 if path == '/v1/local/chat' else
+               75 if path in ("/v1/local/chat", "/v1/providers/chat") else
                20 if path.endswith('/gemini-connection') or path in ('/v1/github-profile','/v1/orcid-profile') else 12)
     try:
         async with asyncio.timeout(semantic_timeout), httpx.AsyncClient(

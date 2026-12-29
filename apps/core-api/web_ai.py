@@ -39,6 +39,7 @@ MODALITIES = ("text", "image", "audio", "video", "file", "embeddings", "rerank",
 FEATURES = {"media":"Private media", "creative": "Creative", "integrations": "Integrations", "research": "Research", "coding": "Coding", "documents": "Documents", "data": "Data analysis", "chat": "Chat", "compare": "Compare", "agents": "Agent Studio", "agent-teams": "Agent teams", "workflows": "Workflows", "approvals": "Approvals", "local-ai": "Local AI", "gemini-chat": "Gemini chat", "gemini-compare": "Gemini comparison", "gemini-agents": "Gemini Agent Studio", "gemini-context": "Gemini private context", "knowledge": "Knowledge and memory", "ai-settings": "Gemini connection", "activity": "Workspace activity", "usage": "Workspace usage", "team": "Workspace team", "settings": "Workspace settings"}
 FEATURES["marketplace"] = "Templates and marketplace"
 FEATURES["training"] = "Managed local training"
+FEATURES["providers"] = "Personal providers"
 
 
 def neural_execution_label(facts,job):
@@ -1048,6 +1049,8 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
     from web_entitlements import install_entitlements
     install_entitlements(app,invoke=invoke,access=access,ui=ui,action=action,hidden=hidden,
                          read_form=read_form,redirect=redirect)
+    from web_providers import install_provider_forms
+    install_provider_forms(app, invoke, access, ui, action, hidden, read_form, redirect)
     from web_training import install_training_forms
     install_training_forms(app,invoke=invoke,access=access,ui=ui,action=action,hidden=hidden,read_form=read_form)
     from web_knowledge_lifecycle import install_knowledge_lifecycle_forms
