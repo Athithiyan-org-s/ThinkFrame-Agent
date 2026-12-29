@@ -20,6 +20,7 @@ from admin_ssrf import SSRFBlockedError, resolve_and_pin_url
 
 
 import re
+from decimal import Decimal
 from provider_budget import reserve, settle, tariff, workspace_org
 
 _PROVIDER_COOLDOWNS: dict[str, float] = {}
@@ -178,6 +179,7 @@ async def execute_provider_chat(
     tools: list[dict[str, Any]] | None = None,
     attachments: list[dict[str, str]] | None = None,
     paid_consent: bool = False,
+    maximum_cost_usd: Decimal | None = None,
     request_id: UUID | None = None,
 ) -> dict[str, Any]:
     if custom_base_url:
@@ -241,6 +243,8 @@ async def execute_provider_chat(
     if max_tokens > price.max_output_tokens:
         raise HTTPException(422, "Output exceeds model limit")
     ceiling = price.cost(price.max_input_tokens, price.max_output_tokens)
+    if maximum_cost_usd is None or ceiling > maximum_cost_usd:
+        raise HTTPException(409, "Confirm the current maximum cost before dispatch")
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(60.0), follow_redirects=False, trust_env=False) as client:
         if provider_key in {"openai", "openrouter", "compatible"}:
@@ -347,6 +351,7 @@ async def execute_with_policy_routing(
     tools: list[dict[str, Any]] | None = None,
     attachments: list[dict[str, str]] | None = None,
     paid_consent: bool = False,
+    maximum_cost_usd: Decimal | None = None,
     request_id: UUID | None = None,
 ) -> dict[str, Any]:
     if preferred_provider and preferred_provider != "local_llama_cpp" and not preferred_model:
@@ -356,6 +361,7 @@ async def execute_with_policy_routing(
         provider_key=preferred_provider or "local_llama_cpp", model_id=preferred_model or "local",
         max_tokens=max_tokens, temperature=temperature, tools=tools, attachments=attachments,
         paid_consent=paid_consent, request_id=request_id,
+        maximum_cost_usd=maximum_cost_usd,
     )
 
 

@@ -45,6 +45,7 @@ class ProviderChatRequest(BaseModel):
     model_id: str = Field(min_length=1, max_length=160)
     workspace_id: UUID | None = None
     paid_consent: StrictBool = False
+    maximum_cost_usd: Decimal | None = Field(default=None, gt=0, lt=10000)
     request_id: UUID | None = None
     messages: list[dict[str, Any]] = Field(min_length=1)
     max_tokens: int = Field(default=256, ge=1, le=4096)
@@ -58,6 +59,7 @@ class ProviderChatRequest(BaseModel):
 class RouteChatRequest(BaseModel):
     workspace_id: UUID | None = None
     paid_consent: StrictBool = False
+    maximum_cost_usd: Decimal | None = Field(default=None, gt=0, lt=10000)
     request_id: UUID | None = None
     preferred_provider: str | None = None
     preferred_model: str | None = None
@@ -228,6 +230,7 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
             tools=body.tools,
             attachments=body.attachments,
             paid_consent=body.paid_consent,
+            maximum_cost_usd=body.maximum_cost_usd,
             request_id=body.request_id,
         )
 
@@ -249,6 +252,7 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
             tools=body.tools,
             attachments=body.attachments,
             paid_consent=body.paid_consent,
+            maximum_cost_usd=body.maximum_cost_usd,
             request_id=body.request_id,
         )
 

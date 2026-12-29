@@ -14,7 +14,7 @@ export default async function AISettingsPage() {
     <>
       <GeminiConnectionForm key={workspace + ':' + user.id} workspaceId={workspace} actorId={user.id}
         enabled={process.env.PYTHON_GEMINI_BYOK_ENABLED === 'true'} />
-      <ProviderPreferences />
+      <ProviderPreferences key={user.id + workspace} workspaceId={workspace} />
     </>
   );
 }

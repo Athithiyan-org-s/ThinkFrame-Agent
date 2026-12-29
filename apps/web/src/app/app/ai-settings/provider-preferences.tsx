@@ -3,10 +3,19 @@
 import { useCallback, useEffect, useState } from 'react';
 
 interface ProviderPreferencesProps {
-  apiBase?: string;
+  workspaceId: string;
+}
+
+const apiBase = '/api/ai/providers';
+
+interface ProviderModel {
+  provider_key: string;
+  model_id: string;
+  maximum_cost_usd?: number;
 }
 
 interface ByokCredential {
+  requires_reentry?: boolean;
   id: string;
   provider_key: string;
   label: string;
@@ -15,6 +24,7 @@ interface ByokCredential {
 }
 
 interface UsageReceipt {
+  settlement_status: string;
   id: string;
   provider_key: string;
   model_id: string;
@@ -24,7 +34,7 @@ interface UsageReceipt {
   estimated_cost_usd: number;
 }
 
-export default function ProviderPreferences({ apiBase = '' }: ProviderPreferencesProps) {
+export default function ProviderPreferences({ workspaceId }: ProviderPreferencesProps) {
   const [defaultMode, setDefaultMode] = useState<'free_local' | 'free_cloud' | 'hybrid' | 'paid_authorized'>('free_local');
   const [paidEnabled, setPaidEnabled] = useState(false);
   const [explicitConsent, setExplicitConsent] = useState(false);
@@ -35,15 +45,23 @@ export default function ProviderPreferences({ apiBase = '' }: ProviderPreference
   const [apiKey, setApiKey] = useState('');
   const [credentials, setCredentials] = useState<ByokCredential[]>([]);
   const [receipts, setReceipts] = useState<UsageReceipt[]>([]);
+  const [models, setModels] = useState<ProviderModel[]>([]);
+  const [prompt, setPrompt] = useState('');
+  const [answer, setAnswer] = useState('');
+  const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
 
   const loadState = useCallback(async () => {
     try {
-      const [polRes, byokRes, usageRes] = await Promise.all([
+      const [polRes, byokRes, usageRes, modelsRes] = await Promise.all([
         fetch(`${apiBase}/v1/providers/policy`),
         fetch(`${apiBase}/v1/providers/byok`),
         fetch(`${apiBase}/v1/providers/usage`),
+        fetch(apiBase + '/models'),
       ]);
+      if (modelsRes.ok) setModels((await modelsRes.json()).models ?? []);
+      if (!polRes.ok || !byokRes.ok || !usageRes.ok || !modelsRes.ok)
+        setStatus('Some personal provider settings are unavailable.');
       if (polRes.ok) {
         const polData = (await polRes.json()) as {
           policy?: {
@@ -71,9 +89,9 @@ export default function ProviderPreferences({ apiBase = '' }: ProviderPreference
         setReceipts(usageData.receipts ?? []);
       }
     } catch {
-      // Unconfigured API base or unauthenticated session leaves defaults
+      setStatus('Provider settings unavailable.');
     }
-  }, [apiBase]);
+  }, []);
 
   useEffect(() => {
     void loadState();
@@ -92,7 +110,7 @@ export default function ProviderPreferences({ apiBase = '' }: ProviderPreference
         daily_spend_limit_usd: Number(dailyLimit) || 0,
         monthly_spend_limit_usd: Number(monthlyLimit) || 0,
         allowed_providers: paidEnabled
-          ? ['local_llama_cpp', 'gemini_free', 'openai', 'anthropic', 'gemini', 'openrouter']
+          ? ['local_llama_cpp', 'gemini_free', 'openai', 'anthropic', 'gemini', 'openrouter', 'compatible']
           : ['local_llama_cpp', 'gemini_free'],
       }),
     });
@@ -110,7 +128,7 @@ export default function ProviderPreferences({ apiBase = '' }: ProviderPreference
         provider_key: providerKey,
         label: label.trim() || `${providerKey} key`,
         api_key: apiKey,
-        is_paid: paidEnabled,
+        is_paid: true,
       }),
     });
     const body = (await res.json().catch(() => ({}))) as { detail?: string };
@@ -130,6 +148,35 @@ export default function ProviderPreferences({ apiBase = '' }: ProviderPreference
     setStatus(res.ok ? 'BYOK key revoked.' : `Error ${res.status}`);
     if (res.ok) await loadState();
   };
+
+  async function send(model: ProviderModel) {
+    const paid = model.provider_key !== 'local_llama_cpp';
+    if (busy || !prompt.trim()) return;
+    if (paid && (!paidEnabled || !model.maximum_cost_usd || !window.confirm(
+      'Send this message to ' + model.provider_key + ' using ' + model.model_id +
+      ' with your personal key? Reserve up to $' + model.maximum_cost_usd + ' for this request.'
+    ))) return;
+    setBusy(true);
+    setAnswer('');
+    setStatus(null);
+    try {
+      const response = await fetch(apiBase + '/chat', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider_key: model.provider_key, model_id: model.model_id,
+          workspace_id: workspaceId, messages: [{ role: 'user', content: prompt }],
+          paid_consent: paid, request_id: crypto.randomUUID(),
+          maximum_cost_usd: model.maximum_cost_usd }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error();
+      setAnswer(result.content);
+    } catch {
+      setStatus('Response unavailable. Review receipts before sending again.');
+    } finally {
+      await loadState();
+      setBusy(false);
+    }
+  }
 
   return (
     <section aria-label="Personal AI provider preferences" style={{ marginTop: '1.5rem', display: 'grid', gap: '0.75rem' }}>
@@ -168,15 +215,28 @@ export default function ProviderPreferences({ apiBase = '' }: ProviderPreference
         <ul>
           {credentials.map((c) => (
             <li key={c.id}>
-              {c.provider_key} · {c.label} (****{c.secret_last4}){' '}
+              {c.requires_reentry && "Re-enter key · "}{c.provider_key} · {c.label} (****{c.secret_last4}){' '}
               <button type="button" onClick={() => void revokeByok(c.id)}>Revoke</button>
             </li>
           ))}
         </ul>
       )}
-      {receipts.length > 0 && (
-        <p>Recent receipts: {receipts.length} · Paid total: ${receipts.reduce((acc, r) => acc + Number(r.estimated_cost_usd || 0), 0).toFixed(4)}</p>
-      )}
+      <h3>One-message chat</h3>
+      <textarea aria-label="Message" maxLength={8000} value={prompt} onChange={e => setPrompt(e.target.value)} />
+      {models.map(model => (
+        <button key={model.provider_key + '/' + model.model_id} type="button"
+          disabled={busy || !prompt.trim() || (model.provider_key !== 'local_llama_cpp' && !paidEnabled)}
+          onClick={() => void send(model)}>
+          Send to {model.provider_key} · {model.model_id} {model.maximum_cost_usd ? '· up to $' + model.maximum_cost_usd : '· free'}
+        </button>
+      ))}
+      {answer && <p style={{whiteSpace: 'pre-wrap'}}>{answer}</p>}
+      <details>
+        <summary>Recent usage receipts ({receipts.length})</summary>
+        <ul>{receipts.map(r => <li key={r.id}>{r.provider_key} · {r.model_id} · {r.settlement_status}
+          {' $'}{r.estimated_cost_usd} {r.settlement_status === 'reserved' ? '(held)' :
+            '· ' + r.input_tokens + ' in / ' + r.output_tokens + ' out'}</li>)}</ul>
+      </details>
       {status && <p role="status">{status}</p>}
     </section>
   );
