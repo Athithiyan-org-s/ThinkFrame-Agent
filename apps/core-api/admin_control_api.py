@@ -182,11 +182,11 @@ def _gpu_telemetry() -> dict[str, Any]:
                 gpus.append(
                     {
                         "name": parts[0],
-                        "vram_total_mib": int(parts[1]),
-                        "vram_used_mib": int(parts[2]),
-                        "vram_free_mib": int(parts[3]),
-                        "utilization_pct": int(parts[4]),
-                        "temperature_c": int(parts[5]),
+                        "vram_total_mib": int(float(parts[1])),
+                        "vram_used_mib": int(float(parts[2])),
+                        "vram_free_mib": int(float(parts[3])),
+                        "utilization_pct": int(float(parts[4])),
+                        "temperature_c": int(float(parts[5])),
                     }
                 )
         return {"available": bool(gpus), "gpus": gpus}
@@ -422,8 +422,8 @@ def install_admin_routes(app: FastAPI) -> None:
             raise HTTPException(404, f"GGUF file not found: {body.filename}")
 
         # Estimate model weights + KV cache headroom (~18% overhead + context scaling)
-        kv_overhead_mib = int((body.context_length / 2048) * 320)
-        estimated_required = int(target["size_mib"] * 1.15) + kv_overhead_mib
+        kv_overhead_mib = int((body.context_length / 2048) * 256)
+        estimated_required = int(target["size_mib"] * 1.08) + kv_overhead_mib
         fits = vram_avail >= estimated_required
         reason = (
             f"Fits in available VRAM ({vram_avail} MiB >= {estimated_required} MiB)"
@@ -462,7 +462,7 @@ def install_admin_routes(app: FastAPI) -> None:
 
         gpu = _gpu_telemetry()
         vram_avail = gpu["gpus"][0]["vram_free_mib"] if gpu["gpus"] else 0
-        est_mib = int((model_path.stat().st_size / (1024**2)) * 1.15) + int((body.context_length / 2048) * 320)
+        est_mib = int((model_path.stat().st_size / (1024**2)) * 1.08) + int((body.context_length / 2048) * 256)
         if vram_avail < est_mib:
             raise HTTPException(409, f"Insufficient VRAM ({vram_avail} MiB < {est_mib} MiB required)")
 
@@ -528,7 +528,7 @@ def install_admin_routes(app: FastAPI) -> None:
 
         gpu = _gpu_telemetry()
         vram_avail = gpu["gpus"][0]["vram_free_mib"] if gpu["gpus"] else 0
-        est_mib = int((model_path.stat().st_size / (1024**2)) * 1.15) + int((body.context_length / 2048) * 320)
+        est_mib = int((model_path.stat().st_size / (1024**2)) * 1.08) + int((body.context_length / 2048) * 256)
         if vram_avail < est_mib:
             raise HTTPException(409, f"Insufficient VRAM ({vram_avail} MiB < {est_mib} MiB required)")
 
