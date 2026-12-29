@@ -117,12 +117,14 @@ export const adminApi = {
       `/v1/admin/users/${encodeURIComponent(userId)}/suspend`,
       { method: 'POST', body: JSON.stringify({ suspended, reason }) },
     ),
-  assignRole: (base: string, token: string, user_id: string, role_key: string) =>
+  revokeRole: (base: string, token: string, id: string) =>
+    request<{revoked: boolean}>(base, token, '/v1/admin/roles/' + encodeURIComponent(id), {method: 'DELETE'}),
+  assignRole: (base: string, token: string, user_id: string, role_key: string, organization_id?: string, workspace_id?: string) =>
     request<{ assigned: boolean; user_id: string; role_key: string }>(
       base,
       token,
       '/v1/admin/roles/assign',
-      { method: 'POST', body: JSON.stringify({ user_id, role_key }) },
+      { method: 'POST', body: JSON.stringify({ user_id, role_key, organization_id, workspace_id }) },
     ),
   cancelObjective: (base: string, token: string, objectiveId: string) =>
     request<{ objective_id: string; status: string }>(

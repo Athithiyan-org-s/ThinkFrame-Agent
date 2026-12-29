@@ -1,3 +1,4 @@
+import { Roles } from './Roles';
 import { AdminSession } from './AdminSession';
 import { useCallback, useEffect, useState } from 'react';
 import {
@@ -75,8 +76,6 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
   const [inferPrompt, setInferPrompt] = useState('Summarize ThinkFrame autonomous execution in one sentence.');
   const [inferOutput, setInferOutput] = useState<string | null>(null);
   const [rotatedSecret, setRotatedSecret] = useState<string | null>(null);
-  const [roleUserId, setRoleUserId] = useState('');
-  const [roleKey, setRoleKey] = useState('ops_admin');
   const [featureKey, setFeatureKey] = useState('');
   const [featureClient, setFeatureClient] = useState('all');
   const [featureEnabled, setFeatureEnabled] = useState(true);
@@ -383,33 +382,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
           )}
 
           {caps && tab === 'users' && (
-            <section className="card">
-              <h2>Users & RBAC</h2>
-              <div className="authbar">
-                <input
-                  value={roleUserId}
-                  onChange={(e) => setRoleUserId(e.target.value)}
-                  placeholder="User UUID"
-                  aria-label="User UUID for role assignment"
-                />
-                <select value={roleKey} onChange={(e) => setRoleKey(e.target.value)} aria-label="Role key">
-                  {['owner', 'super_admin', 'security_admin', 'ops_admin', 'model_admin', 'billing_admin', 'auditor', 'viewer'].map((r) => (
-                    <option key={r} value={r}>{r}</option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await adminApi.assignRole(apiBase, token, roleUserId.trim(), roleKey);
-                    await loadActiveTab();
-                  }}
-                  disabled={!roleUserId.trim() || !caps.permissions.includes("roles.assign")}
-                >
-                  Assign Role
-                </button>
-              </div>
-              <pre className="output">{JSON.stringify(rows, null, 2)}</pre>
-            </section>
+            <Roles base={apiBase} token={token} capabilities={caps} users={rows} refresh={loadActiveTab} />
           )}
 
           {caps && tab === 'features' && (

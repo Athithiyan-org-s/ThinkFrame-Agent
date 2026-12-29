@@ -326,8 +326,8 @@ class LocalModelInferRequest(BaseModel):
 
 
 class UserSuspendRequest(BaseModel):
-    suspended: bool
-    reason: str = ""
+    suspended: StrictBool
+    reason: str = Field(min_length=1, max_length=256)
 
 
 class RoleAssignRequest(BaseModel):
@@ -695,7 +695,12 @@ def install_admin_routes(app: FastAPI, identity) -> None:
             rows = await conn.fetch(
                 """
                 select u.id, u.email, u.created_at, u.banned_until, p.display_name,
-                       coalesce(array_agg(distinct a.role_key) filter (where a.revoked_at is null), '{}') as admin_roles
+                       coalesce(array_agg(distinct a.role_key) filter (where a.revoked_at is null and
+                           a.suspended_at is null), '{}') as admin_roles,
+                       coalesce(jsonb_agg(jsonb_build_object('id',a.id,'role',a.role_key,
+                            'organization',a.organization_id,'workspace',a.workspace_id,
+                            'suspended',a.suspended_at is not null) order by a.created_at)
+                            filter (where a.id is not null and a.revoked_at is null),'[]'::jsonb) as assignments
                 from auth.users u
                 left join public.profiles p on p.user_id = u.id
                 left join private.admin_role_assignments a on a.user_id = u.id
@@ -707,7 +712,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
             )
         finally:
             await conn.close()
-        return {"users": [dict(r) for r in rows]}
+        return {"users": [{**dict(r), "assignments": json.loads(r["assignments"])} for r in rows]}
 
     @router.post("/users/{user_id}/suspend")
     async def suspend_user(user_id: UUID, body: UserSuspendRequest, actor: UUID = Depends(identity)):
@@ -731,6 +736,36 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         finally:
             await conn.close()
         return {"user_id": str(user_id), "suspended": body.suspended, "scope": "admin_assignments"}
+
+    @router.delete("/roles/{assignment_id}")
+    async def revoke_role(assignment_id: UUID, actor: UUID = Depends(identity)):
+        await _require_admin(actor, "roles.assign")
+        conn = await _db_conn()
+        try:
+            async with conn.transaction():
+                target = await conn.fetchval("""
+                    select user_id from private.admin_role_assignments
+                    where id=$1 and revoked_at is null
+                """, assignment_id)
+                if not target:
+                    raise HTTPException(404, "Active assignment not found")
+                await _guard_role_change(conn, actor, target, "roles.assign")
+                role = await conn.fetchval("""
+                    update private.admin_role_assignments set revoked_at=now(),updated_at=now()
+                    where id=$1 and user_id=$2 and revoked_at is null returning role_key
+                """, assignment_id, target)
+                if not role:
+                    raise HTTPException(409, "Assignment changed")
+                await conn.execute("""
+                    insert into public.audit_events(actor_user_id,event_type,metadata)
+                    values ($1,'admin.role_revoked',$2::jsonb)
+                """, actor, json.dumps({"assignment_id": str(assignment_id),
+                                      "target_user_id": str(target), "role_key": role}))
+        except asyncpg.PostgresError:
+            raise HTTPException(409, "Role revocation denied") from None
+        finally:
+            await conn.close()
+        return {"revoked": True, "id": str(assignment_id)}
 
     @router.post("/roles/assign")
     async def assign_role(body: RoleAssignRequest, actor: UUID = Depends(identity)):
@@ -995,7 +1030,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
             )
         finally:
             await conn.close()
-        return {"events": redact_secrets([dict(r) for r in rows])}
+        return {"events": redact_secrets([{**dict(r), "metadata": json.loads(r["metadata"])} for r in rows])}
 
     @router.get("/providers/policy")
     async def get_platform_provider_policy(actor: UUID = Depends(identity)):
