@@ -8,7 +8,8 @@ export interface AdminCapabilities {
     llama_cpp_server: boolean;
     local_models_count: number;
     ollama_disabled: boolean;
-    paid_fallback_disabled: boolean;
+    free_local_default: boolean;
+    paid_providers_optional: boolean;
   };
 }
 
@@ -215,6 +216,27 @@ export const adminApi = {
     ),
   auditEvents: (base: string, token: string) =>
     request<{ events: Array<Record<string, unknown>> }>(base, token, '/v1/admin/audit-events'),
+  providerPolicy: (base: string, token: string) =>
+    request<{ policy: Record<string, unknown> }>(base, token, '/v1/admin/providers/policy'),
+  updateProviderPolicy: (
+    base: string,
+    token: string,
+    payload: {
+      default_mode: string;
+      paid_enabled: boolean;
+      explicit_consent: boolean;
+      allow_fallback_to_paid: boolean;
+      daily_spend_limit_usd: number;
+      monthly_spend_limit_usd: number;
+      allowed_providers: string[];
+    },
+  ) =>
+    request<{ policy: Record<string, unknown> }>(base, token, '/v1/admin/providers/policy', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  trainingRuns: (base: string, token: string) =>
+    request<{ training_runs: Array<Record<string, unknown>> }>(base, token, '/v1/admin/training'),
   updateMaintenance: (
     base: string,
     token: string,

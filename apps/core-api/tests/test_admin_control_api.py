@@ -83,6 +83,8 @@ async def test_admin_routes_with_isolated_postgres_and_redis():
     caps = client.get("/v1/admin/capabilities", headers=headers)
     assert caps.status_code == 200
     assert caps.json()["capabilities"]["ollama_disabled"] is True
+    assert caps.json()["capabilities"]["free_local_default"] is True
+    assert caps.json()["capabilities"]["paid_providers_optional"] is True
 
     hw = client.get("/v1/admin/telemetry/hardware", headers=headers)
     assert hw.status_code == 200
@@ -117,9 +119,54 @@ async def test_admin_routes_with_isolated_postgres_and_redis():
     assert rotated.status_code == 200
     assert rotated.json()["secret"].startswith("tfk_")
 
+    # Verify ordinary user cannot call admin endpoints, but can manage personal BYOK & paid opt-in
+    ordinary_uid = uuid4()
+    conn = await asyncpg.connect(dsn)
+    try:
+        await conn.execute(
+            "insert into auth.users (id, email, email_confirmed_at) values ($1, $2, now())",
+            ordinary_uid,
+            f"user-{ordinary_uid}@thinkframe.test",
+        )
+    finally:
+        await conn.close()
+    user_headers = {"Authorization": f"Bearer {_make_jwt(str(ordinary_uid), aal='aal2')}"}
+    assert client.get("/v1/admin/capabilities", headers=user_headers).status_code == 403
+
+    # Default paid execution must fail closed
+    denied = client.post("/v1/providers/authorize", json={"provider_key": "openai", "estimated_cost_usd": 0.05}, headers=user_headers)
+    assert denied.status_code == 200
+    assert denied.json()["authorized"] is False
+
+    # Opt-in without explicit consent must fail
+    no_consent = client.put(
+        "/v1/providers/policy",
+        json={"default_mode": "hybrid", "paid_enabled": True, "explicit_consent": False, "daily_spend_limit_usd": 1.0, "monthly_spend_limit_usd": 5.0, "allowed_providers": ["openai"]},
+        headers=user_headers,
+    )
+    assert no_consent.status_code == 400
+
+    # Opt-in with explicit consent + budget succeeds and enforces ceiling
+    ok_policy = client.put(
+        "/v1/providers/policy",
+        json={"default_mode": "hybrid", "paid_enabled": True, "explicit_consent": True, "daily_spend_limit_usd": 1.0, "monthly_spend_limit_usd": 5.0, "allowed_providers": ["openai"]},
+        headers=user_headers,
+    )
+    assert ok_policy.status_code == 200
+    auth_ok = client.post("/v1/providers/authorize", json={"provider_key": "openai", "estimated_cost_usd": 0.25}, headers=user_headers)
+    assert auth_ok.json()["authorized"] is True
+    auth_over = client.post("/v1/providers/authorize", json={"provider_key": "openai", "estimated_cost_usd": 2.00}, headers=user_headers)
+    assert auth_over.json()["authorized"] is False
+
+    byok = client.post("/v1/providers/byok", json={"provider_key": "openai", "label": "My Key", "api_key": "sk-test-1234567890", "is_paid": True}, headers=user_headers)
+    assert byok.status_code == 200
+    assert byok.json()["credential"]["secret_last4"] == "7890"
+
     # Cleanup synthetic test records
     conn = await asyncpg.connect(dsn)
     try:
+        await conn.execute("delete from private.provider_byok_credentials where owner_user_id = $1", ordinary_uid)
+        await conn.execute("delete from private.provider_routing_policies where scope_type = 'user' and scope_id = $1", str(ordinary_uid))
         await conn.execute("delete from public.audit_events where actor_user_id = $1", uid)
         await conn.execute("delete from private.admin_api_keys where created_by = $1", uid)
         await conn.execute("delete from private.admin_role_assignments where user_id = $1", uid)

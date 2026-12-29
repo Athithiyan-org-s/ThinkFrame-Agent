@@ -50,6 +50,7 @@ from autonomous_executor import install_autonomous_executor_routes
 from hf_models import install_hf_model_routes
 from aai_execution import install_aai_execution_routes
 from admin_control_api import install_admin_routes
+from provider_policy_api import install_provider_policy_routes
 from model_hub import ModelHubError, ModelQuery
 from model_hub_api import (HubDetail, HubPage, HubPreferences, PreferenceBody, PreferenceCommand,
     catalog_detail, catalog_page, hub_http_error, model_preferences)
@@ -690,6 +691,7 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
         allow_headers=["Authorization", "Content-Type"],
     )
     install_admin_routes(app)
+    install_provider_policy_routes(app)
     return app
 
 

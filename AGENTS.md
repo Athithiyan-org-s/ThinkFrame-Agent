@@ -17,6 +17,8 @@ Follow [the user/admin boundary decision](docs/architecture/user-admin-boundary.
 
 ## Product goal
 
+Read and enforce [the user/admin boundary and optional paid provider policy](docs/architecture/user-admin-boundary.md).
+
 Implement autonomous adaptive intelligence as the core execution path, not a fixed automatic agent pipeline. Read [ADR-009](docs/architecture/adr/ADR-009-autonomous-adaptive-intelligence.md), [core design](docs/architecture/AUTONOMOUS_INTELLIGENCE.md) and [AAI follow-ups](docs/AUTONOMOUS_INTELLIGENCE_FOLLOW_UPS.md) for agent-related work. Reuse existing runtime, gateway and ledger candidates; reference applicable AAI IDs in implementation PRs. Choose the smallest effective team, validate dynamic plan proposals, preserve strict-free Gemini, authorization, approvals and existing phase gates. Do not mark autonomy complete from fixed role sequences or documentation.
 
 Build a modular AI workspace supporting multiple AI providers and models, chat, autonomous agents, agent teams, tools, approvals, workflows, knowledge/memory, productivity modules, local AI, integrations, and personal/business workspaces.

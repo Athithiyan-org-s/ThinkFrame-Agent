@@ -278,6 +278,16 @@ class ApiKeyRotateRequest(BaseModel):
     scopes: list[str] = Field(default_factory=lambda: ["admin.read"])
 
 
+class ProviderPolicyUpdateRequest(BaseModel):
+    default_mode: str = Field(default="free_local", pattern="^(free_local|free_cloud|hybrid|paid_authorized)$")
+    paid_enabled: bool = False
+    explicit_consent: bool = False
+    allow_fallback_to_paid: bool = False
+    daily_spend_limit_usd: float = Field(default=0.0, ge=0.0, le=100000.0)
+    monthly_spend_limit_usd: float = Field(default=0.0, ge=0.0, le=1000000.0)
+    allowed_providers: list[str] = Field(default_factory=lambda: ["local_llama_cpp", "gemini_free"])
+
+
 class MaintenanceUpdateRequest(BaseModel):
     maintenance_mode: bool
     draining: bool = False
@@ -332,7 +342,8 @@ def install_admin_routes(app: FastAPI) -> None:
                 "llama_cpp_server": llama_srv is not None,
                 "local_models_count": len(_scan_gguf_files()),
                 "ollama_disabled": True,
-                "paid_fallback_disabled": True,
+                "free_local_default": True,
+                "paid_providers_optional": True,
             },
         }
 
@@ -831,6 +842,75 @@ def install_admin_routes(app: FastAPI) -> None:
         finally:
             await conn.close()
         return {"events": redact_secrets([dict(r) for r in rows])}
+
+    @router.get("/providers/policy")
+    async def get_platform_provider_policy(authorization: str | None = Header(default=None)):
+        await _require_admin(authorization, "providers.read")
+        conn = await _db_conn()
+        try:
+            row = await conn.fetchrow(
+                "select * from private.provider_routing_policies where scope_type = 'platform' and scope_id = 'global'"
+            )
+        finally:
+            await conn.close()
+        return {"policy": dict(row) if row else {}}
+
+    @router.put("/providers/policy")
+    async def update_platform_provider_policy(body: ProviderPolicyUpdateRequest, authorization: str | None = Header(default=None)):
+        caller = await _require_admin(authorization, "providers.manage")
+        if body.paid_enabled and not body.explicit_consent:
+            raise HTTPException(400, "Explicit authorization consent required before enabling paid providers")
+        conn = await _db_conn()
+        try:
+            async with conn.transaction():
+                row = await conn.fetchrow(
+                    """
+                    insert into private.provider_routing_policies
+                      (scope_type, scope_id, default_mode, paid_enabled, explicit_consent_at, explicit_consent_by,
+                       allow_fallback_to_paid, daily_spend_limit_usd, monthly_spend_limit_usd, allowed_providers, updated_by)
+                    values ('platform', 'global', $1, $2, case when $2 and $3 then now() else null end,
+                            case when $2 and $3 then $4::uuid else null::uuid end, $5, $6, $7, $8, $4::uuid)
+                    on conflict (scope_type, scope_id)
+                    do update set
+                      default_mode = excluded.default_mode,
+                      paid_enabled = excluded.paid_enabled,
+                      explicit_consent_at = case when excluded.paid_enabled and $3 then coalesce(private.provider_routing_policies.explicit_consent_at, now()) else null end,
+                      explicit_consent_by = case when excluded.paid_enabled and $3 then $4::uuid else null::uuid end,
+                      allow_fallback_to_paid = excluded.allow_fallback_to_paid,
+                      daily_spend_limit_usd = excluded.daily_spend_limit_usd,
+                      monthly_spend_limit_usd = excluded.monthly_spend_limit_usd,
+                      allowed_providers = excluded.allowed_providers,
+                      updated_by = $4::uuid,
+                      updated_at = now()
+                    returning *
+                    """,
+                    body.default_mode,
+                    body.paid_enabled,
+                    body.explicit_consent,
+                    caller.user_id,
+                    body.allow_fallback_to_paid,
+                    body.daily_spend_limit_usd,
+                    body.monthly_spend_limit_usd,
+                    body.allowed_providers,
+                )
+                await conn.execute(
+                    "insert into public.audit_events (actor_user_id, event_type, metadata) values ($1, 'admin.provider_policy_updated', $2::jsonb)",
+                    caller.user_id,
+                    json.dumps({"default_mode": body.default_mode, "paid_enabled": body.paid_enabled}),
+                )
+        finally:
+            await conn.close()
+        return {"policy": dict(row)}
+
+    @router.get("/training")
+    async def list_training_runs(limit: int = Query(default=50, ge=1, le=200), authorization: str | None = Header(default=None)):
+        await _require_admin(authorization, "models.read")
+        conn = await _db_conn()
+        try:
+            rows = await conn.fetch("select * from private.model_training_runs order by created_at desc limit $1", limit)
+        finally:
+            await conn.close()
+        return {"training_runs": [dict(r) for r in rows]}
 
     @router.get("/maintenance")
     async def get_maintenance(authorization: str | None = Header(default=None)):

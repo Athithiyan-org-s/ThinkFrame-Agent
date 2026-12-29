@@ -12,26 +12,32 @@ type TabKey =
   | 'overview'
   | 'users'
   | 'workspaces'
-  | 'objectives'
-  | 'agents'
-  | 'workflows'
   | 'models'
+  | 'hardware'
+  | 'providers'
+  | 'training'
+  | 'objectives'
+  | 'workflows'
+  | 'infrastructure'
   | 'usage'
   | 'features'
   | 'security'
   | 'maintenance';
 
 const TABS: Array<{ key: TabKey; label: string }> = [
-  { key: 'overview', label: 'Overview & Telemetry' },
-  { key: 'users', label: 'Users & RBAC' },
+  { key: 'overview', label: 'Overview' },
+  { key: 'users', label: 'Users & Roles' },
   { key: 'workspaces', label: 'Workspaces' },
-  { key: 'objectives', label: 'Objectives (AAI)' },
-  { key: 'agents', label: 'Agents & Teams' },
+  { key: 'models', label: 'Model Management' },
+  { key: 'hardware', label: 'GPU & Hardware' },
+  { key: 'providers', label: 'AI Providers' },
+  { key: 'training', label: 'Model Training' },
+  { key: 'objectives', label: 'Objectives & Agents' },
   { key: 'workflows', label: 'Workflows' },
-  { key: 'models', label: 'Local Models & GPU' },
-  { key: 'usage', label: 'Providers & Usage' },
-  { key: 'features', label: 'Cross-Client Config' },
-  { key: 'security', label: 'API Keys & Audit' },
+  { key: 'infrastructure', label: 'Infrastructure' },
+  { key: 'usage', label: 'Usage & Billing' },
+  { key: 'features', label: 'Feature Controls' },
+  { key: 'security', label: 'Security & Audit' },
   { key: 'maintenance', label: 'Maintenance' },
 ];
 
@@ -60,6 +66,10 @@ export function App() {
   const [featureKey, setFeatureKey] = useState('');
   const [featureClient, setFeatureClient] = useState('all');
   const [featureEnabled, setFeatureEnabled] = useState(true);
+  const [paidEnabled, setPaidEnabled] = useState(false);
+  const [paidConsent, setPaidConsent] = useState(false);
+  const [dailyLimit, setDailyLimit] = useState('0');
+  const [monthlyLimit, setMonthlyLimit] = useState('0');
 
   const loadActiveTab = useCallback(async () => {
     if (!token.trim()) return;
@@ -85,11 +95,26 @@ export function App() {
         const res = await adminApi.workspaces(apiBase, token);
         setRows(res.workspaces);
       } else if (tab === 'objectives') {
-        const res = await adminApi.objectives(apiBase, token);
-        setRows(res.objectives);
-      } else if (tab === 'agents') {
-        const res = await adminApi.agents(apiBase, token);
-        setRows(res.agents);
+        const [objRes, agRes] = await Promise.all([
+          adminApi.objectives(apiBase, token),
+          adminApi.agents(apiBase, token),
+        ]);
+        setRows([...objRes.objectives, ...agRes.agents]);
+      } else if (tab === 'hardware') {
+        const hw = await adminApi.hardware(apiBase, token);
+        setHardware(hw);
+      } else if (tab === 'infrastructure') {
+        const svc = await adminApi.services(apiBase, token);
+        setServices(svc.services);
+      } else if (tab === 'providers') {
+        const res = await adminApi.providerPolicy(apiBase, token);
+        setRows([res.policy]);
+        setPaidEnabled(Boolean(res.policy.paid_enabled));
+        setDailyLimit(String(res.policy.daily_spend_limit_usd ?? 0));
+        setMonthlyLimit(String(res.policy.monthly_spend_limit_usd ?? 0));
+      } else if (tab === 'training') {
+        const res = await adminApi.trainingRuns(apiBase, token);
+        setRows(res.training_runs);
       } else if (tab === 'workflows') {
         const res = await adminApi.workflows(apiBase, token);
         setRows(res.definitions);
@@ -451,7 +476,67 @@ export function App() {
             </section>
           )}
 
-          {caps && !['overview', 'models', 'security', 'maintenance', 'users', 'features'].includes(tab) && (
+          {caps && tab === 'providers' && (
+            <section className="card">
+              <h2>AI Providers Policy (Free/Local Default · Optional Paid)</h2>
+              <div className="authbar">
+                <label>
+                  <input type="checkbox" checked={paidEnabled} onChange={(e) => setPaidEnabled(e.target.checked)} />{' '}
+                  Enable Optional Paid Providers
+                </label>
+                <label>
+                  <input type="checkbox" checked={paidConsent} onChange={(e) => setPaidConsent(e.target.checked)} />{' '}
+                  Explicit Authorization Consent
+                </label>
+                <input value={dailyLimit} onChange={(e) => setDailyLimit(e.target.value)} placeholder="Daily USD limit" aria-label="Daily USD limit" />
+                <input value={monthlyLimit} onChange={(e) => setMonthlyLimit(e.target.value)} placeholder="Monthly USD limit" aria-label="Monthly USD limit" />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await adminApi.updateProviderPolicy(apiBase, token, {
+                      default_mode: paidEnabled ? 'hybrid' : 'free_local',
+                      paid_enabled: paidEnabled,
+                      explicit_consent: paidConsent,
+                      allow_fallback_to_paid: false,
+                      daily_spend_limit_usd: Number(dailyLimit) || 0,
+                      monthly_spend_limit_usd: Number(monthlyLimit) || 0,
+                      allowed_providers: paidEnabled
+                        ? ['local_llama_cpp', 'gemini_free', 'openai', 'anthropic', 'gemini', 'openrouter']
+                        : ['local_llama_cpp', 'gemini_free'],
+                    });
+                    await loadActiveTab();
+                  }}
+                >
+                  Save Provider Policy
+                </button>
+              </div>
+              <pre className="output">{JSON.stringify(rows, null, 2)}</pre>
+            </section>
+          )}
+
+          {caps && tab === 'hardware' && hardware && (
+            <section className="card">
+              <h2>GPU & Hardware Telemetry</h2>
+              <p>CPU Cores: {hardware.cpu_count}</p>
+              <p>RAM: {hardware.ram.available_mib ?? '?'} / {hardware.ram.total_mib ?? '?'} MiB free</p>
+              {hardware.gpu.gpus.map((g) => (
+                <p key={g.name}>{g.name} · {g.vram_free_mib} / {g.vram_total_mib} MiB free · {g.temperature_c}°C</p>
+              ))}
+            </section>
+          )}
+
+          {caps && tab === 'infrastructure' && (
+            <section className="card">
+              <h2>Infrastructure Services</h2>
+              <ul>
+                {services.map((s) => (
+                  <li key={s.name}><strong>{s.name}</strong>: {s.status}{s.error ? ` (${s.error})` : ''}</li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {caps && !['overview', 'models', 'security', 'maintenance', 'users', 'features', 'providers', 'hardware', 'infrastructure'].includes(tab) && (
             <section className="card">
               <h2>{TABS.find((t) => t.key === tab)?.label}</h2>
               {rows.length === 0 ? (
