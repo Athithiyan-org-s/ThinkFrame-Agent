@@ -183,6 +183,15 @@ def arguments(profile, attempt):
     return command
 
 
+def validate_release(receipt, dispatch):
+    if (not isinstance(receipt, dict) or receipt.get("schema") != "thinkframe.training-receipt.v1"
+            or receipt.get("process_reaped") is not True or receipt.get("activated") is not False
+            or type(receipt.get("fence")) is not int or receipt.get("device") != dispatch["profile"]["device"]
+            or any(receipt.get(key) != dispatch[key] for key in
+                   ("job_id", "workspace_id", "actor_id", "fence", "profile_sha256", "registry_sha256"))):
+        raise ValueError("Incomplete training receipt")
+
+
 class Trainer:
     def __init__(self):
         self.lock = asyncio.Lock()
@@ -209,7 +218,7 @@ class Trainer:
             raise ValueError("Exact dispatch contract required")
         profile = profiles.get(d["profile_sha256"])
         preparing = value["action"] == "prepare"
-        if (profile is None or d["registry_sha256"] != registry or profile != d["profile"]
+        if (profile is None or d["registry_sha256"] != registry or canonical(profile) != canonical(d["profile"])
                 or d["dispatch_authorized"] is not (not preparing)):
             raise ValueError("Unregistered training dispatch")
         if (d["workspace_id"], d["actor_id"]) != (profile["workspace_id"], profile["actor_id"]):
@@ -300,8 +309,10 @@ class Trainer:
                            "receipt.json", "receipt.json.pending")
         if tombstone.exists():
             erased = json.loads(safe_file(tombstone, 2048), object_pairs_hook=object_pairs)
-            if (erased.get("job_id"), erased.get("fence"), erased.get("dispatch_sha256"), erased.get("erased")) != (
-                    d["job_id"], d["fence"], hashlib.sha256(canonical(d)).hexdigest(), True):
+            expected = {"job_id": d["job_id"], "fence": d["fence"], "erased": True,
+                        "dispatch_sha256": hashlib.sha256(canonical(d)).hexdigest()}
+            if (canonical(erased) != canonical(expected)
+                    or any(os.path.lexists(attempt / name) for name in ("output", "checkpoints"))):
                 raise ValueError("Training erasure identity changed")
             for name in private_records:
                 (attempt / name).unlink(missing_ok=True)
@@ -312,9 +323,7 @@ class Trainer:
         pending = attempt / "receipt.json.pending"
         if not receipt_path.exists() and pending.exists():
             saved_receipt = json.loads(safe_file(pending, 8192), object_pairs_hook=object_pairs)
-            if (saved_receipt.get("job_id"), saved_receipt.get("fence"), saved_receipt.get("profile_sha256"),
-                    saved_receipt.get("process_reaped")) != (d["job_id"], d["fence"], d["profile_sha256"], True):
-                raise ValueError("Incomplete training receipt")
+            validate_release(saved_receipt, d)
             descriptor = os.open(pending, os.O_RDONLY | os.O_NOFOLLOW)
             try:
                 os.fsync(descriptor)
@@ -339,10 +348,11 @@ class Trainer:
                 "storage_bytes": stored_bytes(attempt), "process_reaped": True, "training_manifest_sha256": None,
                 "checkpoints": [], "activated": False})
         receipt = json.loads(safe_file(receipt_path, 8192), object_pairs_hook=object_pairs)
+        validate_release(receipt, d)
         if action == "erase":
             for name in ("output", "checkpoints"):
                 target = attempt / name
-                if target.exists():
+                if os.path.lexists(target):
                     private_directory(target)
                     stored_bytes(target)
                     shutil.rmtree(target)

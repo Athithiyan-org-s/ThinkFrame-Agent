@@ -6,7 +6,7 @@ from typing import Literal
 from uuid import UUID
 
 from explicit_consent import ExplicitConsent
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 
 SHA = r"^[0-9a-f]{64}$"
@@ -15,6 +15,13 @@ GPU = r"^(cpu|GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
 
 class Record(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+    @field_validator("process_reaped", "activated", "execution_authorized", mode="before", check_fields=False)
+    @classmethod
+    def strict_evidence(cls, value):
+        if type(value) is not bool:
+            raise ValueError("Training evidence requires a boolean")
+        return value
 
 
 class Runtime(Record):

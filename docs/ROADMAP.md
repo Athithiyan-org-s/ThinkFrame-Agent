@@ -1901,3 +1901,5 @@ AAI-06 · S6-01 · In Progress — CPU Torch 2.9.1 and Transformers 4.57.1 train
 AAI-06 · S6-02 · In Progress — Reproduced rejection of tokenizer segment IDs on a local Llama fixture. With unsupported IDs omitted, Core and the CPU Transformers server agreed on sync and streaming text, four prompt tokens and eight generated tokens. Authorization and malformed request checks passed.
 
 AAI-07 · S5-07 · In Progress — Pinned Wav2Vec2 now preserves repeated letters, leading silence and integral NumPy offsets. CPU inference on synthetic weights and one second of PCM verified both transcript and timed output. Speech accuracy on approved weights remains open.
+
+AAI-06 · S6-01 · In Progress — An isolated Unix socket supervisor ran a real CPU epoch on synthetic data, returned a resumable checkpoint and refused replay. Broker checks with local RPC fixtures rejected malformed scope, mismatched settlement digest and numeric release flags. Erasure refused stale tombstones with output still present.

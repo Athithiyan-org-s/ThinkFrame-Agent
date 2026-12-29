@@ -3,10 +3,8 @@ import asyncio
 from contextlib import suppress
 from datetime import datetime, timezone
 import hashlib
-import json
 import os
 from pathlib import Path
-import re
 import signal
 from uuid import UUID, uuid4
 
@@ -16,7 +14,7 @@ from pydantic import TypeAdapter
 from durable_worker import (DurableWorker, WorkerStore, WorkerRPC, WorkerUnavailable,
                             JobCommitted, JobFailure, JobOutcomeUnknown)
 from local_run_worker import connection
-from local_registry import unique
+from execution_json import decode_execution_json
 from training_contracts import RegisteredTraining, TrainingPreparation, TrainingReceipt, canonical
 
 
@@ -40,7 +38,7 @@ def registry(*, maintenance=False):
     digest = hashlib.sha256(raw).hexdigest()
     if len(raw) > 131072 or digest != os.getenv("THINKFRAME_TRAINING_REGISTRY_SHA256"):
         raise WorkerUnavailable("Training registry changed")
-    data = json.loads(raw, object_pairs_hook=unique)
+    data = decode_execution_json(raw)
     if not isinstance(data, dict) or set(data) != {"profiles"}:
         raise ValueError("Invalid training inventory")
     profiles = TypeAdapter(list[RegisteredTraining]).validate_python(data["profiles"])
@@ -54,7 +52,7 @@ async def response(reader):
     size = int.from_bytes(await reader.readexactly(4), "big")
     if not 1 <= size <= MAX_WIRE:
         raise ValueError("Invalid trainer response size")
-    result = json.loads(await reader.readexactly(size), object_pairs_hook=unique)
+    result = decode_execution_json(await reader.readexactly(size))
     if not isinstance(result, dict):
         raise ValueError("Invalid trainer response")
     return result
@@ -83,11 +81,11 @@ def dispatch(value, job, registered, registry_sha, *, authorized):
             "profile", "deadline", "retained_until", "decision_digest", "dispatch_authorized", "preparation"}
     if not isinstance(value, dict) or set(value) != keys or value["schema"] != "thinkframe.training-dispatch.v1":
         raise ValueError("Invalid training dispatch")
-    if (value["job_id"], value["workspace_id"], value["actor_id"], value["fence"]) != (
+    if type(value["fence"]) is not int or (value["job_id"], value["workspace_id"], value["actor_id"], value["fence"]) != (
             str(job.id), str(job.workspace_id), str(job.actor_id), job.fence):
         raise ValueError("Training worker fence changed")
     profile = next((p for p in registered if p.sha256 == value["profile_sha256"]), None)
-    if (profile is None or profile.profile.model_dump(mode="json") != value["profile"]
+    if (profile is None or canonical(profile.profile.model_dump(mode="json")) != canonical(value["profile"])
             or value["registry_sha256"] != registry_sha or value["dispatch_authorized"] is not authorized
             or datetime.fromisoformat(value["deadline"]) != job.deadline
             or datetime.fromisoformat(profile.profile.expires_at) < job.deadline):
@@ -122,14 +120,15 @@ def receipt(value, d):
 
 async def settle(rpc, d, value):
     value = receipt(value, d)
-    result = json.loads(await rpc("settle_training_receipt", {
+    result = decode_execution_json(await rpc("settle_training_receipt", {
         "p_id": d["job_id"], "p_fence": d["fence"], "p_receipt": value,
     }))
     if (not isinstance(result, dict) or result.get("id") != d["job_id"]
             or type(result.get("fence")) is not int or result["fence"] != d["fence"]
             or result.get("state") not in ("succeeded", "failed", "cancelled")
-            or not isinstance(result.get("receipt_digest"), str)
-            or not re.fullmatch(r"[a-f0-9]{64}", result["receipt_digest"])):
+            or type(result.get("reused")) is not bool
+            or result["state"] != "cancelled" and (result["state"] == "succeeded") != (value["outcome"] == "succeeded")
+            or result.get("receipt_digest") != hashlib.sha256(canonical(value)).hexdigest()):
         raise WorkerUnavailable("Training settlement outcome unknown")
 
 
@@ -143,7 +142,7 @@ class Store(WorkerStore):
         if loop.time() - self.last_reconciliation < 10:
             return
         self.last_reconciliation = loop.time()
-        rows = json.loads(await self._rpc("training_reconciliation", {
+        rows = decode_execution_json(await self._rpc("training_reconciliation", {
             "p_registry": sha, "p_profiles": [p.sha256 for p in profiles],
         }))
         if not isinstance(rows, list) or len(rows) > 16:
@@ -152,31 +151,38 @@ class Store(WorkerStore):
             try:
                 d = row["dispatch"]
                 profile = next((p for p in profiles if p.sha256 == d["profile_sha256"]), None)
-                if (profile is None or profile.profile.model_dump(mode="json") != d["profile"]
+                if (profile is None or canonical(profile.profile.model_dump(mode="json")) != canonical(d["profile"])
+                        or type(row["erase"]) is not bool or type(row["release_unconfirmed"]) is not bool
+                        or type(row["fence"]) is not int or type(d["fence"]) is not int
+                        or d["dispatch_authorized"] is not True
+                        or any(row[key] != d[key] for key in ("actor_id", "workspace_id", "profile_sha256",
+                                                              "registry_sha256", "decision_digest"))
                         or d["registry_sha256"] != sha or d["job_id"] != row["id"] or d["fence"] != row["fence"]
                         or (str(profile.profile.workspace_id), str(profile.profile.actor_id)) != (d["workspace_id"], d["actor_id"])):
                     raise ValueError("Training recovery identity changed")
                 preparation(d["preparation"], {**d, "dispatch_authorized": False, "preparation": None})
                 observed = await exchange({"action": "receipt", "dispatch": d})
                 erased_receipt = {"erased": True, "job_id": d["job_id"], "fence": d["fence"]}
-                if observed == erased_receipt and row["erase"] and not row["release_unconfirmed"]:
-                    accepted = json.loads(await self._rpc("erase_training_receipt", {
+                if canonical(observed) == canonical(erased_receipt) and row["erase"] and not row["release_unconfirmed"]:
+                    accepted = decode_execution_json(await self._rpc("erase_training_receipt", {
                         "p_id": d["job_id"], "p_fence": d["fence"], "p_decision": d["decision_digest"],
                     }))
                     if accepted is not True:
                         raise WorkerUnavailable("Training erasure not confirmed")
                     continue
-                if "receipt" not in observed:
+                if set(observed) != {"receipt"}:
                     continue
                 if row["release_unconfirmed"]:
                     await settle(self._rpc, d, observed["receipt"])
+                    # Re-read the durable release state before erasing evidence.
+                    continue
                 else:
                     receipt(observed["receipt"], d)
                 if row["erase"]:
                     erased = await exchange({"action": "erase", "dispatch": d}, seconds=15)
-                    if erased != {"erased": True, "job_id": d["job_id"], "fence": d["fence"]}:
+                    if canonical(erased) != canonical(erased_receipt):
                         raise ValueError("Training erasure receipt changed")
-                    accepted = json.loads(await self._rpc("erase_training_receipt", {
+                    accepted = decode_execution_json(await self._rpc("erase_training_receipt", {
                         "p_id": d["job_id"], "p_fence": d["fence"], "p_decision": d["decision_digest"],
                     }))
                     if accepted is not True:
@@ -219,7 +225,7 @@ def handler(rpc, worker):
         binding = WorkerStore.binding(job, worker)
         try:
             sha, profiles = registry()
-            preview = dispatch(json.loads(await rpc("training_context", {**binding, "p_dispatch": False})),
+            preview = dispatch(decode_execution_json(await rpc("training_context", {**binding, "p_dispatch": False})),
                                job, profiles, sha, authorized=False)
             prepared = await exchange({"action": "prepare", "dispatch": preview})
             if set(prepared) != {"preparation"}:
@@ -228,14 +234,14 @@ def handler(rpc, worker):
             # The supervisor has already persisted the exact preview. SQL
             # binds that receipt before authorizing any child process launch.
             dispatch_requested = True
-            authorized = dispatch(json.loads(await rpc("training_context", {
+            authorized = dispatch(decode_execution_json(await rpc("training_context", {
                 **binding, "p_dispatch": True, "p_preparation": proof})),
                                   job, profiles, sha, authorized=True)
             if {**preview, "dispatch_authorized": True, "preparation": proof} != authorized:
                 raise JobOutcomeUnknown()
             remaining = (job.deadline - datetime.now(timezone.utc)).total_seconds()
             result = await exchange({"action": "run", "dispatch": authorized}, seconds=max(0.01, remaining))
-            if "receipt" not in result:
+            if set(result) != {"receipt"}:
                 raise JobOutcomeUnknown()
             await settle(rpc, authorized, result["receipt"])
         except JobOutcomeUnknown:
