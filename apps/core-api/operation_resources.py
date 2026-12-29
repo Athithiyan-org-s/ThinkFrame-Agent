@@ -3,12 +3,11 @@ import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from hashlib import sha256
-import json
 import logging
-import re
 import time
 
-from durable_worker import JobOutcomeUnknown, WorkerUnavailable
+from durable_worker import JobOutcomeUnknown, WorkerUnavailable, resource_digest
+from execution_json import decode_execution_json
 
 
 @dataclass
@@ -26,7 +25,7 @@ class Observation:
 
 
 @asynccontextmanager
-async def observe_operation(rpc, binding, node, raw):
+async def observe_operation(rpc, binding, node, raw, job):
     observation = Observation()
     started = time.monotonic()
     outcome = "succeeded"
@@ -54,26 +53,36 @@ async def observe_operation(rpc, binding, node, raw):
             "p_elapsed_ms": elapsed, "p_outcome": outcome,
             "p_response_received": observation.response_received,
         }
-        await _record_receipt(rpc, payload)
+        await _record_receipt(rpc, payload, job)
 
 
-async def _record_receipt(rpc, payload):
+def _operation_digest(payload, job):
+    return resource_digest(
+        job, payload["p_worker"], "thinkframe.workflow-resource.v1",
+        **{key: payload["p_" + key] for key in (
+            "node", "tool", "input_digest", "elapsed_ms", "outcome", "response_received",
+        )},
+    )
+
+
+async def _record_receipt(rpc, payload, job):
     logger = logging.getLogger(__name__)
     # Reconciliation checks for the exact immutable receipt under the
     # database lock before handing a missing receipt to the fenced writer.
     for operation in ("record_workflow_operation_usage", "reconcile_workflow_operation_usage"):
         try:
             async with asyncio.timeout(2):
-                receipt = json.loads(await rpc(operation, payload))
+                receipt = decode_execution_json(await rpc(operation, payload))
             if (not isinstance(receipt, dict)
                     or receipt.get("job_id") != str(payload["p_id"])
                     or receipt.get("node") != payload["p_node"]
                     or type(receipt.get("fence")) is not int
                     or receipt["fence"] != payload["p_fence"]
                     or receipt.get("state") not in {"recorded", "already_recorded", "stale"}
-                    or (receipt.get("state") != "stale" and (
-                        not isinstance(receipt.get("receipt_digest"), str)
-                        or not re.fullmatch(r"[a-f0-9]{64}", receipt["receipt_digest"])))):
+                    or set(receipt) != ({"job_id", "node", "fence", "state"} |
+                        (set() if receipt["state"] == "stale" else {"receipt_digest"}))
+                    or (receipt["state"] != "stale" and
+                        receipt["receipt_digest"] != _operation_digest(payload, job))):
                 raise WorkerUnavailable("Invalid operation resource receipt")
         except (WorkerUnavailable, ValueError, TypeError, RecursionError, TimeoutError):
             continue

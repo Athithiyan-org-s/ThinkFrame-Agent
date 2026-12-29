@@ -1,7 +1,7 @@
 """Independent privileged worker. No provider credentials or outbound tools."""
 import asyncio
 import base64
-import json
+from execution_json import decode_execution_json
 import os
 import re
 import signal
@@ -44,7 +44,7 @@ def connection():
         if not 1<=len(key)<=8192 or not re.fullmatch(r"[A-Za-z0-9_.-]+",key):
             raise ValueError
         _,payload,_=key.split(".")
-        claims=json.loads(base64.urlsafe_b64decode(payload+"="*(-len(payload)%4)))
+        claims=decode_execution_json(base64.urlsafe_b64decode(payload+"="*(-len(payload)%4)))
         if not isinstance(claims,dict) or claims.get("role")!="service_role":
             raise ValueError
     except Exception:
@@ -58,7 +58,7 @@ async def schedule_loop(rpc,stop):
     while not stop.is_set():
         try:
             for _ in range(5):
-                status=json.loads(await rpc("dispatch_due_workflow_schedule",{}))
+                status=decode_execution_json(await rpc("dispatch_due_workflow_schedule",{}))
                 if status=="IDLE":
                     break
                 if status not in {"QUEUED","REVOKED","EXPIRED","CAPACITY_SKIPPED"}:
@@ -79,7 +79,7 @@ async def graph_advance_loop(rpc,stop):
     from durable_worker import WorkerUnavailable
     while not stop.is_set():
         try:
-            queued=json.loads(await rpc("enqueue_pending_graph_advances",{
+            queued=decode_execution_json(await rpc("enqueue_pending_graph_advances",{
                 "p_tools_enabled":tools_enabled()}))
             if type(queued) is not int or not 0<=queued<=100:
                 raise WorkerUnavailable("Invalid graph advancement enqueue count")

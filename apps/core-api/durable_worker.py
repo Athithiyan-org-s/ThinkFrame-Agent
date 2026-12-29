@@ -1,6 +1,7 @@
 """PostgreSQL-authoritative durable worker engine; no production startup hook."""
 import asyncio
 import logging
+from hashlib import sha256
 from time import monotonic
 import json
 import re
@@ -11,7 +12,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 import httpx
-from execution_json import checked_command, InvalidExecutionJSON
+from execution_json import checked_command, decode_execution_json, InvalidExecutionJSON
 from worker_observability import WorkerMetrics, metrics_listener
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -93,6 +94,18 @@ class WorkerRPC:
             raise WorkerUnavailable("Worker RPC outcome unknown") from None
 
 
+def resource_digest(job: DurableJob, worker: str, schema: str, **details) -> str:
+    # These receipt fields are ASCII identifiers, integers or booleans.
+    # PostgreSQL jsonb::text orders keys by byte length, then byte value.
+    fields = {
+        "schema": schema, "job_id": str(job.id), "workspace_id": str(job.workspace_id),
+        "actor_id": str(job.actor_id), "attempt": job.attempt, "worker_id": worker,
+        "fence": job.fence, **details,
+    }
+    ordered = {key: fields[key] for key in sorted(fields, key=lambda key: (len(key), key))}
+    return sha256(json.dumps(ordered, separators=(", ", ": ")).encode("ascii")).hexdigest()
+
+
 class WorkerStore:
     def __init__(self, rpc: Rpc):
         self._rpc = rpc
@@ -163,19 +176,30 @@ class WorkerStore:
         for operation in ("record_job_resource_usage", "reconcile_job_resource_usage"):
             try:
                 async with asyncio.timeout(2):
-                    value = json.loads(await self._rpc(operation, payload))
+                    value = decode_execution_json(await self._rpc(operation, payload))
                 if (not isinstance(value, dict) or value.get("job_id") != str(job.id)
                         or type(value.get("fence")) is not int or value["fence"] != job.fence
                         or value.get("state") not in ("recorded", "already_recorded", "stale")):
                     raise ValueError("Invalid resource receipt identity")
+                expected = {"job_id", "fence", "state"}
+                if value["state"] != "stale":
+                    expected.add("receipt_digest")
+                if set(value) != expected:
+                    raise ValueError("Invalid resource receipt fields")
                 if value["state"] == "stale":
                     return False
                 if (not isinstance(value.get("receipt_digest"), str)
                         or not re.fullmatch(r"[a-f0-9]{64}", value["receipt_digest"])):
                     raise ValueError("Invalid resource receipt digest")
-                return True
             except (WorkerUnavailable, TimeoutError, ValueError, TypeError, RecursionError):
                 continue
+            # A conflicting immutable receipt cannot be repaired by re-recording.
+            if value["receipt_digest"] != resource_digest(
+                job, str(worker), "thinkframe.worker-duration.v1",
+                kind=job.kind, worker_elapsed_ms=elapsed_ms,
+            ):
+                raise WorkerUnavailable("Conflicting resource receipt")
+            return True
         raise WorkerUnavailable("Resource receipt outcome unknown")
 
 

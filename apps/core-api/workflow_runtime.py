@@ -248,7 +248,7 @@ def make_workflow_handler(rpc,store,worker_id,*,allow_media_render=False):
                 await authorize(job.workspace_id)
                 return result
             if node.tool=="knowledge_search":
-                async with observe_operation(rpc,binding,node,raw) as observation:
+                async with observe_operation(rpc,binding,node,raw,job) as observation:
                     try:
                         await authorize(job.workspace_id)
                         payload=decode_execution_json(raw)
@@ -264,7 +264,7 @@ def make_workflow_handler(rpc,store,worker_id,*,allow_media_render=False):
                         raise JobFailure("KNOWLEDGE_SEARCH_UNAVAILABLE",retryable=True) from None
             if not tools_enabled():
                 raise JobFailure("TOOL_DISABLED")
-            async with observe_operation(rpc,binding,node,raw) as observation:
+            async with observe_operation(rpc,binding,node,raw,job) as observation:
                 try:
                     result = await registry.execute(ToolRequest(
                         invocation_id=uuid5(job.id,node.id),workspace_id=job.workspace_id,
