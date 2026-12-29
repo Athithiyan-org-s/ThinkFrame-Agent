@@ -1,46 +1,135 @@
 import SwiftUI
 
-struct UserProviderPolicyState {
-    var defaultMode: String = "free_local"
-    var paidEnabled: Bool = false
-    var explicitConsent: Bool = false
-    var dailyLimitUsd: String = "0"
-    var monthlyLimitUsd: String = "0"
+struct PersonalProviders: Sendable {
+    struct Model: Decodable, Identifiable, Sendable {
+        let provider_key, model_id: String
+        let maximum_cost_usd: Double?
+        var id: String { provider_key + "/" + model_id }
+    }
+    struct Key: Decodable, Identifiable, Sendable {
+        let id: UUID
+        let provider_key, label, secret_last4: String
+        let requires_reentry: Bool
+    }
+    struct Receipt: Decodable, Identifiable, Sendable {
+        let id: UUID
+        let provider_key, model_id, settlement_status: String
+        let estimated_cost_usd: Double
+    }
+    struct Policy: Decodable, Sendable {
+        let default_mode: String
+        let paid_enabled: Bool
+        let daily_spend_limit_usd, monthly_spend_limit_usd: Double?
+    }
+    struct Models: Decodable { let models: [Model] }
+    struct Usage: Decodable { let receipts: [Receipt] }
+    struct Keys: Decodable { let credentials: [Key] }
+    struct Settings: Decodable { let policy: Policy }
+    let settings: Policy
+    let keys: [Key]
+    let receipts: [Receipt]
+    let models: [Model]
 }
 
 struct ProviderPolicyView: View {
-    @State private var policy = UserProviderPolicyState()
-    @State private var providerKey: String = "openai"
-    @State private var keyLabel: String = ""
-    @State private var apiKey: String = ""
+    let api: NativeAPI
+    let workspace: UUID
+    @State private var report: PersonalProviders?
+    @State private var paid = false
+    @State private var consent = false
+    @State private var daily = "0"
+    @State private var monthly = "0"
+    @State private var provider = "openai"
+    @State private var label = ""
+    @State private var key = ""
+    @State private var prompt = ""
+    @State private var answer = ""
+    @State private var notice = ""
+    @State private var busy = false
+    @State private var selection: PersonalProviders.Model?
 
-    let onSavePolicy: (UserProviderPolicyState) -> Void
-    let onSaveByok: (_ providerKey: String, _ label: String, _ apiKey: String, _ isPaid: Bool) -> Void
+    @MainActor private func run(_ action: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await action()
+                notice = "Updated"
+            } catch {
+                notice = "Request unavailable. Review receipts before retrying."
+            }
+            do {
+                let value = try await api.personalProviders()
+                report = value
+                paid = value.settings.paid_enabled
+                daily = String(value.settings.daily_spend_limit_usd ?? 0)
+                monthly = String(value.settings.monthly_spend_limit_usd ?? 0)
+                consent = false
+            } catch { notice = "Unable to refresh personal provider settings." }
+        }
+    }
 
     var body: some View {
         Form {
-            Section("Personal AI Providers") {
-                Text("Free and local execution is enabled by default. Paid providers require explicit consent and hard limits.")
-                    .font(.footnote)
-                Toggle("Enable Optional Paid Providers", isOn: $policy.paidEnabled)
-                Toggle("Explicit Authorization Consent", isOn: $policy.explicitConsent)
-                TextField("Daily Spend Limit (USD)", text: $policy.dailyLimitUsd)
-                TextField("Monthly Spend Limit (USD)", text: $policy.monthlyLimitUsd)
-                Button("Save Provider Policy") {
-                    onSavePolicy(policy)
+            Section("Personal AI providers") {
+                Text(notice)
+                Button("Refresh") { run {} }
+                Toggle("Enable optional paid providers", isOn: $paid)
+                Toggle("I authorize paid requests within these limits", isOn: $consent)
+                TextField("Daily USD limit", text: $daily)
+                TextField("Monthly USD limit", text: $monthly)
+                Button("Save policy") {
+                    run {
+                        try await api.saveProviderPolicy(defaultMode: report?.settings.default_mode ?? "free_local",
+                            paidEnabled: paid, explicitConsent: consent,
+                            dailyLimitUsd: Double(daily) ?? 0, monthlyLimitUsd: Double(monthly) ?? 0)
+                    }
+                }.disabled(report == nil || (paid && !consent))
+            }
+            Section("Personal paid keys") {
+                Picker("Provider", selection: $provider) {
+                    ForEach(["openai","anthropic","gemini","openrouter","compatible"], id: \.self) { Text($0) }
+                }
+                TextField("Key label", text: $label)
+                SecureField("API key", text: $key)
+                Button("Save key") {
+                    run {
+                        try await api.savePersonalByok(providerKey: provider, label: label, apiKey: key, isPaid: true)
+                        key = ""
+                    }
+                }.disabled(key.isEmpty)
+                ForEach(report?.keys ?? []) { item in
+                    Text(item.provider_key + " · " + item.label + " · ****" + item.secret_last4)
+                    if item.requires_reentry { Text("Re-enter this key") }
+                    Button("Revoke", role: .destructive) { run { try await api.revokePersonalKey(item.id) } }
                 }
             }
-
-            Section("Personal BYOK") {
-                TextField("Provider (openai, anthropic, gemini, openrouter)", text: $providerKey)
-                TextField("Key Label", text: $keyLabel)
-                SecureField("API Key", text: $apiKey)
-                Button("Save Personal BYOK") {
-                    onSaveByok(providerKey, keyLabel, apiKey, policy.paidEnabled)
-                    apiKey = ""
+            Section("One-message chat") {
+                TextField("Message", text: $prompt)
+                ForEach(report?.models ?? []) { model in
+                    Button(model.id) { selection = model }
+                        .disabled(prompt.isEmpty || (model.maximum_cost_usd != nil && !paid))
                 }
-                .disabled(apiKey.isEmpty)
+                Text(answer).textSelection(.enabled)
             }
+            Section("Recent receipts") {
+                ForEach(report?.receipts ?? []) { item in
+                    Text(item.provider_key + " · " + item.model_id + " · " + item.settlement_status + " $" + String(item.estimated_cost_usd))
+                }
+            }
+        }
+        .disabled(busy)
+        .onAppear { run {} }
+        .alert(item: $selection) { model in
+            Alert(title: Text("Send to " + model.id + "?"),
+                  message: Text(model.maximum_cost_usd.map { "Reserve up to $" + String($0) + " using your key." } ?? "Free local execution"),
+                  primaryButton: .default(Text("Send")) {
+                      run {
+                          answer = ""
+                          answer = try await api.personalChat(model, workspace: workspace, prompt: prompt)
+                      }
+                  }, secondaryButton: .cancel())
         }
     }
 }

@@ -1686,6 +1686,36 @@ actor NativeAPI {
         guard current != nil, let scope = unlockedDraft, scope.workspace == workspace else { throw APIError.denied }
         try DeviceDraftStore.clear(scope: scope)
     }
+    func personalProviders() async throws -> PersonalProviders {
+        func read<T: Decodable>(_ route: String, _ type: T.Type) async throws -> T {
+            let url = try endpoint("ThinkFrameAPIOrigin", path: "/v1/providers/" + route)
+            let data = try await request(url, bearer: access())
+            return try JSONDecoder().decode(type, from: data)
+        }
+        let policy = try await read("policy", PersonalProviders.Settings.self)
+        let keys = try await read("byok", PersonalProviders.Keys.self)
+        let usage = try await read("usage", PersonalProviders.Usage.self)
+        let models = try await read("models", PersonalProviders.Models.self)
+        return PersonalProviders(settings: policy.policy, keys: keys.credentials,
+                                 receipts: usage.receipts, models: models.models)
+    }
+
+    func revokePersonalKey(_ id: UUID) async throws {
+        let url = try endpoint("ThinkFrameAPIOrigin", path: "/v1/providers/byok/" + id.uuidString)
+        _ = try await request(url, method: "DELETE", bearer: access())
+    }
+
+    func personalChat(_ model: PersonalProviders.Model, workspace: UUID, prompt: String) async throws -> String {
+        let url = try endpoint("ThinkFrameAPIOrigin", path: "/v1/providers/chat")
+        var body: [String: Any] = ["workspace_id": workspace.uuidString, "request_id": UUID().uuidString,
+            "provider_key": model.provider_key, "model_id": model.model_id,
+            "messages": [["role": "user", "content": prompt]], "paid_consent": model.maximum_cost_usd != nil]
+        if let cost = model.maximum_cost_usd { body["maximum_cost_usd"] = cost }
+        let data = try await request(url, method: "POST", bearer: access(), body: body)
+        struct Reply: Decodable { let content: String }
+        return try JSONDecoder().decode(Reply.self, from: data).content
+    }
+
     func saveProviderPolicy(
         defaultMode: String,
         paidEnabled: Bool,
@@ -1701,6 +1731,8 @@ actor NativeAPI {
             "allow_fallback_to_paid": false,
             "daily_spend_limit_usd": dailyLimitUsd,
             "monthly_spend_limit_usd": monthlyLimitUsd,
+            "allowed_providers": ["local_llama_cpp", "gemini_free"] + (paidEnabled ?
+                ["openai", "anthropic", "openrouter", "gemini", "compatible"] : []),
         ]
         _ = try await request(url, method: "PUT", bearer: access(), body: body)
     }
