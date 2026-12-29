@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
+import httpx
 import ctypes
 import hashlib
 import json
@@ -62,9 +64,11 @@ def _approved_model_dirs() -> list[Path]:
 
 
 def _llama_executable(name: str) -> Path | None:
+    if os.name != "nt":
+        name = name.removesuffix(".exe")
     bin_dir = Path(os.getenv("THINKFRAME_LLAMA_BIN_DIR", _DEFAULT_LLAMA_BIN_DIR))
     candidate = bin_dir / name
-    if candidate.exists():
+    if candidate.is_file() and os.access(candidate, os.X_OK):
         return candidate
     found = shutil.which(name)
     return Path(found) if found else None
@@ -223,11 +227,76 @@ def _ram_telemetry() -> dict[str, Any]:
             "available_mib": stat.ullAvailPhys // (1024 * 1024),
             "used_pct": stat.dwMemoryLoad,
         }
-    return {"total_mib": None, "available_mib": None, "used_pct": None}
+    try:
+        memory = {line.split(":")[0]: int(line.split()[1]) * 1024 for line in
+                  Path("/proc/meminfo").read_text().splitlines() if line.startswith(("MemTotal:", "MemAvailable:"))}
+        total, free = memory["MemTotal"], memory["MemAvailable"]
+        group = Path("/sys/fs/cgroup")
+        if (group / "memory.max").is_file():
+            maximum = (group / "memory.max").read_text().strip()
+            if maximum.isdecimal():
+                total = min(total, int(maximum))
+                free = min(free, max(0, int(maximum) - int((group / "memory.current").read_text())))
+        return {"total_mib": total // 1048576, "available_mib": free // 1048576,
+                "used_pct": round(100 * (total - free) / total, 1)}
+    except (OSError, KeyError, IndexError, ValueError, ZeroDivisionError):
+        return {"total_mib": None, "available_mib": None, "used_pct": None}
 
 
 _LLAMA_SERVER_PROC: asyncio.subprocess.Process | None = None
 _LLAMA_SERVER_MODEL: str | None = None
+
+
+_LLAMA_LOCK = asyncio.Lock()
+_LLAMA_PORT: int | None = None
+
+
+def local_server_port() -> int:
+    if _LLAMA_SERVER_PROC and _LLAMA_SERVER_PROC.returncode is None and _LLAMA_PORT:
+        return _LLAMA_PORT
+    return int(os.getenv("LLAMA_SERVER_PORT", "18088"))
+
+
+async def _stop_server():
+    global _LLAMA_SERVER_PROC, _LLAMA_SERVER_MODEL, _LLAMA_PORT
+    proc = _LLAMA_SERVER_PROC
+    if proc and proc.returncode is None:
+        try:
+            proc.terminate()
+            await asyncio.wait_for(proc.wait(), timeout=5)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+        except ProcessLookupError:
+            await proc.wait()
+    _LLAMA_SERVER_PROC = _LLAMA_SERVER_MODEL = _LLAMA_PORT = None
+
+
+@asynccontextmanager
+async def _model_lifespan(app):
+    try:
+        yield
+    finally:
+        async with _LLAMA_LOCK:
+            await _stop_server()
+
+
+async def _await_model(proc, port, alias):
+    async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
+        async with asyncio.timeout(120):
+            while proc.returncode is None:
+                try:
+                    result = await client.get(f"http://127.0.0.1:{port}/v1/models")
+                    if result.status_code == 200 and any(
+                        row.get("id") == alias for row in result.json().get("data", [])
+                    ):
+                        health = await client.get(f"http://127.0.0.1:{port}/health")
+                        if health.status_code == 200 and proc.returncode is None:
+                            return
+                except (httpx.HTTPError, ValueError):
+                    pass
+                await asyncio.sleep(0.5)
+    raise HTTPException(503, "Local server exited during startup")
 
 
 class LocalModelLoadRequest(BaseModel):
@@ -304,6 +373,8 @@ def _scan_gguf_files() -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     for base in _approved_model_dirs():
         for path in sorted(base.rglob("*.gguf")):
+            if not path.is_file() or not path.resolve().is_relative_to(base):
+                continue
             rel = path.relative_to(base).as_posix()
             size_bytes = path.stat().st_size
             results.append(
@@ -322,15 +393,23 @@ def _scan_gguf_files() -> list[dict[str, Any]]:
 def _resolve_approved_gguf(filename: str) -> Path:
     if not filename or ".." in filename or "/" in filename or "\\" in filename:
         raise HTTPException(400, "Invalid model filename")
-    for base in _approved_model_dirs():
-        for path in base.rglob("*.gguf"):
-            if path.name == filename and path.resolve().is_relative_to(base):
-                return path.resolve()
+    if "mmproj" in filename.lower():
+        raise HTTPException(400, "A projector cannot be loaded as a language model")
+    matches = {path.resolve() for base in _approved_model_dirs() for path in base.rglob("*.gguf")
+               if path.name == filename and path.is_file() and path.resolve().is_relative_to(base)}
+    if len(matches) > 1:
+        raise HTTPException(409, "Ambiguous approved model filename")
+    if matches:
+        path = matches.pop()
+        with path.open("rb") as model:
+            if model.read(4) != b"GGUF":
+                raise HTTPException(400, "Invalid GGUF file")
+        return path
     raise HTTPException(404, f"Approved GGUF file not found: {filename}")
 
 
 def install_admin_routes(app: FastAPI, identity) -> None:
-    router = APIRouter(prefix="/v1/admin", tags=["admin"], route_class=app.router.route_class)
+    router = APIRouter(prefix="/v1/admin", tags=["admin"], route_class=app.router.route_class, lifespan=_model_lifespan)
 
     @router.get("/capabilities")
     async def get_capabilities(actor: UUID = Depends(identity)):
@@ -460,86 +539,74 @@ def install_admin_routes(app: FastAPI, identity) -> None:
 
     @router.post("/local-models/load")
     async def load_local_model(body: LocalModelLoadRequest, actor: UUID = Depends(identity)):
-        global _LLAMA_SERVER_PROC, _LLAMA_SERVER_MODEL
         caller = await _require_admin(actor, "models.manage")
+        async with _LLAMA_LOCK:
+            return await _load_server(body, caller)
+
+    async def _load_server(body, caller):
+        global _LLAMA_SERVER_PROC, _LLAMA_SERVER_MODEL, _LLAMA_PORT
         model_path = _resolve_approved_gguf(body.filename)
         exe = _llama_executable("llama-server.exe")
         if not exe:
-            raise HTTPException(503, "llama-server.exe not found")
-
-        if _LLAMA_SERVER_PROC is not None and _LLAMA_SERVER_PROC.returncode is None:
-            _LLAMA_SERVER_PROC.terminate()
-            try:
-                await asyncio.wait_for(_LLAMA_SERVER_PROC.wait(), timeout=5.0)
-            except asyncio.TimeoutError:
-                _LLAMA_SERVER_PROC.kill()
-                await _LLAMA_SERVER_PROC.wait()
-            _LLAMA_SERVER_PROC = None
-            _LLAMA_SERVER_MODEL = None
-
+            raise HTTPException(503, "llama-server unavailable")
+        if _LLAMA_SERVER_PROC and _LLAMA_SERVER_PROC.returncode is None:
+            raise HTTPException(409, "Unload the active model before starting another")
         gpu = _gpu_telemetry()
         vram_avail = gpu["gpus"][0]["vram_free_mib"] if gpu["gpus"] else 0
         est_mib = int((model_path.stat().st_size / (1024**2)) * 1.08) + int((body.context_length / 2048) * 256)
         if vram_avail < est_mib:
             raise HTTPException(409, f"Insufficient VRAM ({vram_avail} MiB < {est_mib} MiB required)")
 
-        _LLAMA_SERVER_PROC = await asyncio.create_subprocess_exec(
-            str(exe),
-            "-m",
-            str(model_path),
-            "-ngl",
-            str(body.n_gpu_layers),
-            "-c",
-            str(body.context_length),
-            "--port",
-            str(body.port),
-            "--host",
-            "127.0.0.1",
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        _LLAMA_SERVER_MODEL = body.filename
+        alias = "local-" + secrets.token_hex(12)
         conn = await _db_conn()
         try:
+            _LLAMA_SERVER_PROC = await asyncio.create_subprocess_exec(
+                str(exe), "-m", str(model_path), "-ngl", str(body.n_gpu_layers),
+                "-c", str(body.context_length), "--port", str(body.port),
+                "--host", "127.0.0.1", "--alias", alias,
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            )
+            await _await_model(_LLAMA_SERVER_PROC, body.port, alias)
+            result = {"filename": body.filename, "port": body.port, "pid": _LLAMA_SERVER_PROC.pid}
             await conn.execute(
                 "insert into public.audit_events (actor_user_id, event_type, metadata) values ($1, 'admin.local_model_loaded', $2::jsonb)",
-                caller.user_id,
-                json.dumps({"filename": body.filename, "port": body.port, "pid": _LLAMA_SERVER_PROC.pid}),
+                caller.user_id, json.dumps(result),
             )
+            _LLAMA_SERVER_MODEL = body.filename
+            _LLAMA_PORT = body.port
+            return {"loaded": True, **result}
+        except TimeoutError:
+            await _stop_server()
+            raise HTTPException(504, "Local model startup timed out") from None
+        except BaseException:
+            await _stop_server()
+            raise
         finally:
             await conn.close()
-        return {"loaded": True, "filename": body.filename, "pid": _LLAMA_SERVER_PROC.pid, "port": body.port}
 
     @router.post("/local-models/unload")
     async def unload_local_model(actor: UUID = Depends(identity)):
-        global _LLAMA_SERVER_PROC, _LLAMA_SERVER_MODEL
         caller = await _require_admin(actor, "models.manage")
-        unloaded_model = _LLAMA_SERVER_MODEL
-        if _LLAMA_SERVER_PROC is not None and _LLAMA_SERVER_PROC.returncode is None:
-            _LLAMA_SERVER_PROC.terminate()
+        async with _LLAMA_LOCK:
+            unloaded_model = _LLAMA_SERVER_MODEL
+            if unloaded_model is None:
+                raise HTTPException(409, "No managed model loaded in this service")
+            conn = await _db_conn()
             try:
-                await asyncio.wait_for(_LLAMA_SERVER_PROC.wait(), timeout=5.0)
-            except asyncio.TimeoutError:
-                _LLAMA_SERVER_PROC.kill()
-                await _LLAMA_SERVER_PROC.wait()
-        _LLAMA_SERVER_PROC = None
-        _LLAMA_SERVER_MODEL = None
-        conn = await _db_conn()
-        try:
-            await conn.execute(
-                "insert into public.audit_events (actor_user_id, event_type, metadata) values ($1, 'admin.local_model_unloaded', $2::jsonb)",
-                caller.user_id,
-                json.dumps({"filename": unloaded_model}),
-            )
-        finally:
-            await conn.close()
-        return {"unloaded": True, "filename": unloaded_model}
+                await _stop_server()
+                await conn.execute(
+                    "insert into public.audit_events (actor_user_id, event_type, metadata) values ($1, 'admin.local_model_unloaded', $2::jsonb)",
+                    caller.user_id, json.dumps({"filename": unloaded_model}),
+                )
+            finally:
+                await conn.close()
+            return {"unloaded": True, "filename": unloaded_model}
 
     @router.post("/local-models/infer")
     async def run_local_model_inference(body: LocalModelInferRequest, actor: UUID = Depends(identity)):
         await _require_admin(actor, "models.manage")
         model_path = _resolve_approved_gguf(body.filename)
-        exe = _llama_executable("llama-completion.exe")
+        exe = _llama_executable("llama-completion.exe") or _llama_executable("llama-cli.exe")
         if not exe:
             raise HTTPException(503, "llama-completion.exe not found")
 
@@ -575,7 +642,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
 
         elapsed_ms = round((time.monotonic() - t0) * 1000, 1)
         if proc.returncode != 0:
-            raise HTTPException(500, f"llama.cpp exited with code {proc.returncode}: {stderr.decode(errors='replace')[-400:]}")
+            raise HTTPException(500, f"llama.cpp exited with code {proc.returncode}")
         return {
             "model": body.filename,
             "output": stdout.decode(errors="replace").strip(),

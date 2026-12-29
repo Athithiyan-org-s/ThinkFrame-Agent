@@ -3460,3 +3460,5 @@ Phase 20 · S2-02 · In Progress — in-memory Admin sign-in, TOTP challenge, ex
 Phase 20 · AAI-07 · In Progress — Admin intake cancellation, cooperative job cancellation, audit events and scoped operational metadata. Owner validation pending.
 
 Phase 20 · S8-01 · In Progress — pause new workload admission during maintenance and draining, expose pending counts and audit flag edits. Migration pending. Owner validation pending.
+
+Phase 20 · S7-04 · In Progress — serialized model lifecycle, approved GGUF resolution, Linux memory telemetry and active port routing. Owner validation pending.

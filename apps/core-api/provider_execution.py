@@ -15,7 +15,7 @@ from uuid import UUID
 import httpx
 from fastapi import HTTPException
 
-from admin_control_api import _db_conn
+from admin_control_api import _db_conn, local_server_port
 from admin_ssrf import SSRFBlockedError, resolve_and_pin_url
 
 
@@ -132,7 +132,7 @@ async def discover_available_models(user_id: UUID) -> list[dict[str, Any]]:
     models = []
     try:
         async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
-            response = await client.get(f"http://127.0.0.1:{int(os.getenv('LLAMA_SERVER_PORT', '18088'))}/health")
+            response = await client.get(f"http://127.0.0.1:{local_server_port()}/health")
             if response.status_code == 200:
                 models.append({"provider_key": "local_llama_cpp", "model_id": "local",
                                "tier": "free_local", "capabilities": ["chat"]})
@@ -204,7 +204,7 @@ async def execute_provider_chat(
             await provider_admission(conn, user_id, workspace_id)
         finally:
             await conn.close()
-        port = int(os.getenv("LLAMA_SERVER_PORT", "18088"))
+        port = local_server_port()
         url = f"http://127.0.0.1:{port}/v1/chat/completions"
         async with httpx.AsyncClient(timeout=httpx.Timeout(60.0), trust_env=False) as client:
             resp = await client.post(
