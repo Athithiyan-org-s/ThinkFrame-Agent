@@ -19,6 +19,10 @@ fun LocalSynthesis(api:NativeApi,workspace:String,rows:List<GeminiRun>,enabled:B
     var saved by remember{mutableStateOf(false)}
     var notice by remember{mutableStateOf("")}
     Text("Synthesize on the workspace server’s local model. Approved excerpts remain in local history if the original is removed.")
+    if(rows.size>1)OutlinedButton({
+        goal="Advisory review only. For each excerpt, cite its ID and assess accuracy, completeness, clarity, relevance and instruction following. Explain evidence and limitations. Mark unknowns, especially when the original question or necessary facts are missing. Do not infer a winner from incomplete evidence."
+        preview=null;notice="";saved=false
+    },enabled=enabled&&!busy){Text("Use advisory review criteria")}
     OutlinedTextField(goal,{goal=it;preview=null;notice="";saved=false},label={Text("Local objective")},enabled=enabled&&!busy)
     preview?.let {SelectionContainer{Text(it.prompt)}}
     Button({

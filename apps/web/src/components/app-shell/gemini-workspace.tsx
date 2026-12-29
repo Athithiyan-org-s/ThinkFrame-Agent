@@ -1918,6 +1918,22 @@ function LocalSynthesis({
         Preview the copy before saving a local team run. Removing the original
         does not erase the copy. No data is sent to Gemini.
       </p>
+      {sources.length > 1 && !recoveryRoot && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => {
+            setTask(
+              'Advisory review only. For each excerpt, cite its ID and assess accuracy, completeness, clarity, relevance and instruction following. Explain evidence and limitations. Mark unknowns, especially when the original question or necessary facts are missing. Do not infer a winner from incomplete evidence.',
+            );
+            setPreview(null);
+            setSaved(false);
+            setNotice('');
+          }}
+        >
+          Use advisory review criteria
+        </button>
+      )}
       <label>
         Objective (400 UTF-8 bytes)
         <textarea

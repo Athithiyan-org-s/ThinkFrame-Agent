@@ -2576,11 +2576,51 @@ function hostedChat(){
       row.kind!=="gemini_chat"||row.state!=="succeeded"||row.answer_state!=="available"||
       row.usage?.cost_status!=="zero_verified"||!row.answer?.trim()))throw Error();
     runs(result,"gemini");
+    if(result.length<=3)comparisonReview(result,workspace,owner);
+    else text(output,"Select up to three answers for local review.");
     comparisonRatings(result);
     if(result.some(row=>row.prompt!==result[0].prompt||row.max_output!==result[0].max_output))
       status.textContent="Prompts or output limits differ. Account for this when comparing usage and timing.";
   });
   text(page,"Start a new hosted request under Objectives. Choose Gemini to review the model and payload.");
+}
+
+function comparisonReview(rows:Row[],workspace:string,owner:string){
+  const box=document.createElement("details");output.append(box);
+  text(box,"Advisory local review","summary");
+  text(box,"Excerpts may be incomplete. Approved copies stay in local history after the original is removed. No new provider request.");
+  const goal=document.createElement("textarea");goal.maxLength=400;
+  goal.value="Advisory review only. For each excerpt, cite its ID and assess accuracy, completeness, clarity, relevance and instruction following. Explain evidence and limitations. Mark unknowns, especially when the original question or necessary facts are missing. Do not infer a winner from incomplete evidence.";
+  text(box,"Local objective (400 bytes)","label").append(goal);
+  const review=document.createElement("section");
+  const current=()=>box.isConnected&&space.value===workspace&&owner===actor;
+  goal.oninput=()=>review.replaceChildren();
+  button(box,"Preview exact excerpts",async()=>{
+    review.replaceChildren();
+    if(!current()||!goal.value.trim()||new TextEncoder().encode(goal.value).length>400){
+      status.textContent="Enter a local objective of up to 400 bytes.";return;
+    }
+    const request={id:uuid(),sources:rows.map(row=>row.id),objective:goal.value};
+    const preview=await call("local",{...request,operation:"evidence_preview",consent:false});
+    if(!current()||request.objective!==goal.value)return;
+    const data=JSON.parse(preview.prompt);
+    if(preview.workspace_id!==workspace||preview.actor_id!==owner||preview.id!==request.id||
+      !/^[a-f0-9]{64}$/.test(preview.digest)||data.objective!==request.objective||
+      data.recovery_root!==undefined||!Array.isArray(data.sources)||data.sources.length!==rows.length||
+      data.sources.some((source:Row,i:number)=>source.id!==rows[i].id||source.model!==rows[i].model_id||
+        !source.excerpt?.trim()||!rows[i].answer.startsWith(source.excerpt)))throw Error();
+    const copy=text(review,preview.prompt,"pre");
+    button(review,"Authorize this copy and queue local review",async()=>{
+      if(!current()||!copy.isConnected||request.objective!==goal.value)return;
+      const result=await call("local",{...request,operation:"released_evidence",digest:preview.digest,consent:true});
+      if(!current())return;
+      if(result.workspace_id!==workspace||result.actor_id!==owner||result.id!==request.id||
+        result.resource_id!==request.id||result.prompt!==preview.prompt||result.mode!=="team"||
+        result.kind!=="local_chat"||result.max_output!==512||result.parent_id!==null)throw Error();
+      runs([result],"local");
+    });
+  });
+  box.append(review);
 }
 
 function comparisonRatings(rows:Row[]){

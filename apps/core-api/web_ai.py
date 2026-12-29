@@ -4198,7 +4198,61 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             content+='<section><h2>'+e(entry['model_id'])+'</h2><h3>Prompt</h3><pre>'+e(entry['prompt'])+'</pre><h3>Released answer</h3><pre>'+e(entry['answer'])+'</pre>'+released_metrics(entry)+'</section>'
         if any(result[0][key]!=item[key] for item in result[1:] for key in ('prompt','max_output')):
             content='<p role="status">Prompts or output limits differ. Account for this when comparing usage and timing.</p>'+content
+        if durable_local_available() and row['role']!='viewer':
+            if len(identifiers)<=3:
+                content += action(request,workspace_path(workspace,'gemini-compare/preview'),
+                    hidden('id',str(uuid4()))+hidden('sources',','.join(identifiers))+
+                    area('Local objective (400 bytes)', 'objective', 400, 'Advisory review only. For each excerpt, cite its ID and assess accuracy, completeness, clarity, relevance and instruction following. Explain evidence and limitations. Mark unknowns, especially when the original question or necessary facts are missing. Do not infer a winner from incomplete evidence.'),
+                    'Preview excerpts for advisory local review')
+            else:
+                content += '<p>Select up to three answers for local review.</p>'
         return ui(request,'Gemini comparison',content+link(workspace_path(workspace,'gemini-compare'),'Choose other answers'),row=row)
+
+    @app.post('/app/workspaces/{workspace_id}/gemini-compare/preview')
+    @app.post('/app/workspaces/{workspace_id}/gemini-compare/review')
+    async def compare_local(request: Request,workspace_id: UUID):
+        if not gemini_chat_enabled() or not durable_local_available():
+            raise HTTPException(404,'Local review unavailable')
+        session,row=await access(request,workspace_id)
+        if row['role']=='viewer':
+            raise HTTPException(403,'Forbidden')
+        values=await read_form(request)
+        final=request.url.path.endswith('/review')
+        exact(values,'id','sources','objective',*(['confirm','digest'] if final else []))
+        if final and (values['confirm']!='yes' or not re.fullmatch('[0-9a-f]{64}',values['digest'])):
+            invalid()
+        workspace,identifier,goal=str(workspace_id),uid(values['id']),text(values['objective'],400)
+        ids=[uid(item) for item in values['sources'].split(',')]
+        if not 2<=len(ids)<=3 or len(set(ids))!=len(ids) or identifier in ids:
+            invalid()
+        result=bound(await invoke(session,'POST','/v1/local/runs',{
+            'operation':'released_evidence' if final else 'evidence_preview','id':identifier,
+            'workspace_id':workspace,'sources':ids,'objective':goal,'consent':final,
+            **({'digest':values['digest']} if final else {})}),workspace,identifier)
+        prompt=result.get('prompt')
+        if result.get('actor_id')!=str(session.user_id) or not isinstance(prompt,str) or len(prompt.encode())>2000:
+            bad_core()
+        try:
+            evidence=record(decode_execution_json(prompt))
+        except ValueError:
+            bad_core()
+        refs=rows(evidence.get('sources'),3)
+        if (evidence.get('objective')!=goal or 'recovery_root' in evidence
+                or [item.get('id') for item in refs]!=ids
+                or any(not isinstance(item.get('excerpt'),str) or not item['excerpt'].strip() for item in refs)):
+            bad_core()
+        if final:
+            if (result.get('kind'),result.get('mode'),result.get('max_output'),result.get('resource_id'))!=('local_chat','team',512,identifier):
+                bad_core()
+            return redirect(workspace_path(workspace,'local-runs/'+identifier))
+        digest=result.get('digest')
+        if not isinstance(digest,str) or not re.fullmatch('[0-9a-f]{64}',digest):
+            bad_core()
+        content='<p>Advisory only. Excerpts may be incomplete. The copy remains in local history after the original is removed. No new provider request.</p><pre>'+e(prompt)+'</pre>'
+        content+=action(request,workspace_path(workspace,'gemini-compare/review'),
+            hidden('id',identifier)+hidden('sources',','.join(ids))+hidden('objective',goal)+hidden('digest',digest)
+            +confirm('Authorize this exact copy and a local team run'),'Queue local review')
+        return ui(request,'Review exact excerpts',content,row=row)
 
     def check_agent_view(value, workspace, session, root_id):
         view=record(value)

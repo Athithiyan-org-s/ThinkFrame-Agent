@@ -20,6 +20,12 @@ struct LocalSynthesis: View {
     var body: some View {
         DisclosureGroup("Synthesize on the local model") {
             Text("Use the workspace server’s local model. Approved excerpts will remain in local history even if the original is removed.")
+            if rows.count>1 {
+                Button("Use advisory review criteria") {
+                    goal="Advisory review only. For each excerpt, cite its ID and assess accuracy, completeness, clarity, relevance and instruction following. Explain evidence and limitations. Mark unknowns, especially when the original question or necessary facts are missing. Do not infer a winner from incomplete evidence."
+                    preview=nil;notice="";saved=false
+                }
+            }
             TextField("Local objective",text:$goal,axis:.vertical)
                 .onChange(of:goal){ _,_ in preview=nil;notice="";saved=false }
             if let preview {
