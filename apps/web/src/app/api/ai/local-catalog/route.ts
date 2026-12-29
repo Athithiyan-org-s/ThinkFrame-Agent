@@ -31,9 +31,9 @@ export async function POST(request: Request) {
     const models = JSON.parse(await boundedText(response, 4 * 1024 * 1024));
     if (!Array.isArray(models)) return unavailable(502);
     return Response.json(models.map(({ model_id, alias, engine, format, architecture,
-      context_length, size_bytes, quantization, projector_candidates }) => ({
+      context_length, size_bytes, quantization, projector_count }) => ({
         model_id, alias, engine, format, architecture, context_length, size_bytes, quantization,
-        projectors: Array.isArray(projector_candidates) ? projector_candidates.length : 0,
+        projectors: Number.isSafeInteger(projector_count) ? projector_count : 0,
       })), { headers });
   } catch {
     return unavailable(503);

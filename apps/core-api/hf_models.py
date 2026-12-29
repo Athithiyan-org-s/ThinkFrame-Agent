@@ -295,80 +295,54 @@ class ModelRegistry:
 _model_registry = ModelRegistry()
 
 
+def catalog_summary(model: ModelDiscovery) -> dict:
+    # This is descriptive metadata only. Loading and executing a model have
+    # separate authorization, memory and runtime compatibility requirements.
+    return {
+        "model_id": model.model_id, "alias": model.alias, "engine": model.engine.value,
+        "model_type": model.model_type.value, "format": model.format.value,
+        "size_bytes": model.size_bytes, "config_hash": model.config_hash,
+        "context_length": model.context_length, "architecture": model.architecture,
+        "embedding_width": model.embedding_width, "quantization": model.quantization,
+        "capabilities": model.capabilities, "gpu_required": model.gpu_required,
+        "cpu_compatible": model.cpu_compatible, "adapter_type": model.adapter_type,
+        "projector_count": len(model.projector_candidates),
+    }
+
+
 def install_hf_model_routes(app, credentials, authenticated_user, client):
     from offline_api import Bearer
+    from admin_control_api import _db_conn
+    from caller_identity import require_active_workspace
 
-    def authorize_catalog(actor):
-        allowed = os.getenv("THINKFRAME_MODEL_CATALOG_ACTORS", "").split(",")
-        if str(actor) not in {value.strip() for value in allowed}:
-            raise HTTPException(403, "Local model catalog access required")
-
-    registry = _model_registry
-
-    @app.post("/v1/models/discover", response_model=list[dict])
-    async def discover_models(authorization: Bearer):
-        origin, headers = credentials(authorization)
-        try:
-            async with asyncio.timeout(30), client(origin) as upstream:
-                actor = await authenticated_user(upstream, headers)
-                authorize_catalog(actor)
-                # Discovery is local to this server and explicitly operator-scoped.
-                models = await registry.discover_models(str(actor), str(actor))
-                return [
-                    {
-                        "model_id": m.model_id,
-                        "alias": m.alias,
-                        "engine": m.engine.value,
-                        "model_type": m.model_type.value,
-                        "format": m.format.value,
-                        "path": "catalog:" + m.model_id,
-                        "size_bytes": m.size_bytes,
-                        "config_hash": m.config_hash,
-                        "context_length": m.context_length,
-                        "architecture": m.architecture,
-                        "embedding_width": m.embedding_width,
-                        "projector_candidates": m.projector_candidates,
-                        "quantization": m.quantization,
-                        "capabilities": m.capabilities,
-                        "gpu_required": m.gpu_required,
-                        "cpu_compatible": m.cpu_compatible,
-                        "adapter_type": m.adapter_type,
-                    }
-                    for m in models
-                ]
-        except (TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError):
-            raise HTTPException(503, "Model discovery unavailable") from None
-
-    @app.get("/v1/models/{model_id}", response_model=dict)
-    async def get_model(model_id: str, authorization: Bearer):
+    async def published(authorization, model_id=None):
         origin, headers = credentials(authorization)
         try:
             async with asyncio.timeout(10), client(origin) as upstream:
-                actor = await authenticated_user(upstream, headers)
-                authorize_catalog(actor)
-                model = registry.get_model(model_id)
-                if model is None or not os.path.exists(model.path):
-                    raise HTTPException(404, "Model not found")
-                return {
-                    "model_id": model.model_id,
-                    "alias": model.alias,
-                    "engine": model.engine.value,
-                    "model_type": model.model_type.value,
-                    "format": model.format.value,
-                    "path": "catalog:" + model.model_id,
-                    "size_bytes": model.size_bytes,
-                    "config_hash": model.config_hash,
-                    "context_length": model.context_length,
-                    "architecture": model.architecture,
-                    "embedding_width": model.embedding_width,
-                    "projector_candidates": model.projector_candidates,
-                    "quantization": model.quantization,
-                    "capabilities": model.capabilities,
-                    "gpu_required": model.gpu_required,
-                    "cpu_compatible": model.cpu_compatible,
-                    "adapter_type": model.adapter_type,
-                }
-        except HTTPException:
-            raise
+                actor = await authenticated_user(upstream, headers, confirmed=True)
+                await require_active_workspace(upstream, headers, actor)
+                allowed = {s.strip() for s in os.getenv("THINKFRAME_MODEL_CATALOG_ACTORS", "").split(",") if s.strip()}
+                if allowed and str(actor) not in allowed:
+                    raise HTTPException(403, "Local model catalog access required")
+            conn = await _db_conn()
+            try:
+                rows = await conn.fetch("""
+                    select summary from private.local_catalog_publications
+                    where $1::text is null or model_id=$1 order by model_id limit 200
+                """, model_id)
+                return [json.loads(r["summary"]) for r in rows]
+            finally:
+                await conn.close()
         except (TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError):
-            raise HTTPException(503, "Model lookup unavailable") from None
+            raise HTTPException(503, "Published catalog unavailable") from None
+
+    @app.post("/v1/models/discover", response_model=list[dict])
+    async def discover_models(authorization: Bearer):
+        return await published(authorization)
+
+    @app.get("/v1/models/{model_id}", response_model=dict)
+    async def get_model(model_id: str, authorization: Bearer):
+        entries = await published(authorization, model_id)
+        if not entries:
+            raise HTTPException(404, "Model not published")
+        return entries[0]

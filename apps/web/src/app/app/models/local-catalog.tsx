@@ -31,7 +31,7 @@ export default function LocalCatalog() {
       if (!result.ok) throw Error();
       const items: Model[] = await result.json();
       setRows(items);
-      setMessage(items.length ? items.length + ' entries found' : 'No models found in the configured directories.');
+      setMessage(items.length ? items.length + ' entries found' : 'No local models have been published.');
     } catch {
       if (!controller.signal.aborted) setMessage('Catalog unavailable. Try again when the local service is online.');
     } finally {
@@ -43,10 +43,10 @@ export default function LocalCatalog() {
   const visible = rows.filter(row => [row.alias, row.format, row.architecture, row.engine]
     .join(' ').toLowerCase().includes(query.trim().toLowerCase()));
   return <section className="dashboard-welcome" aria-label="Local model catalog" aria-busy={busy}>
-    <h2>Local model files</h2>
-    <p>Inspect files on the inference host. Discovery does not load weights or confirm runtime compatibility.</p>
+    <h2>Published local models</h2>
+    <p>Browse approved model descriptions. Availability depends on the active runtime.</p>
     <button type="button" className="button-secondary" disabled={busy} onClick={() => void scan()}>
-      {busy ? 'Scanning…' : 'Scan configured directories'}
+      {busy ? 'Loading…' : 'Refresh catalog'}
     </button>
     <p role="status">{message}</p>
     {rows.length > 0 && <label>Filter models <input type="search" value={query}

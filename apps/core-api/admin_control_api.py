@@ -306,6 +306,12 @@ class LocalModelLoadRequest(BaseModel):
     port: int = Field(default=18088, ge=1024, le=65535)
 
 
+class PublicationRequest(BaseModel):
+    model_id: str = Field(min_length=1, max_length=512)
+    config_hash: str = Field(min_length=1, max_length=128)
+    published: StrictBool
+
+
 class LocalModelInspectRequest(BaseModel):
     action: str = Field(pattern="^(scan|check_vram)$")
     filename: str | None = None
@@ -495,6 +501,60 @@ def install_admin_routes(app: FastAPI, identity) -> None:
             raise HTTPException(400, "Probe destination not permitted") from exc
         except Exception as exc:
             raise HTTPException(502, "Health probe failed") from exc
+
+    @router.post("/local-models/catalog")
+    async def inventory(actor: UUID = Depends(identity)):
+        from hf_models import _model_registry, catalog_summary
+        await _require_admin(actor, "models.read")
+        models = await _model_registry.discover_models("platform", str(actor))
+        conn = await _db_conn()
+        try:
+            existing = {r["model_id"]: json.loads(r["summary"]) for r in await conn.fetch(
+                "select model_id,summary from private.local_catalog_publications")}
+            await conn.execute("""
+                insert into public.audit_events(actor_user_id,event_type,metadata)
+                values ($1,'admin.model_inventory_read',$2::jsonb)
+            """, actor, json.dumps({"count": len(models)}))
+        finally:
+            await conn.close()
+        result = []
+        for model in models:
+            prior = existing.pop(model.model_id, None)
+            summary = catalog_summary(model)
+            result.append({**summary, "published": prior is not None, "changed": prior is not None and prior != summary})
+        result.extend({**value, "missing": True, "published": True} for value in existing.values())
+        return {"models": result}
+
+    @router.put("/local-models/catalog")
+    async def publish_model(body: PublicationRequest, actor: UUID = Depends(identity)):
+        from hf_models import _model_registry, catalog_summary
+        await _require_admin(actor, "models.manage")
+        if body.published:
+            models = await _model_registry.discover_models("platform", str(actor))
+            model = next((m for m in models if m.model_id == body.model_id), None)
+            if not model or model.config_hash != body.config_hash:
+                raise HTTPException(409, "Model changed. Refresh the inventory.")
+            if model.adapter_type or "vision_projector" in model.capabilities:
+                raise HTTPException(422, "Publish the compatible parent model")
+            summary = catalog_summary(model)
+        conn = await _db_conn()
+        try:
+            async with conn.transaction():
+                if body.published:
+                    await conn.execute("""
+                        insert into private.local_catalog_publications(model_id,summary,published_by)
+                        values ($1,$2::jsonb,$3) on conflict (model_id) do update set
+                          summary=excluded.summary,published_by=excluded.published_by,published_at=now()
+                    """, body.model_id, json.dumps(summary), actor)
+                else:
+                    await conn.execute("delete from private.local_catalog_publications where model_id=$1", body.model_id)
+                await conn.execute("""
+                    insert into public.audit_events(actor_user_id,event_type,metadata)
+                    values ($1,'admin.catalog_publication_changed',$2::jsonb)
+                """, actor, body.model_dump_json())
+        finally:
+            await conn.close()
+        return {"model_id": body.model_id, "published": body.published}
 
     @router.post("/local-models/inspect")
     async def inspect_local_models(body: LocalModelInspectRequest, actor: UUID = Depends(identity)):

@@ -1,3 +1,4 @@
+import { Catalog } from './Catalog';
 import { Roles } from './Roles';
 import { AdminSession } from './AdminSession';
 import { useCallback, useEffect, useState } from 'react';
@@ -281,6 +282,8 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
               )}
             </div>
           )}
+
+          {caps && tab === 'models' && <Catalog base={apiBase} token={token} manage={caps.permissions.includes('models.manage')} />}
 
           {caps && tab === 'models' && modelsScan && (
             <section className="card">

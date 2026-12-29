@@ -96,7 +96,28 @@ async function request<T>(
   return parsed as T;
 }
 
+export interface CatalogEntry {
+  model_id: string;
+  alias: string;
+  config_hash: string;
+  format: string;
+  engine: string;
+  model_type: string;
+  size_bytes: number;
+  capabilities: string[];
+  published: boolean;
+  changed?: boolean;
+  missing?: boolean;
+  adapter_type?: string;
+}
+
 export const adminApi = {
+  inventory: (base: string, token: string) =>
+    request<{models: CatalogEntry[]}>(base, token, '/v1/admin/local-models/catalog', {method: 'POST'}),
+  publish: (base: string, token: string, model: CatalogEntry, published: boolean) =>
+    request<{published: boolean}>(base, token, '/v1/admin/local-models/catalog', {
+      method: 'PUT', body: JSON.stringify({model_id: model.model_id, config_hash: model.config_hash, published}),
+    }),
   capabilities: (base: string, token: string) =>
     request<AdminCapabilities>(base, token, '/v1/admin/capabilities'),
   hardware: (base: string, token: string) =>
