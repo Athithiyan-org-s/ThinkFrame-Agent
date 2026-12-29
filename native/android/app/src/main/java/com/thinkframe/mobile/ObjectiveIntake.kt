@@ -1073,7 +1073,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                 }
                 val currentPlan = proposal.getInt("intake_version") == version && state == "ready_for_planning"
                 val eligible = plan?.optJSONArray("blockers")?.length() == 0
-                if (currentPlan && eligible && proposal.getString("state") == "accepted" && plan != null)
+                if (currentPlan && eligible && proposal.getString("state") == "accepted")
                     Button({
                         send("launch_preview", JSONObject().put("proposal_id", proposal.getString("id"))
                             .put("digest", proposal.getString("digest"))

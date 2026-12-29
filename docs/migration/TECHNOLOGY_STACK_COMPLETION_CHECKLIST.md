@@ -3323,3 +3323,14 @@ decoding snapshots and run events. Mobile explicit plans get the same
 checks. Fixed the Swift connector confirmation expression. Swift 6 parsed
 the Apple sources. Isolated checks passed for Rust (7), Kotlin (6) and
 Swift (5). Device, signing and full native application builds remain open.
+
+### PR #90 · Verify hosted answer release in native clients
+
+In Progress · S2-05, S7-01–04 · AAI-06/07/08/09.
+Desktop validates nested and streamed answers against caller scope, release
+state, token ceilings and verified zero cost. Mobile clients reject invalid
+usage or timing fields. Offline release cases passed in Rust (15), Kotlin
+(10) and Swift (7). Windows GNU cargo check passed with the locked Tauri
+graph. Kotlin 2.1.20 compiled all Android sources using Compose, API 35
+framework classes and fixture BuildConfig. Swift 6 parsed all app sources.
+Packaging, signing, Xcode and device acceptance remain open.

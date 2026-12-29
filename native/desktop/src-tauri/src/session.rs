@@ -520,7 +520,8 @@ pub(crate) async fn desktop_request(window:WebviewWindow,state:State<'_,DesktopS
     let result=read_response(response,2097152).await?;
     let scoped=|v:&Value|v.get("workspace_id").is_none_or(|id|id==&w)
         && v.get("actor_id").is_none_or(|id|id==&actor);
-    if !scoped(&result) || result.as_array().is_some_and(|items|!items.iter().all(scoped)){
+    if (resource=="gemini" && !crate::receipt::hosted(&result,&w,&actor))
+        || !scoped(&result) || result.as_array().is_some_and(|items|!items.iter().all(scoped)){
         return Err(UNAVAILABLE.into());
     }
     Ok(result)
@@ -559,6 +560,7 @@ pub(crate) async fn desktop_stream(window:WebviewWindow,state:State<'_,DesktopSe
         .and_then(|s|s.split(';').next())!=Some("text/event-stream"){return Err(UNAVAILABLE.into());}
     let mut total=0usize;
     let mut frames=0usize;
+    let mut seen=false;
     let mut pending=Vec::new();
     while let Some(chunk)=response.chunk().await.map_err(|_|UNAVAILABLE)?{
         total+=chunk.len();
@@ -572,20 +574,21 @@ pub(crate) async fn desktop_stream(window:WebviewWindow,state:State<'_,DesktopSe
             if frames>64{return Err(UNAVAILABLE.into());}
             let frame=std::mem::take(&mut pending);
             if frame==b": heartbeat\n\n"{continue;}
-            if frame==b"event: reconnect\ndata: {}\n\n"{return Ok(true);}
+            if frame==b"event: reconnect\ndata: {}\n\n"{return seen.then_some(true).ok_or_else(||UNAVAILABLE.into());}
             let data=frame.strip_prefix(b"data: ").ok_or(UNAVAILABLE)?;
             let run:Value=crate::receipt::decode(data).map_err(|_|UNAVAILABLE)?;
             if run["id"]!=id || run["workspace_id"]!=workspace || run["actor_id"]!=actor || run["kind"]!=kind
-                || (kind=="gemini_chat" && run["answer_state"]!="available"
-                    && (!run["answer"].is_null() || !run["usage"].is_null())){
+                || !crate::receipt::valid_state(&run)
+                || (kind=="gemini_chat" && !crate::receipt::hosted(&run,&workspace,&actor)){
                 return Err(UNAVAILABLE.into());
             }
             let terminal=!matches!(run["state"].as_str(),Some("queued"|"running"))
                 && run["answer_state"]!="accounting_pending";
             events.send(run).map_err(|_|UNAVAILABLE)?;
+            seen=true;
             if terminal{return Ok(false);}
         }
     }
-    if !pending.is_empty(){return Err(UNAVAILABLE.into());}
+    if !seen || !pending.is_empty(){return Err(UNAVAILABLE.into());}
     Ok(true)
 }

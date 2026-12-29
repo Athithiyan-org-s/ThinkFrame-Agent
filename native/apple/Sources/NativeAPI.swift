@@ -582,9 +582,11 @@ struct GeminiRun: Decodable, Identifiable {
               model_id.range(of: "^models/[a-zA-Z0-9._-]{1,193}$", options: .regularExpression) != nil
         else { throw APIError.invalidResponse }
         if let receipt {
-            guard answer_state=="available",receipt.request_id==id,receipt.release_delay_ms>=0
+            guard answer_state=="available",receipt.request_id==id,
+                  (0...9_007_199_254_740_991).contains(receipt.release_delay_ms)
             else {throw APIError.invalidResponse}
         }
+        if let queue_to_answer_ms, queue_to_answer_ms < 0 { throw APIError.invalidResponse }
         if let timing {
             guard answer_state == "available", (0...120000).contains(timing.stream_ms),
                   (0...timing.stream_ms).contains(timing.first_delta_ms),

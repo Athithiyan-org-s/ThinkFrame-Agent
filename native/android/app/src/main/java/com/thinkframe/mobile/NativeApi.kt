@@ -378,7 +378,7 @@ class NativeApi(context: Context) {
             currentCoroutineContext().ensureActive()
             val path=if(query.scope=="organization")"/v1/organizations/"+checkNotNull(query.organization)+"/activity" else "/v1/workspaces/$workspace/activity"
             val parameters=query.parameters().entries.joinToString("&"){it.key+"="+java.net.URLEncoder.encode(it.value,"UTF-8")}
-            val url=URL(endpoint(BuildConfig.API_ORIGIN,path).toExternalForm()+"?"+parameters)
+            val url=URI(endpoint(BuildConfig.API_ORIGIN,path).toExternalForm()+"?"+parameters).toURL()
             val page=confirmedAuditPage(request(url,bearer=bearer),scope,query)
             currentCoroutineContext().ensureActive()
             require(auditAuthorizedScope(request(membershipURL,bearer=bearer),workspace,query)==scope)
@@ -763,17 +763,21 @@ class NativeApi(context: Context) {
         val answerState=row.getString("answer_state")
         val prompt=row.getString("prompt")
         val model=row.getString("model_id")
-        val maxOutput=row.getInt("max_output")
+        val maxOutput=row.get("max_output") as Int
+        for (field in listOf("usage", "receipt", "timing"))
+            require(row.isNull(field) || row.opt(field) is JSONObject)
         require(row.getString("workspace_id")==workspace && row.getString("kind")=="gemini_chat" &&
             state in setOf("queued","running","succeeded","failed","cancelled","reconciliation_required") &&
             answerState in setOf("not_available","accounting_pending","available") &&
             prompt.encodeToByteArray().size in 1..4000 && maxOutput in 1..512 &&
             Regex("^models/[a-zA-Z0-9._-]{1,193}$").matches(model))
-        val answer=if(row.isNull("answer")) null else row.getString("answer")
+        val answer=if(row.isNull("answer")) null else row.get("answer") as String
         val usage=row.optJSONObject("usage")
         val tokens=if(answerState=="available") {
             require(state=="succeeded" && answer!=null && answer.isNotBlank() && answer.encodeToByteArray().size<=12000 && usage!=null)
-            val i=usage.getInt("input_tokens"); val o=usage.getInt("output_tokens"); val t=usage.getInt("total_tokens")
+            val i=usage.get("input_tokens") as Int
+            val o=usage.get("output_tokens") as Int
+            val t=usage.get("total_tokens") as Int
             require(usage.getString("cost_status")=="zero_verified" && i in 0..1000000 && o in 1..maxOutput && t in 1..1000000 && t>=i+o)
             o
         } else {
