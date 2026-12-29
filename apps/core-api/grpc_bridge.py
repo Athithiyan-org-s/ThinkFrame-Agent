@@ -40,6 +40,8 @@ def route_allowed(method: str, path: str, command: dict | None = None) -> bool:
     if method in ("PUT","DELETE") and _WORKSPACE.fullmatch(path) is not None and path.endswith("/gemini-connection"):
         return method == "DELETE" or os.getenv("THINKFRAME_GRPC_GEMINI_CONNECTION_ENABLED") == "true"
     if method == "POST":
+        if isinstance(command, dict) and "operation" in command and not isinstance(command["operation"], str):
+            return False
         if _WORKSPACE.fullmatch(path) is not None and path.endswith("/gemini-connection"):
             return os.getenv("THINKFRAME_GRPC_GEMINI_CONNECTION_ENABLED") == "true"
         if path == "/v1/orcid-profile":
@@ -90,7 +92,7 @@ class CoreBridge(rpc.CoreTransportServicer):
         # Mutual TLS authenticates the service; a distinct caller bearer is
         # still required by the domain API. Do not log request data.
         identities = context.auth_context().get("x509_common_name", [])
-        if b"thinkframe-gateway" not in identities:
+        if list(identities) != [b"thinkframe-gateway"]:
             await context.abort(grpc.StatusCode.PERMISSION_DENIED, "Invalid service identity")
         if request.path != "/ready" and not _BEARER.fullmatch(request.bearer):
             await context.abort(grpc.StatusCode.UNAUTHENTICATED, "Caller required")
@@ -106,7 +108,8 @@ class CoreBridge(rpc.CoreTransportServicer):
             maximum_body = 1024 * 1024 if request.method == "POST" and request.path == "/v1/workflows" else 128 * 1024
             if request.method == "POST" and request.path == "/v1/local/chat-stream":
                 maximum_body = 735000
-            if len(request.query) > 2048 or len(request.json_body) > maximum_body:
+            if (len(request.query.encode("utf-8")) > 2048 or len(request.json_body) > maximum_body
+                    or re.search(r"%(?![0-9a-fA-F]{2})", request.query)):
                 raise ValueError
             pairs = parse_qsl(request.query, keep_blank_values=True, strict_parsing=True,
                               max_num_fields=16, encoding="utf-8", errors="strict")

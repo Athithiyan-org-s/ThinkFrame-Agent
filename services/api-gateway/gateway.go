@@ -300,6 +300,37 @@ func uniqueValue(d *json.Decoder, depth int) bool {
 	return err == nil && token == end
 }
 
+// encoding/json replaces malformed UTF-8 and unpaired surrogate escapes.
+// Reject either before decoding keys, rebuilding commands or relaying receipts.
+func validWireJSON(raw []byte) bool {
+	if !utf8.Valid(raw) || !json.Valid(raw) {
+		return false
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' {
+			continue
+		}
+		i++
+		if raw[i] != 'u' {
+			continue
+		}
+		unit, _ := strconv.ParseUint(string(raw[i+1:i+5]), 16, 16)
+		i += 4
+		if unit < 0xd800 || unit > 0xdfff {
+			continue
+		}
+		if unit >= 0xdc00 || i+6 >= len(raw) || string(raw[i+1:i+3]) != "\\u" {
+			return false
+		}
+		low, _ := strconv.ParseUint(string(raw[i+3:i+7]), 16, 16)
+		if low < 0xdc00 || low > 0xdfff {
+			return false
+		}
+		i += 6
+	}
+	return true
+}
+
 func boundedBody(r *http.Request) ([]byte, error) {
 	max := bodyLimit(r.Method, r.URL.Path)
 	if r.Body == nil || r.ContentLength < 1 || r.ContentLength > int64(max) ||
@@ -314,7 +345,7 @@ func boundedBody(r *http.Request) ([]byte, error) {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, int64(max)+1))
 	trimmed := bytes.TrimSpace(raw)
 	if err != nil || len(raw) > max || int64(len(raw)) != r.ContentLength ||
-		len(trimmed) == 0 || trimmed[0] != '{' || !utf8.Valid(raw) || !json.Valid(raw) {
+		len(trimmed) == 0 || trimmed[0] != '{' || !validWireJSON(raw) {
 		return nil, errors.New("invalid request body")
 	}
 	// Objective lookups already enforce unique keys and scalar values
@@ -563,7 +594,8 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := io.ReadAll(io.LimitReader(response.Body, maxResponse+1))
-	if err != nil || len(result) > maxResponse || !json.Valid(result) {
+	if err != nil || len(result) > maxResponse || !validWireJSON(result) ||
+		!uniqueValue(json.NewDecoder(bytes.NewReader(result)), 0) {
 		writeJSON(w, http.StatusBadGateway, `{"error":"INVALID_CORE_RESPONSE"}`)
 		return
 	}
