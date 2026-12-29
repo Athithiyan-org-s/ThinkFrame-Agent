@@ -1981,3 +1981,5 @@ Phase 20 · S2-05 · In Progress — Workspace editors reuse versioned library a
 Phase 20 · S2-05 · In Progress — Local provider streaming with admission, disconnect propagation and usage receipts on completion. Owner validation pending.
 
 Phase 09 · In Progress — Authenticated table summaries reuse the local decimal profiler and validated column contract. Owner validation pending.
+
+Phase 20 · In Progress — Permission-scoped administration uses live telemetry, visible-tab refresh, themes, sorting and filtering. Owner validation pending.

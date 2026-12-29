@@ -1,3 +1,4 @@
+import { Records } from './Records';
 import { Catalog } from './Catalog';
 import { Roles } from './Roles';
 import { AdminSession } from './AdminSession';
@@ -59,6 +60,8 @@ export function App() {
 }
 
 function Console({apiBase, token, disconnect}: {apiBase: string; token: string; disconnect: () => void}) {
+  const [collapsed,setCollapsed] = useState(false);
+  const [light,setLight] = useState(()=>localStorage.getItem('thinkframe.console.theme')==='light');
   const [tab, setTab] = useState<TabKey>('overview');
   useEffect(() => { document.title = "ThinkFrame Admin · " + TABS.find(item => item.key === tab)?.label; }, [tab]);
   const [loading, setLoading] = useState(false);
@@ -90,7 +93,8 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
     setLoading(true);
     setError(null);
     setRows([]);
-    if (tab !== "overview") setCaps(null);
+    if (tab !== "overview" && tab !== "hardware" && tab !== "infrastructure") setCaps(null);
+
     try {
       const c = await adminApi.capabilities(apiBase, token);
       setCaps(c);
@@ -180,40 +184,43 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
   }, [loadActiveTab]);
 
   useEffect(() => {
-    if (tab !== 'overview') return;
+    if (!['overview','hardware','infrastructure'].includes(tab) || loading || error) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void loadActiveTab();
-    }, 60000);
+    }, 15000);
     return () => window.clearInterval(timer);
-  }, [tab, loadActiveTab]);
+  }, [tab, loadActiveTab, loading, error]);
 
   return (
-    <div className="shell">
+    <div className="shell" data-theme={light?"light":"dark"}>
       <header className="topbar">
         <div>
-          <h1>ThinkFrame AI Admin</h1>
-          <span className="subtitle">Platform controls · AAL2 required</span>
+          <h1>ThinkFrame <span>Admin</span></h1>
+          <span className="subtitle">Platform controls · AAL2 verified</span>
         </div>
         <div className="authbar">
-          <span>{apiBase}</span>
+          <button aria-controls="console-nav" aria-expanded={!collapsed} onClick={()=>setCollapsed(!collapsed)}>{collapsed?'Show navigation':'Hide navigation'}</button>
+          <button onClick={()=>{localStorage.setItem('thinkframe.console.theme',light?'dark':'light');setLight(!light);}}>{light?'Dark theme':'Light theme'}</button>
           <button type="button" onClick={disconnect}>Disconnect</button>
           <button type="button" onClick={() => void loadActiveTab()} disabled={loading || !token.trim()}>
-            {loading ? 'Loading...' : 'Connect / Refresh'}
+            {loading ? 'Loading...' : 'Refresh'}
           </button>
         </div>
       </header>
 
       <div className="layout">
-        <nav className="sidebar" aria-label="Admin sections">
+        <nav id="console-nav" hidden={collapsed} className="sidebar" aria-label="Admin sections">
           {TABS.filter(t => caps?.permissions.includes(required[t.key])).map((t) => (
             <button
               key={t.key}
+              aria-current={tab===t.key?"page":undefined}
               type="button"
               className={tab === t.key ? 'nav-btn active' : 'nav-btn'}
               disabled={loading}
               onClick={() => {
                 if (t.key !== tab) {
                   setRows([]);
+                  setHardware(null);setServices([]);setOverview(null);
                   setRotatedSecret(null);
                   setPaidConsent(false);
                   setTab(t.key);
@@ -225,7 +232,25 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
           ))}
         </nav>
 
-        <main className="content">
+        <main className="content" aria-busy={loading}>
+          <div className="section-title"><h2>{TABS.find(t=>t.key===tab)?.label}</h2>
+            {['overview','hardware','infrastructure'].includes(tab) && !error && <span role="status">{loading?'Refreshing…':'Refreshes every 15 seconds while visible'}</span>}
+          </div>
+          {caps && tab==='overview' && overview && <div className="metrics">
+            {Object.entries(overview.counts).map(([name,count])=><article key={name}>
+              <span>{name.replaceAll('_',' ')}</span><strong>{count.toLocaleString()}</strong>
+              <meter aria-label={name+' relative to largest record count'} min={0} max={Math.max(1,...Object.values(overview.counts))} value={count}/>
+            </article>)}
+          </div>}
+          {caps?.permissions.includes('telemetry.read') && hardware && ['overview','hardware'].includes(tab) &&
+            <section className="card gauges"><h2>Resource utilization</h2>
+              {hardware.ram.used_pct!=null ? <label>RAM · {hardware.ram.used_pct}% used<meter max={100} value={hardware.ram.used_pct}/></label>:<p>RAM telemetry unavailable</p>}
+              {hardware.disk.total_gb>0 && <label>Disk · {hardware.disk.free_gb} GB free<meter max={hardware.disk.total_gb} value={hardware.disk.total_gb-hardware.disk.free_gb}/></label>}
+              {!hardware.gpu.gpus.length && <p>GPU and VRAM telemetry unavailable</p>}
+              {hardware.gpu.gpus.map((g,i)=><label key={i}>{g.name} · {g.vram_free_mib} MiB free
+                {g.vram_total_mib>0 && <meter max={g.vram_total_mib} value={g.vram_total_mib-g.vram_free_mib}/>}</label>)}
+            </section>}
+
           {error && <div className="card error">{error}</div>}
 
           {caps && tab === 'overview' && (
@@ -260,6 +285,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
 
               <section className="card">
                 <h2>Infrastructure Services</h2>
+                {!services.length && <p>{loading?'Loading services…':'No service telemetry available.'}</p>}
                 <ul>
                   {services.map((s) => (
                     <li key={s.name}>
@@ -270,16 +296,6 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                 </ul>
               </section>
 
-              {overview && (
-                <section className="card">
-                  <h2>Platform Records</h2>
-                  {Object.entries(overview.counts).map(([k, v]) => (
-                    <p key={k}>
-                      {k}: <strong>{v}</strong>
-                    </p>
-                  ))}
-                </section>
-              )}
             </div>
           )}
 
@@ -431,7 +447,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                   Save Feature Config
                 </button>
               </div>
-              <pre className="output">{JSON.stringify(rows, null, 2)}</pre>
+              <Records key={tab} rows={rows} loading={loading}/>
             </section>
           )}
 
@@ -449,7 +465,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                 Rotate Admin API Key
               </button>
               {rotatedSecret && <p className="notice">New key (shown once): {rotatedSecret}</p>}
-              <pre className="output">{JSON.stringify(rows, null, 2)}</pre>
+              <Records key={tab} rows={rows} loading={loading}/>
             </section>
           )}
 
@@ -490,7 +506,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
           )}
 
           {caps && tab === 'providers' && !caps.permissions.includes('providers.manage') && (
-            <section className="card"><h2>Platform provider policy</h2><pre className="output">{JSON.stringify(rows, null, 2)}</pre></section>
+            <section className="card"><h2>Platform provider policy</h2><Records key={tab} rows={rows} loading={loading}/></section>
           )}
           {caps && tab === 'providers' && caps.permissions.includes('providers.manage') && (
             <section className="card">
@@ -527,7 +543,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                   Save Provider Policy
                 </button>
               </div>
-              <pre className="output">{JSON.stringify(rows, null, 2)}</pre>
+              <Records key={tab} rows={rows} loading={loading}/>
             </section>
           )}
 
@@ -545,6 +561,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
           {caps && tab === 'infrastructure' && (
             <section className="card">
               <h2>Infrastructure Services</h2>
+                {!services.length && <p>{loading?'Loading services…':'No service telemetry available.'}</p>}
               <ul>
                 {services.map((s) => (
                   <li key={s.name}><strong>{s.name}</strong>: {s.status}{s.error ? ` (${s.error})` : ''}</li>
@@ -580,7 +597,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
               {rows.length === 0 ? (
                 <p>No records returned from backend.</p>
               ) : (
-                <pre className="output">{JSON.stringify(rows, null, 2)}</pre>
+                <Records key={tab} rows={rows} loading={loading}/>
               )}
             </section>
           )}
