@@ -1452,6 +1452,15 @@ class NativeApi(context: Context) {
         }
     }
 
+    suspend fun profileCsv(workspace:String,csv:String):JSONObject = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            require(csv.toByteArray().size in 1..16384 && '\u0000' !in csv)
+            val body=JSONObject().put("workspace_id",workspace).put("operation","profile_csv").put("csv",csv)
+            JSONObject(request(endpoint(BuildConfig.API_ORIGIN,"/v1/library"),"POST",access(),body=body))
+                .also { validateTableProfile(it) }
+        }
+    }
+
     suspend fun studio(workspace:String,task:String,prompt:String,docs:Boolean,csv:String,doi:String="",useDataCite:Boolean=false)=withContext(Dispatchers.IO){
         val tool=if(useDataCite)"datacite_record" else "crossref_work"
         mutex.withLock{

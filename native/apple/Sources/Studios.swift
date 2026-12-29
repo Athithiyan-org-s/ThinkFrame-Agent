@@ -185,6 +185,7 @@ struct Studios: View {
     private let choices=["research","coding","documents","data","creative"]
     @State private var studio="research"
     @State private var prompt=""
+    @State private var analysis: StudioReply.Profile?
     @State private var csv=""
     @State private var choosingTable = false
     @State private var workbook = false
@@ -221,7 +222,7 @@ struct Studios: View {
                 if !notice.isEmpty { Text(notice) }
                 Picker("Studio",selection:$studio){
                     ForEach(choices,id:\.self){ Text($0.capitalized).tag($0) }
-                }.onChange(of:studio){_,_ in documents=false;reply=nil;doi="" }
+                }.onChange(of:studio){_,_ in documents=false;reply=nil;analysis=nil;doi="" }
                 TextField("Objective",text:$prompt,axis:.vertical).lineLimit(3...8)
                 if studio=="coding" {
                     CodingExcerpt(prompt:prompt){prompt=$0;reply=nil}.disabled(busy)
@@ -231,7 +232,10 @@ struct Studios: View {
                     Button("Import CSV up to 16 KiB") { workbook=false;choosingTable=true }.disabled(!csv.isEmpty)
                     Button("Send XLSX for preview up to 32 KiB") { workbook=true;choosingTable=true }.disabled(!csv.isEmpty)
                     TextField("CSV with headers",text:$csv,axis:.vertical).lineLimit(3...12)
-                        .autocorrectionDisabled().onChange(of:csv) { _,_ in reply=nil }
+                        .autocorrectionDisabled().onChange(of:csv) { _,_ in reply=nil;analysis=nil }
+                    Button("Send CSV for private statistics without inference") {
+                        Task { await summarize() }
+                    }.disabled(!(1...16384).contains(csv.utf8.count))
                     Button("Clear CSV") { csv="" }.disabled(csv.isEmpty)
                     Button("Copy CSV to empty artifact draft") { draft=csv;origin=nil }
                         .disabled(!draft.isEmpty || csv.isEmpty || csv.utf8.count>12000)
@@ -258,6 +262,18 @@ struct Studios: View {
                 .disabled(!doi.isEmpty && (documents || studio != "research"))
                     .disabled(prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ||
                         prompt.utf8.count>4000 || (studio=="data" && !(1...16384).contains(csv.utf8.count)))
+                if studio=="data", let data=analysis ?? reply?.data_profile {
+                        Text("\(data.rows) data rows")
+                        ForEach(data.columns.indices,id:\.self){ index in
+                            let field = data.columns[index]
+                            ProgressView(value: Double(field.missing), total: Double(data.rows)) {
+                                Text("\(field.name) · \(field.numeric) numeric · \(field.other) other · \(field.missing) missing")
+                            }
+                            if let minimum=field.minimum, let maximum=field.maximum, let mean=field.mean {
+                                Text("Min \(minimum) · Max \(maximum) · Mean \(mean)").font(.caption)
+                            }
+                        }
+                    }
                 if let reply {
                     if let citation=reply.tool_activity?.data {
                         Text(citation.title).bold()
@@ -270,18 +286,6 @@ struct Studios: View {
                     }
                     ForEach(Array(reply.documents.enumerated()),id:\.offset){_,ref in
                         Text("\(ref.document_id.uuidString) · \(ref.ordinal) · \(ref.revision)").font(.caption)
-                    }
-                    if let data=reply.data_profile {
-                        Text("\(data.rows) data rows")
-                        ForEach(data.columns.indices,id:\.self){ index in
-                            let field = data.columns[index]
-                            ProgressView(value: Double(field.missing), total: Double(data.rows)) {
-                                Text("\(field.name) · \(field.numeric) numeric · \(field.other) other · \(field.missing) missing")
-                            }
-                            if let minimum=field.minimum, let maximum=field.maximum, let mean=field.mean {
-                                Text("Min \(minimum) · Max \(maximum) · Mean \(mean)").font(.caption)
-                            }
-                        }
                     }
                     Button("Append response to draft") { draft += (draft.isEmpty ? "" : "\n\n") + reply.result.text }
                 }
@@ -375,7 +379,19 @@ struct Studios: View {
         Task { await library(history==nil ? "browse":"history",nil,offset+delta) }
     }
 
+    @MainActor private func summarize() async {
+        guard !busy, studio=="data" else { return }
+        let source=csv
+        busy=true;reply=nil;analysis=nil;notice=""
+        defer {busy=false}
+        do {
+            let profile=try await api.profileCsv(workspace:workspace,csv:source)
+            if !Task.isCancelled, source==csv, studio=="data" {analysis=profile}
+        } catch {notice="Statistics unavailable. Check CSV format and workspace access."}
+    }
+
     @MainActor private func run() async {
+        analysis=nil
         guard !busy else { return }
         busy=true;reply=nil;notice=""
         defer {busy=false}

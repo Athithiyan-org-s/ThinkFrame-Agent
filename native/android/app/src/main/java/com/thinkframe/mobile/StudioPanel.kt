@@ -114,6 +114,7 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
     var useDataCite by remember(workspace){mutableStateOf(false)}
     var doi by remember{mutableStateOf("")}
     var authorize by remember{mutableStateOf(false)}
+    var analysis by remember(workspace){mutableStateOf<JSONObject?>(null)}
     var csv by remember(workspace){mutableStateOf("")}
     var docs by remember{mutableStateOf(false)}
     var reply by remember{mutableStateOf<JSONObject?>(null)}
@@ -163,7 +164,16 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
         busy=true;notice=""
         scope.launch{
             try{
+                if(action=="profile_csv"){
+                    val source=csv
+                    reply=null
+                    analysis=null
+                    val result=api.profileCsv(workspace,source)
+                    if(studio=="data" && source==csv) analysis=result
+                    return@launch
+                }
                 if(action=="run"){
+                    analysis=null
                     reply=null
                     val citation=doi;doi=""
                     reply=api.studio(workspace,studio,prompt,docs,csv,citation,useDataCite)
@@ -241,7 +251,7 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
                 OutlinedButton({menu=true},enabled=!busy){Text("Local studio · "+studio)}
                 DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
                     listOf("research","coding","documents","data","creative").forEach { name ->
-                        DropdownMenuItem(text={Text(name)},onClick={studio=name;menu=false;reply=null;docs=false;doi=""})
+                        DropdownMenuItem(text={Text(name)},onClick={studio=name;menu=false;analysis=null;reply=null;docs=false;doi=""})
                     }
                 }
             }
@@ -253,9 +263,12 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
                 Text("CSV stays on this device until submission. XLSX preview sends the full workbook to the private parser. Use headers in row 1 of the first visible sheet, without formulas, merged cells or hidden rows or columns. Dates may appear as numbers.")
                 OutlinedButton({chooseTable(false)},enabled=!busy && csv.isEmpty() && tableRequest==null){Text("Import CSV up to 16 KiB")}
                 OutlinedButton({chooseTable(true)},enabled=!busy && csv.isEmpty() && tableRequest==null){Text("Send XLSX for preview up to 32 KiB")}
-                OutlinedTextField(csv,{csv=it;reply=null},maxLines=10,enabled=!busy,label={Text("CSV with headers")})
+                OutlinedTextField(csv,{csv=it;reply=null;analysis=null},maxLines=10,enabled=!busy,label={Text("CSV with headers")})
                 Text("Up to 250 rows and 12 columns. The local model receives the computed profile.")
-                OutlinedButton({csv="";reply=null},enabled=!busy && csv.isNotEmpty()){Text("Clear CSV")}
+                OutlinedButton({execute("profile_csv")},enabled=!busy && csv.toByteArray().size in 1..16384){
+                    Text("Send CSV for private statistics without inference")
+                }
+                OutlinedButton({csv="";reply=null;analysis=null},enabled=!busy && csv.isNotEmpty()){Text("Clear CSV")}
                 OutlinedButton({draft=csv;origin=null},enabled=!busy && draft.isEmpty() && csv.isNotBlank() && csv.toByteArray().size<=12000){Text("Copy CSV to empty artifact draft")}
             }else Row{
                 Checkbox(docs,{docs=it},enabled=!busy);Text("Search authorized documents")
@@ -277,6 +290,20 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
             }
             Button({if(doi.isEmpty())execute("run") else authorize=true},enabled=!busy&&(doi.isEmpty()||!docs)&&prompt.isNotBlank()&&prompt.toByteArray().size<=4000&&
                 (studio!="data"||csv.toByteArray().size in 1..16384)){Text(if(doi.isEmpty())"Run locally" else "Review public lookup")}
+            if(studio=="data") (analysis ?: reply?.optJSONObject("data_profile"))?.let { profile ->
+                    Text(profile.getInt("rows").toString()+" rows")
+                    val columns=profile.getJSONArray("columns")
+                    for(i in 0 until columns.length()){
+                        val field=columns.getJSONObject(i)
+                        val missing=field.getInt("missing")
+                        Text(field.getString("name")+" · "+field.getInt("numeric")+" numeric · "+
+                            field.getInt("other")+" other · "+missing+" missing")
+                        LinearProgressIndicator(progress={ missing.toFloat()/profile.getInt("rows") },
+                            modifier=Modifier.fillMaxWidth())
+                        if(field.getInt("numeric")>0) Text("Min "+field.getString("minimum")+" · Max "+
+                            field.getString("maximum")+" · Mean "+field.getString("mean"))
+                    }
+                }
             reply?.let { response ->
                 response.optJSONObject("tool_activity")?.let{activity->
                     SelectionContainer{Text(activity.getJSONObject("data").toString(2))}
@@ -292,20 +319,6 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
                 for(i in 0 until refs.length()){
                     val ref=refs.getJSONObject(i)
                     Text(ref.getString("document_id")+" · excerpt "+ref.getInt("ordinal")+" · "+ref.getString("revision"))
-                }
-                response.optJSONObject("data_profile")?.let { profile ->
-                    Text(profile.getInt("rows").toString()+" rows")
-                    val columns=profile.getJSONArray("columns")
-                    for(i in 0 until columns.length()){
-                        val field=columns.getJSONObject(i)
-                        val missing=field.getInt("missing")
-                        Text(field.getString("name")+" · "+field.getInt("numeric")+" numeric · "+
-                            field.getInt("other")+" other · "+missing+" missing")
-                        LinearProgressIndicator(progress={ missing.toFloat()/profile.getInt("rows") },
-                            modifier=Modifier.fillMaxWidth())
-                        if(field.getInt("numeric")>0) Text("Min "+field.getString("minimum")+" · Max "+
-                            field.getString("maximum")+" · Mean "+field.getString("mean"))
-                    }
                 }
                 TextButton({draft+=(if(draft.isBlank())"" else "\n\n")+text},enabled=!busy){Text("Append response to draft")}
             }

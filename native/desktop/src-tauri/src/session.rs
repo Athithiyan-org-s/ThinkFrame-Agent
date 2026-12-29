@@ -282,6 +282,21 @@ pub(crate) async fn desktop_request(window:WebviewWindow,state:State<'_,DesktopS
         return Ok(json!({"schema":"thinkframe.native-audit-page.v1","actor_id":actor,"workspace_id":w,
             "organization_id":payload["organization_id"],"command":payload,"scope_workspaces":scope,"page":page}));
     }
+    if resource=="dataContext" && payload["operation"]=="profile_csv" {
+        let fields=payload.as_object().ok_or(INVALID)?;
+        let allowed=["request_id","operation","data_csv","consent"];
+        if fields.len()!=allowed.len() || fields.keys().any(|key|!allowed.contains(&key.as_str()))
+            || payload["consent"]!=true{return Err(INVALID.into());}
+        let request_id=payload["request_id"].as_str().filter(|value|uuid(value)).ok_or(INVALID)?;
+        let csv=payload["data_csv"].as_str().filter(|value|!value.is_empty()
+            && value.len()<=16384 && !value.contains('\0')).ok_or(INVALID)?;
+        let command=json!({"workspace_id":w,"operation":"profile_csv","csv":csv});
+        let result=read(service.http.post(format!("{}/v1/library",service.api))
+            .bearer_auth(token).header("X-Request-ID",request_id.replace('-',""))
+            .timeout(Duration::from_secs(15)).json(&command),16384).await?;
+        return Ok(json!({"schema":"thinkframe.native-profile.v1","workspace_id":w,
+            "actor_id":actor,"request_id":request_id,"profile":result}));
+    }
     if resource=="dataContext"{
         let fields=payload.as_object().ok_or(INVALID)?;
         let allowed=["request_id","prompt","data_csv","max_output_tokens","consent"];

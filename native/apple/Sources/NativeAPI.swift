@@ -1509,6 +1509,15 @@ actor NativeAPI {
         return preview.data
     }
 
+    func profileCsv(workspace: UUID, csv: String) async throws -> StudioReply.Profile {
+        guard (1...16384).contains(csv.utf8.count), !csv.contains("\0") else { throw APIError.configuration }
+        let data = try await request(endpoint("ThinkFrameAPIOrigin",path:"/v1/library"),method:"POST",
+            bearer:access(),body:["workspace_id":workspace.uuidString.lowercased(),"operation":"profile_csv","csv":csv])
+        let result = try JSONDecoder().decode(StudioReply.Profile.self,from:data)
+        guard result.valid else { throw APIError.invalidResponse }
+        return result
+    }
+
     func studio(workspace: UUID, task:String, prompt:String, documents:Bool, csv:String, doi:String="", useDataCite:Bool=false) async throws -> StudioReply {
         let tool=useDataCite ? "datacite_record" : "crossref_work"
         var body:[String:Any] = ["workspace_id":workspace.uuidString.lowercased(),"task":task,"mode":"chat",

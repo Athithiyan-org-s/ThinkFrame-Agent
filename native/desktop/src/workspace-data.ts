@@ -22,12 +22,9 @@ function clipped(value:string){
   return new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,end));
 }
 
-function confirmedData(raw:unknown,workspace:string,actor:string,request:DataRequest):DataReply{
-  const envelope=record(raw,['schema','workspace_id','actor_id','request_id','response']);
-  if(envelope.schema!=='thinkframe.native-data-response.v1'||envelope.workspace_id!==workspace||envelope.actor_id!==actor||envelope.request_id!==request.request_id)throw Error('Data request scope changed');
-  const response=record(envelope.response,['result','documents','memory_ids','data_profile'],['tool_activity']);
-  if(!Array.isArray(response.documents)||response.documents.length||!Array.isArray(response.memory_ids)||response.memory_ids.length||response.tool_activity!=null)throw Error('Unexpected data context');
-  const profile=record(response.data_profile,['rows','columns']);
+type ProfileRequest={operation:'profile_csv';data_csv:string;request_id:string;consent:true};
+function confirmedProfile(value:unknown):DataReply['profile']{
+  const profile=record(value,['rows','columns']);
   if(!integer(profile.rows,250,1)||!Array.isArray(profile.columns)||profile.columns.length<1||profile.columns.length>12)throw Error('Invalid CSV profile');
   const count=profile.rows;
   const columns:Column[]=profile.columns.map(value=>{
@@ -39,6 +36,15 @@ function confirmedData(raw:unknown,workspace:string,actor:string,request:DataReq
     return {name:row.name,missing:row.missing,numeric:row.numeric,other:row.other,minimum:minimum as string|null,maximum:maximum as string|null,mean:mean as string|null};
   });
   if(new Set(columns.map(row=>row.name)).size!==columns.length)throw Error('Duplicate CSV column');
+  return {rows:count,columns};
+}
+
+function confirmedData(raw:unknown,workspace:string,actor:string,request:DataRequest):DataReply{
+  const envelope=record(raw,['schema','workspace_id','actor_id','request_id','response']);
+  if(envelope.schema!=='thinkframe.native-data-response.v1'||envelope.workspace_id!==workspace||envelope.actor_id!==actor||envelope.request_id!==request.request_id)throw Error('Data request scope changed');
+  const response=record(envelope.response,['result','documents','memory_ids','data_profile'],['tool_activity']);
+  if(!Array.isArray(response.documents)||response.documents.length||!Array.isArray(response.memory_ids)||response.memory_ids.length||response.tool_activity!=null)throw Error('Unexpected data context');
+  const {rows:count,columns}=confirmedProfile(response.data_profile);
   const result=record(response.result,['model','text','finish_reason','prompt_tokens','completion_tokens','cost_status'],
     ['steps','total_prompt_tokens','total_completion_tokens','structured','explicit','planning','incomplete_tasks']);
   if(result.model!=='thinkframe-local'||result.cost_status!=='local_no_provider_charge'||!content(result.text,32768,131072)||
@@ -77,7 +83,7 @@ function confirmedData(raw:unknown,workspace:string,actor:string,request:DataReq
 }
 
 function text(parent:HTMLElement,value:string,tag='p'){const element=document.createElement(tag);element.textContent=value;parent.append(element);return element;}
-export function workspaceData(parent:HTMLElement,workspace:string,actor:string,bridge:(command:DataRequest)=>Promise<unknown>,
+export function workspaceData(parent:HTMLElement,workspace:string,actor:string,bridge:(command:DataRequest|ProfileRequest)=>Promise<unknown>,
   isCurrent:()=>boolean,localDraft:()=>string,onDraft:(answer:string)=>boolean,previewWorkbook:(content:string)=>Promise<unknown>){
   let busy=false,disposed=false,epoch=0,review:DataRequest|undefined,flight:number|undefined;
   const controls=document.createElement('fieldset');parent.append(controls);text(controls,'Data Studio · bounded CSV interpretation','legend');
@@ -135,7 +141,7 @@ export function workspaceData(parent:HTMLElement,workspace:string,actor:string,b
     const value=localDraft();if(!value||encoder.encode(value).length>16384||value.includes('\0')){notice.textContent='The existing local draft must contain 1–16,384 UTF-8 bytes without NUL characters. The CSV editor was kept unchanged.';return;}
     csv.value=value;changed();notice.textContent='Local draft copied into the CSV editor. No data has been submitted.';
   });
-  function profileTable(value:DataReply){
+  function profileTable(value:Pick<DataReply,"profile">){
     const container=document.createElement('div');container.style.overflowX='auto';resultPanel.append(container);
     const table=document.createElement('table');container.append(table);text(table,'Backend-computed profile · '+value.profile.rows+' data rows','caption');
     const head=document.createElement('thead'),header=document.createElement('tr');head.append(header);table.append(head);
@@ -177,6 +183,35 @@ export function workspaceData(parent:HTMLElement,workspace:string,actor:string,b
       }}
     }
   }
+  button(controls,'Review statistics without inference',()=>{
+    if(!current()||busy)return;
+    discard();resultPanel.replaceChildren();
+    if(!csv.value||encoder.encode(csv.value).length>16384||csv.value.includes('\0')){
+      notice.textContent='Enter a CSV table up to 16 KiB.';return;
+    }
+    const source=csv.value,reviewEpoch=epoch;
+    text(reviewPanel,'Send only this CSV to the private service for column statistics. No model will run.');
+    text(reviewPanel,source,'pre');
+    button(reviewPanel,'Confirm private analysis',async()=>{
+      if(!current()||busy||epoch!==reviewEpoch||source!==csv.value)return;
+      busy=true;controls.disabled=true;const version=++epoch;flight=version;discard();
+      const request_id=crypto.randomUUID();
+      notice.textContent='Computing statistics…';
+      try{
+        const raw=await bridge({operation:'profile_csv',data_csv:source,request_id,consent:true});
+        if(!current()||epoch!==version)return;
+        const row=record(raw,['schema','actor_id','workspace_id','request_id','profile']);
+        if(row.schema!=='thinkframe.native-profile.v1'||row.actor_id!==actor||row.workspace_id!==workspace||row.request_id!==request_id)throw Error();
+        profileTable({profile:confirmedProfile(row.profile)});
+        notice.textContent='Column statistics received. No inference requested.';
+      }catch{
+        if(current()&&epoch===version)notice.textContent='Statistics unavailable. Check CSV limits and workspace permissions.';
+      }finally{
+        if(flight===version){busy=false;flight=undefined;if(inScope())controls.disabled=document.visibilityState!=='visible';}
+      }
+    });
+    button(reviewPanel,'Discard this review',discard);
+  });
   button(controls,'Review exact CSV and question',()=>{
     discard();resultPanel.replaceChildren();const maximum=Number(limit.value);
     if(!prompt.value.trim()||encoder.encode(prompt.value).length>4000||prompt.value.includes('\0')||!csv.value||encoder.encode(csv.value).length>16384||csv.value.includes('\0')||!integer(maximum,512,1)){
