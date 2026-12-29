@@ -1877,3 +1877,5 @@ AAI-01 · S3-01/04 · S8-01 · In Progress — Local Linux gateway image built w
 AAI-07 · S5-07/S7-01 · In Progress — Desktop now supports reviewed submission, history, cancellation, erase and verified private downloads. TypeScript and Vite passed. Isolated Chromium checks exercised consent, altered content, actor mismatch and stale workspace protection through a fixture bridge. Native OS execution remains open.
 
 AAI-07 · S4-01/02/S5-07/S8-01 · In Progress — Rust release image started offline as UID 65532 with a mode 0600 socket. Four Rust tests and Clippy passed. Sixteen real renders matched, sixteen altered receipts and a missing input digest were refused. All 18 evidence tests passed after allowing omitted BI_RGB size. Local replay reconciled 396 migrations and passed eight render lifecycle cases.
+
+AAI-07 · S5-07/S7-01 · In Progress — Next.js rejects ambiguous designs, stale or mismatched responses and altered download bytes. Desktop accepts the standard optional BI_RGB size. Web TypeScript and desktop production frontend builds passed. Web tests passed 402 with 16 skipped. Chromium desktop fixture checks passed.

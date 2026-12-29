@@ -1,5 +1,6 @@
 'use client';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { checkJsonFields } from '@/lib/json-fields';
 import { renderDesign, renderHistory, type RenderRow } from '@/lib/workflows';
 
 const graphic = {
@@ -23,6 +24,7 @@ export default function MediaRenderPanel({
 }: {
   workspaceId: string;
 }) {
+  const panel = useRef<HTMLElement>(null);
   const [design, setDesign] = useState(JSON.stringify(graphic, null, 2));
   const [rows, setRows] = useState<RenderRow[]>([]);
   const [busy, setBusy] = useState(false);
@@ -41,7 +43,23 @@ export default function MediaRenderPanel({
       }),
     });
     if (!response.ok) throw Error('Request unavailable');
-    return renderHistory.parse((await response.json()).data);
+    const raw = await response.text();
+    checkJsonFields(raw);
+    const history = renderHistory.parse(JSON.parse(raw).data);
+    if (
+      !panel.current?.isConnected ||
+      history.some(
+        (row) =>
+          row.workspace_id !== workspaceId ||
+          !(Date.parse(row.expires_at) > Date.now()) ||
+          (action !== 'read' && row.artifact) ||
+          (action === 'erase' && row.id === fields.id),
+      ) ||
+      (['submit', 'read'].includes(action) &&
+        (history.length !== 1 || history[0]?.id !== fields.id))
+    )
+      throw Error('Unconfirmed render');
+    return history;
   }
   async function act(
     action: 'submit' | 'list' | 'read' | 'cancel' | 'erase',
@@ -53,6 +71,7 @@ export default function MediaRenderPanel({
     try {
       let fields: Record<string, unknown> = id ? { id } : {};
       if (action === 'submit') {
+        checkJsonFields(design);
         const parsed = renderDesign.parse(JSON.parse(design));
         if (
           !confirm(
@@ -81,6 +100,15 @@ export default function MediaRenderPanel({
         const bytes = Uint8Array.from(artifact.hex.match(/../g) ?? [], (x) =>
           parseInt(x, 16),
         );
+        const digest = await crypto.subtle.digest('SHA-256', bytes);
+        if (
+          !panel.current?.isConnected ||
+          !(Date.parse(row.expires_at) > Date.now()) ||
+          Array.from(new Uint8Array(digest), (b) =>
+            b.toString(16).padStart(2, '0'),
+          ).join('') !== artifact.sha256
+        )
+          throw Error('Unverified artifact');
         const url = URL.createObjectURL(
           new Blob([bytes], { type: artifact.mime }),
         );
@@ -118,7 +146,7 @@ export default function MediaRenderPanel({
     }
   }
   return (
-    <section aria-label="Private background media renders">
+    <section ref={panel} aria-label="Private background media renders">
       <h3>Private background renders</h3>
       <p>
         Review a small procedural design. The local worker produces a 128 × 128

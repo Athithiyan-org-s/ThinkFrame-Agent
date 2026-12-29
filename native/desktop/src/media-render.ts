@@ -109,7 +109,7 @@ async function verifiedFile(row: Row) {
       word(22) !== 128 ||
       word(26) !== 0x80001 ||
       word(30) !== 0 ||
-      word(34) !== 16384 ||
+      ![0, 16384].includes(word(34)) ||
       word(38) !== 0 ||
       word(42) !== 0 ||
       word(50) !== 0 ||
