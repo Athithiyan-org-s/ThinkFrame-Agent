@@ -56,7 +56,7 @@ fun PrivateMedia(api:NativeApi,workspace:String,back:()->Unit){
     var title by remember{mutableStateOf("")}
     var notice by remember{mutableStateOf("")}
     var busy by remember{mutableStateOf(false)}
-    var pending by remember{mutableStateOf<ConfirmMedia?>(null)}
+    var pending by remember(workspace){mutableStateOf<ConfirmMedia?>(null)}
     var editing by remember(workspace){mutableStateOf<String?>(null)}
     var selected by remember{mutableStateOf<String?>(null)}
     var renderJobs by remember(workspace){mutableStateOf(emptyList<JSONObject>())}
@@ -224,6 +224,15 @@ fun PrivateMedia(api:NativeApi,workspace:String,back:()->Unit){
             Text("Up to 32 MiB. Exported files remain outside ThinkFrame.")
             OutlinedTextField(title,{if(it.length<=120)title=it},enabled=!busy,label={Text("Upload title")})
             OutlinedButton({picker.launch((formats.values+listOf("audio/x-wav","audio/x-aiff","image/x-ms-bmp")).toTypedArray())},enabled=!busy&&title.isNotBlank()){Text("Choose file")}
+            actor?.let{owner->
+                key(workspace,owner){
+                    CameraDraft(!busy && pending==null){bytes->
+                        pending=ConfirmMedia("Upload this camera thumbnail as a new private PNG in this workspace?"){
+                            if(owner==actor)load("copy",copy="thinkframe-camera.png" to bytes)
+                        }
+                    }
+                }
+            }
             Button({load()},enabled=!busy){Text("Refresh files")}
             if(busy)LinearProgressIndicator()
             if(notice.isNotEmpty())Text(notice)

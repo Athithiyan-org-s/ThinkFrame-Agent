@@ -86,6 +86,16 @@ struct MediaLibrary:View {
                 Text("Upload up to 32 MiB. Media remains private in this workspace. Exported files remain outside ThinkFrame.")
                 Button("Refresh files"){load()}
                 Button("Choose file"){importing=true}
+                #if os(iOS) && !targetEnvironment(macCatalyst)
+                if let owner=actor {
+                    CameraDraft { data in
+                        decision=Decision(text:"Upload this resized photo as a new private PNG in this workspace?") {
+                            guard owner==actor else {return}
+                            load("copy",copy:(data,"thinkframe-camera.png"))
+                        }
+                    }.id(workspace.uuidString+owner.uuidString)
+                }
+                #endif
                 if busy{ProgressView()}
                 if !message.isEmpty{Text(message)}
                 ForEach(entries){ item in

@@ -254,3 +254,45 @@ internal fun MediaDraft(api:NativeApi,workspace:String,actor:String,path:String,
         TextButton({upload(filename,draft.bytes)},enabled=ready){Text("Save as new private file")}
     }
 }
+
+@Composable
+internal fun CameraDraft(enabled:Boolean,review:(ByteArray)->Unit) {
+    val context=LocalContext.current
+    val camera=remember(context){context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)}
+    if(!camera){
+        Text("Camera unavailable. Choose an existing image instead.")
+        return
+    }
+    var draft by remember{mutableStateOf<Render?>(null)}
+    var waiting by remember{mutableStateOf(false)}
+    var message by remember{mutableStateOf("")}
+    val launcher=rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()){ bitmap->
+        val expected=waiting
+        waiting=false
+        if(!expected || bitmap==null){
+            bitmap?.recycle()
+            message="No camera image received."
+        }else try{
+            require(bitmap.width in 1..2048 && bitmap.height in 1..2048 && bitmap.byteCount<=16777216)
+            draft=renderPixels(bitmap,1,960,false)
+            message="Review this PNG before uploading. Only the resized pixels will be sent."
+        }catch(_:Exception){
+            bitmap.recycle()
+            message="Unsupported camera preview. Choose an existing image instead."
+        }
+    }
+    if(message.isNotBlank())Text(message)
+    val current=draft
+    if(current==null){
+        Text("The device camera app supplies a thumbnail and may keep a copy. ThinkFrame uploads only after confirmation.")
+        OutlinedButton({
+            waiting=true
+            try{launcher.launch(null)}
+            catch(_:Exception){waiting=false;message="Camera unavailable or access denied."}
+        },enabled=enabled&&!waiting){Text("Open camera for a thumbnail")}
+    }else{
+        current.image?.let { Image(it.asImageBitmap(),"Captured thumbnail",Modifier.fillMaxWidth().heightIn(max=280.dp)) }
+        OutlinedButton({review(current.bytes)},enabled=enabled){Text("Review thumbnail upload")}
+        TextButton({draft=null;message=""},enabled=enabled){Text("Discard thumbnail")}
+    }
+}

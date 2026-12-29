@@ -9,6 +9,7 @@
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>UILaunchScreen</key><dict/>
+<key>NSCameraUsageDescription</key><string>Take a photo to review before choosing whether to upload a resized copy to your private ThinkFrame workspace.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Connect to your approved private ThinkFrame HTTPS gateway.</string>
 <key>ThinkFrameBrowserOrigin</key><string>$(THINKFRAME_BROWSER_ORIGIN)</string>
 <key>ThinkFrameAPIOrigin</key><string>$(THINKFRAME_API_ORIGIN)</string>
