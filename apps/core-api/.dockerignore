@@ -145,6 +145,7 @@
 !web_library.py
 !web_media.py
 !public_web_assets/import-document.js
+!public_web_assets/comparison-ratings.js
 !public_web_assets/media-upload.js
 !public_web_assets/local-token-stream.js
 !graph_media_authorization.py

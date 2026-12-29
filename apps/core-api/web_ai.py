@@ -4181,6 +4181,16 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         if len(result)!=len(identifiers):
             bad_core()
         content='<p>Comparing saved answers. No inference requested.</p>'
+        content += '<details data-comparison-ratings><summary>Rate these answers</summary>'
+        content += '<p>Your ratings stay in this view. Use 1 for poor and 5 for excellent. Verify claims before rating accuracy.</p>'
+        for number,item in enumerate(result,1):
+            content += '<fieldset><legend>Answer '+str(number)+' · '+e(item.get('model_id',''))+'</legend>'
+            content += '<label><input type="checkbox" autocomplete="off">My preferred answer</label>'
+            for name in ('Accuracy','Completeness','Clarity','Relevance','Instruction following'):
+                content += '<label>'+name+'<select autocomplete="off"><option value="">Unrated</option>'
+                content += ''.join(f'<option>{score}</option>' for score in range(1,6))+'</select></label>'
+            content += '<output>0 of 5 rated</output></fieldset>'
+        content += '<button type="button">Reset ratings</button></details>'
         for identifier,raw in zip(identifiers,result):
             entry=check_gemini_run(raw,workspace,session,identifier)
             if entry['answer_state']!='available':

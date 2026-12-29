@@ -2576,10 +2576,42 @@ function hostedChat(){
       row.kind!=="gemini_chat"||row.state!=="succeeded"||row.answer_state!=="available"||
       row.usage?.cost_status!=="zero_verified"||!row.answer?.trim()))throw Error();
     runs(result,"gemini");
+    comparisonRatings(result);
     if(result.some(row=>row.prompt!==result[0].prompt||row.max_output!==result[0].max_output))
       status.textContent="Prompts or output limits differ. Account for this when comparing usage and timing.";
   });
   text(page,"Start a new hosted request under Objectives. Choose Gemini to review the model and payload.");
+}
+
+function comparisonRatings(rows:Row[]){
+  const panel=document.createElement("details");
+  text(panel,"Rate these answers","summary");
+  text(panel,"Your ratings stay in this view. Use 1 for poor and 5 for excellent. Verify claims before rating accuracy.");
+  const preferred:HTMLInputElement[]=[];
+  const reset:Array<()=>void>=[];
+  rows.forEach((row,index)=>{
+    const group=document.createElement("fieldset");panel.append(group);
+    text(group,"Answer "+(index+1)+" · "+row.model_id,"legend");
+    const choice=document.createElement("input");choice.type="checkbox";
+    text(group,"My preferred answer","label").prepend(choice);
+    preferred.push(choice);
+    choice.onchange=()=>{if(choice.checked)for(const other of preferred)if(other!==choice)other.checked=false;};
+    const fields=["Accuracy","Completeness","Clarity","Relevance","Instruction following"].map(name=>{
+      const field=document.createElement("select");
+      field.add(new Option("Unrated",""));
+      for(let value=1;value<=5;value++)field.add(new Option(String(value),String(value)));
+      text(group,name,"label").append(field);
+      return field;
+    });
+    const score=text(group,"0 of 5 rated","output");
+    group.onchange=()=>{
+      const values=fields.map(field=>Number(field.value)).filter(Boolean);
+      score.textContent=values.length===5?"Total: "+values.reduce((a,b)=>a+b,0)+" / 25":values.length+" of 5 rated";
+    };
+    reset.push(()=>{choice.checked=false;for(const field of fields)field.value="";score.textContent="0 of 5 rated";});
+  });
+  button(panel,"Reset ratings",async()=>reset.forEach(clear=>clear()));
+  output.prepend(panel);
 }
 
 async function threadPage(source_id:string,offset:number){

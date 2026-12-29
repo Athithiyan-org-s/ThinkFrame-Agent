@@ -1715,6 +1715,12 @@ export default function GeminiWorkspace({
               sources={comparison.map((row) => row.id)}
             />
           )}
+          {comparison.length > 1 && (
+            <ComparisonRatings
+              key={comparison.map((row) => row.id).join()}
+              answers={comparison}
+            />
+          )}
           <div className="feedback" aria-label="Comparison results">
             {comparison.map((row) => (
               <Answer key={row.id} row={row} />
@@ -2022,5 +2028,84 @@ function RecoveryRun({ objective }: { objective: ObjectiveView }) {
         Refresh local run
       </button>
     </section>
+  );
+}
+
+function ComparisonRatings({ answers }: { answers: GeminiRun[] }) {
+  const criteria = [
+    'Accuracy',
+    'Completeness',
+    'Clarity',
+    'Relevance',
+    'Instruction following',
+  ];
+  const [scores, setScores] = useState<Record<string, number>>({});
+  const [preferred, setPreferred] = useState('');
+  return (
+    <details>
+      <summary>Rate these answers</summary>
+      <p>
+        Your ratings stay in this view. Use 1 for poor and 5 for excellent.
+        Verify claims before rating accuracy.
+      </p>
+      {answers.map((row, index) => {
+        const points = criteria
+          .map((name) => scores[row.id + name] ?? 0)
+          .filter(Boolean);
+        return (
+          <fieldset key={row.id}>
+            <legend>
+              Answer {index + 1} · {row.model_id}
+            </legend>
+            <label>
+              <input
+                type="checkbox"
+                checked={preferred === row.id}
+                onChange={() =>
+                  setPreferred(preferred === row.id ? '' : row.id)
+                }
+              />
+              My preferred answer
+            </label>
+            {criteria.map((name) => {
+              const key = row.id + name;
+              return (
+                <label key={key}>
+                  {name}
+                  <select
+                    value={scores[key] ?? 0}
+                    onChange={(event) => {
+                      const value = Number(event.target.value);
+                      setScores((previous) => ({ ...previous, [key]: value }));
+                    }}
+                  >
+                    <option value={0}>Unrated</option>
+                    {[1, 2, 3, 4, 5].map((value) => (
+                      <option key={value} value={value}>
+                        {value}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              );
+            })}
+            <output>
+              {points.length === criteria.length
+                ? 'Total: ' + points.reduce((a, b) => a + b, 0) + ' / 25'
+                : points.length + ' of 5 rated'}
+            </output>
+          </fieldset>
+        );
+      })}
+      <button
+        type="button"
+        onClick={() => {
+          setScores({});
+          setPreferred('');
+        }}
+      >
+        Reset ratings
+      </button>
+    </details>
   );
 }

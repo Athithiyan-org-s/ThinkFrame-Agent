@@ -314,6 +314,9 @@ struct GeminiView: View {
                     if (2...3).contains(comparison.count) {
                         LocalSynthesis(api:api,workspace:membership.id,rows:comparison).id(comparison.map(\.id)).disabled(busy)
                     }
+                    if !comparison.isEmpty {
+                        ComparisonRatings(answers:comparison).id(comparison.map(\.id))
+                    }
                     ForEach(comparison) { row in
                         Text(row.model_id).bold()
                         Text(row.prompt).font(.caption)
@@ -630,6 +633,36 @@ private struct SiblingConsentPanel: View {
             }
             Button("Authorize both requests") {approved.removeAll();approve()}
                 .disabled(busy || !pair.children.allSatisfy{approved.contains($0.digest)})
+        }
+    }
+}
+
+private struct ComparisonRatings: View {
+    let answers:[GeminiRun]
+    private let criteria=["Accuracy","Completeness","Clarity","Relevance","Instruction following"]
+    @State private var scores:[String:Int]=[:]
+    @State private var preferred:UUID?
+
+    var body:some View {
+        DisclosureGroup("Rate these answers") {
+            Text("Your ratings stay in this view. Use 1 for poor and 5 for excellent. Verify claims before rating accuracy.")
+            ForEach(answers) { answer in
+                let number=(answers.firstIndex { $0.id==answer.id } ?? 0)+1
+                Text("Answer \(number) · \(answer.model_id)").bold()
+                Button(preferred==answer.id ? "Clear preference" : "Prefer this answer") {
+                    preferred = preferred==answer.id ? nil : answer.id
+                }.buttonStyle(.borderless)
+                ForEach(criteria,id:\.self) { name in
+                    let key=answer.id.uuidString+name
+                    Picker(name,selection:Binding(get:{scores[key] ?? 0},set:{scores[key]=$0})) {
+                        Text("Unrated").tag(0)
+                        ForEach(1...5,id:\.self) { Text(String($0)).tag($0) }
+                    }
+                }
+                let points=criteria.compactMap { scores[answer.id.uuidString+$0] }.filter { $0>0 }
+                Text(points.count==criteria.count ? "Total: \(points.reduce(0,+)) / 25" : "\(points.count) of 5 rated")
+            }
+            Button("Reset ratings") { scores=[:];preferred=nil }.buttonStyle(.borderless)
         }
     }
 }

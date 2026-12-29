@@ -3429,4 +3429,6 @@ AAI-03 · S3-01 · In Progress — Shared byte and header checks now guard objec
 
 AAI-05 · S5-07 · In Progress — Number authorized pasted excerpts without accessing or modifying files. Tested Chromium on three surfaces, 42 Python Web tests, Next 402 passed and 16 skipped, TypeScript, desktop build, Kotlin compile, Swift parse and 4 extracted cases. Synthetic Transformers CPU coding request used 98 input and 8 output tokens, with no quality claim.
 
-AAI-03 · S3-06 · In Progress — Concurrent read-only comparison preserves order, checks scope and release, and flags unequal prompts or output limits. Synthesis remains capped at three. Eight isolated Core cases, Python comparison form, 185 focused tests, web 402 passed and 16 skipped, TypeScript, desktop build, Kotlin compile and Swift parse passed. No provider requests.
+AAI-07 · S7-04 · In Progress — Concurrent read-only comparison preserves order, checks scope and release, and flags unequal prompts or output limits. Synthesis remains capped at three. Eight isolated Core cases, Python comparison form, 185 focused tests, web 402 passed and 16 skipped, TypeScript, desktop build, Kotlin compile and Swift parse passed. No provider requests.
+
+AAI-07 · S7-04 · In Progress — Session-only comparison ratings, preferred answer and reset without provider traffic. Chromium checked three surfaces. Python Web 45 tests, Next 402 passed and 16 skipped, TypeScript, desktop build, Kotlin compile and Swift parse passed.

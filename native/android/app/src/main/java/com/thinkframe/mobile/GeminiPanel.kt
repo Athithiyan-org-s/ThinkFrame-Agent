@@ -430,6 +430,9 @@ fun GeminiPanel(api: NativeApi, workspace: Workspace, foreground:Boolean,onBack:
                     if(comparison.size in 2..3)key(workspace.id,comparison.map{it.id}){
                         LocalSynthesis(api,workspace.id,comparison,!busy)
                     }
+                    if(comparison.isNotEmpty())key(workspace.id,comparison.map{it.id}){
+                        ComparisonRatings(comparison)
+                    }
                     comparison.forEach { result ->
                         Text(result.model,style=MaterialTheme.typography.titleMedium)
                         Text(result.prompt)
@@ -564,4 +567,39 @@ fun GeminiPanel(api: NativeApi, workspace: Workspace, foreground:Boolean,onBack:
                 }
             }){Text("Forget")}})
     }
+}
+
+@Composable
+private fun ComparisonRatings(answers:List<GeminiRun>) {
+    val criteria=listOf("Accuracy","Completeness","Clarity","Relevance","Instruction following")
+    val scores=remember{mutableStateMapOf<Pair<String,String>,Int>()}
+    var preferred by remember{mutableStateOf<String?>(null)}
+    var expanded by remember{mutableStateOf(false)}
+    TextButton({expanded=!expanded}){Text(if(expanded)"Hide ratings" else "Rate these answers")}
+    if(!expanded)return
+    Text("Your ratings stay in this view. Use 1 for poor and 5 for excellent. Verify claims before rating accuracy.")
+    answers.forEachIndexed { index,answer->
+        val label="Answer ${index+1} · ${answer.model}"
+        val points=criteria.mapNotNull{scores[answer.id to it]}
+        Text(label,style=MaterialTheme.typography.titleMedium)
+        FilterChip(preferred==answer.id,{preferred=if(preferred==answer.id)null else answer.id},
+            {Text("My preferred answer")})
+        criteria.forEach { criterion->
+            val key=answer.id to criterion
+            var open by remember{mutableStateOf(false)}
+            Box {
+                OutlinedButton({open=true}){Text(criterion+" · "+(scores[key]?.toString()?:"Unrated"))}
+                DropdownMenu(open,{open=false}){
+                    (0..5).forEach { score->
+                        DropdownMenuItem(text={Text(if(score==0)"Unrated" else score.toString())},onClick={
+                            if(score==0)scores.remove(key) else scores[key]=score
+                            open=false
+                        })
+                    }
+                }
+            }
+        }
+        Text(if(points.size==criteria.size)"Total: ${points.sum()} / 25" else "${points.size} of 5 rated")
+    }
+    TextButton({scores.clear();preferred=null}){Text("Reset ratings")}
 }

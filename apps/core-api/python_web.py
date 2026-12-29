@@ -65,6 +65,8 @@ def page(title: str, content: str, *, csrf: str | None = None, private=False, st
     script = '<script defer src="/assets/run-stream.js"></script>' if "data-run-stream=" in content and private else ""
     if private and ("data-import-document=" in content or "data-code-excerpt" in content):
         script += '<script defer src="/assets/import-document.js"></script>'
+    if private and "data-comparison-ratings" in content:
+        script += '<script defer src="/assets/comparison-ratings.js"></script>'
     if private and "data-media-upload=" in content:
         script += '<script defer src="/assets/media-upload.js"></script>'
     if private and "data-local-token-stream=" in content:
@@ -361,6 +363,10 @@ def create_app(auth_transport=None, core_transport=None) -> FastAPI:
     @app.get("/assets/import-document.js")
     async def import_document_script():
         return FileResponse(ASSETS / "import-document.js",media_type="text/javascript")
+
+    @app.get("/assets/comparison-ratings.js")
+    async def comparison_ratings_script():
+        return FileResponse(ASSETS / "comparison-ratings.js",media_type="text/javascript")
 
     @app.get("/assets/media-upload.js")
     async def media_upload_script():
