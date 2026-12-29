@@ -374,17 +374,61 @@ async def stream_provider_chat(
     max_tokens: int = 256,
     temperature: float = 0.2,
 ) -> AsyncIterator[str]:
-    result = await execute_provider_chat(
-        user_id=user_id,
-        workspace_id=workspace_id,
-        provider_key=provider_key,
-        model_id=model_id,
-        messages=messages,
-        max_tokens=max_tokens,
-        temperature=temperature,
-    )
-    yield f"data: {json.dumps(result)}\n\n"
-    yield "data: [DONE]\n\n"
+    if provider_key != "local_llama_cpp" or is_provider_in_cooldown(provider_key):
+        raise HTTPException(403, "Local stream unavailable")
+    if not workspace_id or model_id != "local" or not messages or any(
+        set(m) != {"content", "role"} or not isinstance(m["content"], str)
+        or m["role"] not in ("user", "assistant", "system") for m in messages
+    ):
+        raise HTTPException(422, "Invalid local conversation")
+    conn = await _db_conn()
+    try:
+        await provider_admission(conn, user_id, workspace_id)
+    finally:
+        await conn.close()
+    return _local_events(user_id, workspace_id, model_id, messages, max_tokens, temperature)
+
+
+async def _local_events(user_id, workspace_id, model_id, messages, max_tokens, temperature) -> AsyncIterator[str]:
+    url = f"http://127.0.0.1:{local_server_port()}/v1/chat/completions"
+    payload = {"model": model_id, "messages": messages, "max_tokens": max_tokens,
+               "temperature": temperature, "stream": True, "stream_options": {"include_usage": True}}
+    usage = {}
+    size = 0
+    try:
+        async with httpx.AsyncClient(timeout=60, trust_env=False) as client:
+            async with client.stream("POST", url, json=payload) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    event = json.loads(data)
+                    if event.get("usage"):
+                        usage = event["usage"]
+                    choices = event.get("choices")
+                    if not choices:
+                        continue
+                    text = choices[0].get("delta", {}).get("content")
+                    if text:
+                        size += len(text.encode())
+                        if size > 131072:
+                            raise ValueError
+                        yield "data: " + json.dumps({"delta": text}, ensure_ascii=False) + "\n\n"
+                else:
+                    raise ValueError
+        incoming, outgoing = usage.get("prompt_tokens"), usage.get("completion_tokens")
+        if any(type(n) is not int or n < 0 for n in (incoming, outgoing)):
+            raise ValueError
+        await _record_usage_receipt(user_id=user_id, workspace_id=workspace_id,
+                                    provider_key="local_llama_cpp", model_id=model_id,
+                                    is_paid=False, input_tokens=incoming, output_tokens=outgoing)
+        yield "data: " + json.dumps({"output_tokens": outgoing, "input_tokens": incoming, "cost_usd": 0}) + "\n\n"
+        yield "data: [DONE]\n\n"
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError, IndexError, KeyError):
+        yield 'data: {"error":"Local generation interrupted"}\n\n'
 
 
 class PolicyRoutedTextGateway:

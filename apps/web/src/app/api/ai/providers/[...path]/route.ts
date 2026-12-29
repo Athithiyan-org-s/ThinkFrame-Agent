@@ -19,6 +19,7 @@ async function handle(request: Request, context: { params: Promise<{ path: strin
     if (error || !user?.email_confirmed_at) return fail(401);
     const { data: { session }, error: sessionError } = await client.auth.getSession();
     if (sessionError || session?.user.id !== user.id) return fail(401);
+    let streaming = false;
     let body: string | undefined;
     if (method === 'POST' || method === 'PUT') {
       if (request.headers.get('content-type')?.split(';')[0]?.trim() !== 'application/json') return fail(415);
@@ -27,7 +28,8 @@ async function handle(request: Request, context: { params: Promise<{ path: strin
       if (path === 'chat') {
         const workspace = await getActiveWorkspaceId();
         if (!workspace || parsed.body.workspace_id !== workspace) return fail(409);
-        parsed.body.stream = false;
+        streaming = parsed.body.provider_key === 'local_llama_cpp' && parsed.body.stream === true;
+        parsed.body.stream = streaming;
       }
       body = JSON.stringify(parsed.body);
     }
@@ -37,6 +39,8 @@ async function handle(request: Request, context: { params: Promise<{ path: strin
       headers: { Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' },
     });
     if (response.status >= 500) return fail(503);
+    if (streaming && response.ok && response.body && response.headers.get('content-type')?.startsWith('text/event-stream'))
+      return new Response(response.body, {headers:{...headers,'Content-Type':'text/event-stream','X-Accel-Buffering':'no'}});
     return Response.json(await readTransportJson(response, 524288), { status: response.status, headers });
   } catch {
     return fail(503);

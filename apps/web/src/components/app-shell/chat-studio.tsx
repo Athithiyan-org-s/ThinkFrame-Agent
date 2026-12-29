@@ -150,8 +150,9 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
         } else {
           const response=await fetch('/api/ai/providers/chat',{method:'POST',signal:abort.signal,cache:'no-store',
             headers:{'Content-Type':'application/json'},body:JSON.stringify({provider_key:model.provider_key,model_id:model.model_id,maximum_cost_usd:model.maximum_cost_usd,workspace_id:workspace,
-              request_id,messages,max_tokens:512,paid_consent:model.maximum_cost_usd!==undefined})});
-          const result=await response.json();
+              request_id,messages,stream:model.provider_key==="local_llama_cpp",max_tokens:512,paid_consent:model.maximum_cost_usd!==undefined})});
+          const result=response.ok && response.headers.get('content-type')?.startsWith('text/event-stream')
+            ? await readGeneration(response,answer=>patch(i,{answer})) : await response.json();
           if(!response.ok || !result.content?.trim()) throw Error();
           patch(i,{answer:result.content,state:'complete',usage:result.output_tokens+' output tokens · $'+result.cost_usd});
         }
@@ -247,4 +248,30 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
       </div>
     </footer>
   </section>;
+}
+
+async function readGeneration(response:Response,update:(answer:string)=>void) {
+  if (!response.body) throw Error();
+  const reader=response.body.pipeThrough(new TextDecoderStream('utf-8',{fatal:true})).getReader();
+  let buffer='',content='',tokens:number|undefined,bytes=0;
+  try {
+    while(true){
+      const {done,value}=await reader.read();
+      if(done) throw Error();
+      bytes+=size(value);
+      if(bytes>1048576) throw Error();
+      buffer+=value;
+      let boundary;
+      while((boundary=buffer.indexOf('\n\n'))>=0){
+        const frame=buffer.slice(0,boundary);
+        buffer=buffer.slice(boundary+2);
+        if(frame==='data: [DONE]' && tokens!==undefined) return {content,output_tokens:tokens,cost_usd:0};
+        if(!frame.startsWith('data: ') || tokens!==undefined) throw Error();
+        const row=JSON.parse(frame.slice(6));
+        if(typeof row.delta==='string'){content+=row.delta;update(content);}
+        else if(Number.isSafeInteger(row.output_tokens) && row.output_tokens>=0) tokens=row.output_tokens;
+        else throw Error();
+      }
+    }
+  } finally {await reader.cancel().catch(()=>undefined);}
 }

@@ -218,6 +218,15 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
 
     @router.post("/chat")
     async def chat_with_provider(body: ProviderChatRequest, uid: UUID = Depends(identity)):
+        if body.stream and body.provider_key == "local_llama_cpp":
+            if body.custom_base_url or body.tools or body.attachments:
+                raise HTTPException(422, "Only local text streaming is supported")
+            events = await stream_provider_chat(
+                user_id=uid, workspace_id=body.workspace_id, provider_key=body.provider_key,
+                model_id=body.model_id, messages=body.messages, max_tokens=body.max_tokens,
+                temperature=body.temperature)
+            return StreamingResponse(events, media_type="text/event-stream",
+                                     headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
         result = await execute_provider_chat(
             user_id=uid,
             workspace_id=body.workspace_id,
