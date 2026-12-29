@@ -90,14 +90,10 @@ async def rpc(upstream,headers,name,params,shape):
                     raise HTTPException(502,"Offline response too large")
                 body.extend(chunk)
         adapter = TypeAdapter(shape)
-        if name in {"dispatch_objective_model", "read_local_release_receipts", "read_residency_history",
-                    "read_local_ai_run", "list_local_ai_runs", "submit_local_ai_run", "submit_local_with_context",
-                    "submit_workflow_citations", "submit_workflow_continuation", "read_tool_workflow", "list_tool_workflows", "submit_tool_workflow"}:
-            value = adapter.validate_json(checked_command(body))
-        elif name in _EXECUTION_RESPONSES:
+        if name in _EXECUTION_RESPONSES:
             value = adapter.validate_python(decode_execution_json(body))
         else:
-            value = adapter.validate_json(bytes(body))
+            value = adapter.validate_json(checked_command(body))
         if (name == "gemini_turn" and params.get("p_action") != "thread") or name in {"dispatch_objective_model", "submit_reviewed_turn","submit_retained_local_recovery","submit_mixed_objective","submit_authorized_gemini","submit_authorized_gemini_turn","hybrid_root","submit_agent_objective","submit_granted_objective","submit_offline_run", "submit_offline_agent_run", "queue_knowledge_ingest", "queue_knowledge_reindex", "submit_tool_workflow", "submit_workflow_citations", "submit_workflow_continuation","submit_local_ai_run","submit_local_with_context","submit_confirmed_gemini_child","submit_confirmed_gemini_siblings", "trigger_workflow_schedule"}:
             from redis_coordination import signal_job
             await signal_job()

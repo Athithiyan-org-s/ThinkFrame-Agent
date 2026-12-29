@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, JsonValue, ValidationError
 
+from caller_identity import authenticated_user, bounded_get
 from execution_json import decode_execution_json
 from account_data import AccountData, AvatarFailure, Caller, detach_avatar, publish_avatar, read_avatar_bytes
 from invitation_service import InvitationFailure, invitation_command
@@ -122,20 +123,6 @@ def credentials(authorization: str | None) -> tuple[str, dict[str, str]]:
     return origin, {"apikey": key, "Authorization": f"Bearer {parts[1]}"}
 
 
-async def authenticated_user(upstream: httpx.AsyncClient, headers: dict[str, str]) -> UUID:
-    user = await upstream.get("/auth/v1/user", headers=headers)
-    if user.status_code in (400, 401, 403):
-        raise HTTPException(401, "Unauthorized")
-    if not user.is_success:
-        raise HTTPException(503, "Authentication unavailable")
-    identity = user.json()
-    if not isinstance(identity, dict) or identity.get("is_anonymous") is True:
-        raise HTTPException(401, "Unauthorized")
-    if not isinstance(identity.get("id"), str):
-        raise ValueError("Invalid upstream identity")
-    return UUID(identity["id"])
-
-
 class CommandRequest(Request):
     async def json(self):
         try:
@@ -220,14 +207,14 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
         try:
             async with client(origin) as upstream:
                 user_id = await authenticated_user(upstream, headers)
-                result = await upstream.get(
-                    "/rest/v1/profiles",
+                result = await bounded_get(
+                    upstream, "/rest/v1/profiles",
                     headers=headers,
                     params={"select": "user_id,display_name,avatar_path,preferences,updated_at", "user_id": f"eq.{user_id}", "limit": "2"},
                 )
                 if not result.is_success:
                     raise HTTPException(502, "Profile fetch failed")
-                rows = result.json()
+                rows = decode_execution_json(result.content)
                 if not isinstance(rows, list) or len(rows) > 1:
                     raise HTTPException(502, "Profile fetch failed")
                 if not rows:

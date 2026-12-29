@@ -7,6 +7,8 @@ import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
 
+from caller_identity import authenticated_user, require_active_workspace
+from execution_json import checked_command
 from model_hub import MAX_BYTES, ModelHub, ModelHubError, ModelQuery, ModelType
 from provider_contracts import HostedProvider
 
@@ -58,22 +60,8 @@ def registry_hub(upstream: httpx.AsyncClient, headers: dict[str, str], provider:
 async def authorize_catalog(upstream: httpx.AsyncClient, headers: dict[str, str]) -> None:
     # The database RPC checks the same current membership and confirmation again.
     async with asyncio.timeout(5):
-        response = await upstream.get("/auth/v1/user", headers=headers)
-        if response.status_code in (400, 401, 403):
-            raise HTTPException(401, "Unauthorized")
-        if not response.is_success:
-            raise HTTPException(503, "Catalog unavailable")
-        user = response.json()
-        if not isinstance(user, dict) or not user.get("email_confirmed_at") or user.get("is_anonymous") is True:
-            raise HTTPException(401, "Unauthorized")
-        membership = await upstream.get("/rest/v1/workspace_members", headers=headers,
-                                        params={"select": "workspace_id", "user_id": "eq." + str(user["id"]),
-                                                "status": "eq.active", "limit": "1"})
-        if not membership.is_success:
-            raise HTTPException(503, "Catalog unavailable")
-        rows = membership.json()
-        if not isinstance(rows, list) or not rows:
-            raise HTTPException(403, "Catalog access denied")
+        actor = await authenticated_user(upstream, headers, confirmed=True)
+        await require_active_workspace(upstream, headers, actor)
 
 
 async def catalog_page(upstream: httpx.AsyncClient, headers: dict[str, str], query: ModelQuery) -> HubPage:
@@ -178,4 +166,4 @@ async def model_preferences(upstream: httpx.AsyncClient, headers: dict[str, str]
             if len(data) + len(chunk) > 128 * 1024:
                 raise HTTPException(502, "Invalid preferences")
             data.extend(chunk)
-    return HubPreferences.model_validate_json(bytes(data))
+    return HubPreferences.model_validate_json(checked_command(data))

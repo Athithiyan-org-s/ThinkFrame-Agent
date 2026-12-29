@@ -1844,3 +1844,12 @@ after each new check, including same-version replacements. Pending offers
 expire during transfer as well as before it. Five launcher checks, the
 frontend build and a locked Windows GNU check with signed-updates passed.
 No release was downloaded or installed.
+
+### PR #90 · Validate caller identity before workspace operations
+
+In Progress · S2-02/03/05/08 · AAI-03/07/09.
+Core bounds identity, workspace, profile and catalog membership reads.
+Knowledge and administration verify the exact active caller, workspace
+and allowed role. All shared RPC results reject ambiguous JSON fields.
+Local checks passed 87 cases, five subtests and 15 identity, membership
+and release probes using isolated fixtures.

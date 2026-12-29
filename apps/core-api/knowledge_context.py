@@ -1,6 +1,7 @@
 """Caller-bound knowledge visibility shared by local and hosted preview paths."""
 from datetime import UTC, datetime
 
+from caller_identity import require_workspace_role
 from fastapi import HTTPException
 from knowledge_api import Document, Memory
 from knowledge_lifecycle import exact_references
@@ -8,21 +9,7 @@ from offline_api import rpc
 
 
 async def authorize_workspace(upstream, headers, workspace_id, user_id):
-    response = await upstream.get("/rest/v1/workspace_members", headers=headers, params={
-        "select": "workspace_id,user_id,role,status",
-        "workspace_id": f"eq.{workspace_id}", "user_id": f"eq.{user_id}",
-        "status": "eq.active", "limit": "2",
-    })
-    if response.status_code != 200:
-        raise HTTPException(403, "Forbidden")
-    rows = response.json()
-    if (not isinstance(rows, list) or len(rows) != 1
-            or not isinstance(rows[0], dict)
-            or rows[0].get("workspace_id") != str(workspace_id)
-            or rows[0].get("user_id") != str(user_id)
-            or rows[0].get("status") != "active"
-            or rows[0].get("role") not in {"owner", "admin", "manager", "member"}):
-        raise HTTPException(403, "Forbidden")
+    await require_workspace_role(upstream, headers, workspace_id, user_id, ("owner", "admin", "manager", "member"))
 
 
 def live_rows(rows, *, maximum=100):

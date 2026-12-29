@@ -6,6 +6,8 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 import httpx
+from caller_identity import bounded_get, require_workspace_role
+from execution_json import decode_execution_json
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
@@ -36,7 +38,8 @@ class WorkspaceResponse(BaseModel):
 async def read_workspaces(
     upstream: httpx.AsyncClient, headers: dict[str, str], user_id: UUID
 ) -> WorkspaceResponse:
-    result = await upstream.get(
+    result = await bounded_get(
+        upstream,
         "/rest/v1/workspace_members",
         headers={**headers, "Prefer": "count=exact"},
         params={
@@ -48,7 +51,7 @@ async def read_workspaces(
         },
     )
     result.raise_for_status()
-    rows = TypeAdapter(list[ScopedMembership]).validate_python(result.json())
+    rows = TypeAdapter(list[ScopedMembership]).validate_python(decode_execution_json(result.content))
     # Never silently return a partial list when PostgREST's row limit is hit.
     _, separator, total = result.headers.get("Content-Range", "").rpartition("/")
     if not separator or not total.isascii() or not total.isdecimal() or int(total) != len(rows) or len(rows) > 1000:
@@ -114,7 +117,7 @@ def workspace_uuid(value: str, status: int, detail: str) -> UUID:
 def single_row(result: httpx.Response, status: int, detail: str):
     if not result.is_success:
         raise HTTPException(status, detail)
-    rows = result.json()
+    rows = decode_execution_json(result.content)
     if not isinstance(rows, list) or len(rows) > 1:
         raise ValueError("Invalid single row")
     return rows[0] if rows else None
@@ -122,7 +125,7 @@ def single_row(result: httpx.Response, status: int, detail: str):
 
 async def read_workspace_detail(upstream: httpx.AsyncClient, headers: dict[str, str], workspace_id: UUID) -> WorkspaceDetailResponse:
     # The caller's token and existing workspace/organization RLS determine visibility.
-    result = await upstream.get("/rest/v1/workspaces", headers=headers, params={
+    result = await bounded_get(upstream, "/rest/v1/workspaces", headers=headers, params={
         "select": "id,name,kind,organization_id,created_by,updated_at",
         "id": f"eq.{workspace_id}", "limit": "2",
     })
@@ -136,7 +139,7 @@ async def read_workspace_detail(upstream: httpx.AsyncClient, headers: dict[str, 
     if workspace.kind == "organization":
         if workspace.organization_id is None:
             raise HTTPException(404, "Organization not found")
-        result = await upstream.get("/rest/v1/organizations", headers=headers, params={
+        result = await bounded_get(upstream, "/rest/v1/organizations", headers=headers, params={
             "select": "id,name,slug", "id": f"eq.{workspace.organization_id}", "limit": "2",
         })
         row = single_row(result, 500, "Organization settings unavailable")
@@ -151,27 +154,18 @@ async def read_workspace_detail(upstream: httpx.AsyncClient, headers: dict[str, 
 
 
 async def require_workspace_admin(upstream: httpx.AsyncClient, headers: dict[str, str], workspace_id: UUID, user_id: UUID):
-    # Match the existing owner/admin-only read contract, in addition to RLS.
-    membership = await upstream.get("/rest/v1/workspace_members", headers=headers, params={
-        "select": "workspace_id,user_id,role,status", "workspace_id": f"eq.{workspace_id}",
-        "user_id": f"eq.{user_id}", "status": "eq.active", "limit": "2",
-    })
-    actor = single_row(membership, 403, "Forbidden")
-    if (not isinstance(actor, dict) or actor.get("workspace_id") != str(workspace_id)
-            or actor.get("user_id") != str(user_id) or actor.get("status") != "active"
-            or actor.get("role") not in ("owner", "admin")):
-        raise HTTPException(403, "Forbidden")
+    await require_workspace_role(upstream, headers, workspace_id, user_id, ("owner", "admin"))
 
 
 async def read_workspace_members(upstream: httpx.AsyncClient, headers: dict[str, str], workspace_id: UUID, user_id: UUID) -> MembersResponse:
     await require_workspace_admin(upstream, headers, workspace_id, user_id)
-    result = await upstream.get("/rest/v1/workspace_members", headers={**headers, "Prefer": "count=exact"}, params={
+    result = await bounded_get(upstream, "/rest/v1/workspace_members", headers={**headers, "Prefer": "count=exact"}, params={
         "select": "id,workspace_id,user_id,role,status,joined_at", "workspace_id": f"eq.{workspace_id}",
         "limit": "1000", "order": "id.asc",
     })
     if not result.is_success:
         raise HTTPException(500, "Unavailable")
-    rows = TypeAdapter(list[ScopedMemberSummary]).validate_python(result.json())
+    rows = TypeAdapter(list[ScopedMemberSummary]).validate_python(decode_execution_json(result.content))
     _, separator, total = result.headers.get("Content-Range", "").rpartition("/")
     if not separator or not total.isascii() or not total.isdecimal() or int(total) != len(rows) or len(rows) > 1000:
         raise ValueError("Incomplete member list")
@@ -248,9 +242,9 @@ async def read_workspace_activity(upstream: httpx.AsyncClient, headers: dict[str
         time = cursor[0].isoformat()
         identifier = cursor[1]
         params["or"] = f"(created_at.lt.{time},and(created_at.eq.{time},id.lt.{identifier}))"
-    result = await upstream.get("/rest/v1/audit_events", headers=headers, params=params)
+    result = await bounded_get(upstream, "/rest/v1/audit_events", headers=headers, params=params)
     result.raise_for_status()
-    rows = TypeAdapter(list[ActivityEvent]).validate_python(result.json())
+    rows = TypeAdapter(list[ActivityEvent]).validate_python(decode_execution_json(result.content))
     if category is not None and any(not event.event_type.startswith(category + ".") for event in rows):
         raise ValueError("Invalid activity category")
     page = validated_activity_page(rows, {workspace_id}, limit, cursor)
@@ -310,7 +304,7 @@ async def resolve_active_workspace(
             params["workspace_id"] = f"eq.{identifier}"
         else:
             params["order"] = "joined_at.asc,workspace_id.asc"
-        response = await upstream.get("/rest/v1/workspace_members", headers=headers, params=params)
+        response = await bounded_get(upstream, "/rest/v1/workspace_members", headers=headers, params=params)
         if response.status_code == 401:
             raise HTTPException(401, "Unauthorized")
         if not response.is_success:
