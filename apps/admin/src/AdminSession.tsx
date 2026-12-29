@@ -1,105 +1,198 @@
 /// <reference types="vite/client" />
-import { createClient } from '@supabase/supabase-js';
-import { useEffect, useState, type ReactNode } from 'react';
+import { adminApi } from './api';
+import { apiBase, client } from './admin-auth';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
-function origin(value: string) {
-  try {
-    const url = new URL(value);
-    if (url.origin !== value.replace(/\/$/, '') ||
-        (url.protocol !== 'https:' && !(url.protocol === 'http:' &&
-          ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))) return '';
-    return url.origin;
-  } catch { return ''; }
-}
-
-const apiBase = origin(import.meta.env.VITE_CORE_API_URL || 'http://127.0.0.1:8099');
-const authBase = origin(import.meta.env.VITE_SUPABASE_URL || '');
-const publicKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || import.meta.env.VITE_SUPABASE_ANON_KEY;
-const client = authBase && publicKey ? createClient(authBase, publicKey, {
-  auth: { persistSession: false, detectSessionInUrl: false, autoRefreshToken: false },
-}) : null;
+type Factor = {id: string; label: string};
+type Step = 'password' | 'enroll' | 'verify';
 
 export function AdminSession({ children }: {
   children: (api: string, token: string, disconnect: () => void) => ReactNode;
 }) {
-  const [token, setToken] = useState('');
-  const [expires, setExpires] = useState(0);
+  const [step, setStep] = useState<Step>('password');
+  const [factors, setFactors] = useState<Factor[]>([]);
   const [factor, setFactor] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [qr, setQr] = useState('');
+  const [token, setToken] = useState('');
   const [notice, setNotice] = useState('');
-  function disconnect() {
-    setToken('');
-    setFactor('');
-    setExpires(0);
-    setNotice('');
-    if (client) void client.auth.signOut({scope: 'local'});
-  }
-  useEffect(() => {
-    if (!expires) return;
-    const timer = window.setTimeout(disconnect, Math.max(0, expires - Date.now()));
-    return () => window.clearTimeout(timer);
-  }, [expires]);
+  const [busy, setBusy] = useState(false);
+  const [visible, setVisible] = useState(false);
+  const generation = useRef(0);
 
-  async function connect(data: FormData) {
-    if (busy) return;
+  function clear() {
+    generation.current++;
+    setToken('');
+    setStep('password');
+    setFactor('');
+    setFactors([]);
+    setQr('');
+    setVisible(false);
+    setNotice('');
+  }
+
+  async function disconnect() {
+    clear();
+    if (!client) return;
+    setBusy(true);
+    try {
+      const {error} = await client.auth.signOut({scope:'local'});
+      if (error) setNotice('Session closed here. Server sign-out could not be confirmed.');
+    } finally { setBusy(false); }
+  }
+
+  useEffect(() => {
+    if (!client) return;
+    const auth = client.auth;
+    let active = true;
+    const {data} = auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT') clear();
+      if ((event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') && session) {
+        const version = generation.current;
+        const restore = async () => {
+          const level = await auth.mfa.getAuthenticatorAssuranceLevel(session.access_token);
+          if (!active || version !== generation.current || level.data?.currentLevel !== 'aal2') return;
+          const caps = await adminApi.capabilities(apiBase, session.access_token);
+          if (!active || version !== generation.current) return;
+          if (caps.user_id !== session.user.id || !caps.permissions.includes('dashboard.read')) throw Error();
+          setToken(session.access_token);
+        };
+        window.setTimeout(() => void restore().catch(() => {
+          if (active && version === generation.current) {
+            clear();
+            setNotice('Administrator access expired. Sign in again.');
+          }
+        }), 0);
+      }
+    });
+    return () => { active = false; data.subscription.unsubscribe(); };
+  }, []);
+
+  useEffect(() => {
+    if (!token || !client) return;
+    const current = generation.current;
+    const auth = client.auth;
+    const renew = async () => {
+      const {data, error} = await auth.getSession();
+      if (generation.current !== current) return;
+      if (error || !data.session || data.session.expires_at! * 1000 <= Date.now()) {
+        clear();
+        setNotice('Session expired. Sign in again.');
+      }
+    };
+    const timer = window.setInterval(renew, 30000);
+    window.addEventListener('focus', renew);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', renew);
+    };
+  }, [token]);
+
+  async function submit(data: FormData) {
+    if (busy || !client || !apiBase) return;
+    const auth = client.auth;
     setBusy(true);
     setNotice('');
     try {
-      if (!client) {
-        const bearer = String(data.get('bearer') || '').trim();
-        if (!bearer) throw Error();
-        setExpires(Date.now() + 15 * 60_000);
-        setToken(bearer);
-        return;
-      }
-      if (!factor) {
-        const login = await client.auth.signInWithPassword({
+      if (step === 'password') {
+        const login = await auth.signInWithPassword({
           email: String(data.get('email')).trim(), password: String(data.get('password')),
         });
         if (login.error || !login.data.user.email_confirmed_at) throw Error();
-        const factors = await client.auth.mfa.listFactors();
-        const totp = factors.data?.totp.find(item => item.status === 'verified');
-        if (!totp) {
-          await client.auth.signOut({scope:'local'});
-          setNotice('Enroll a verified authenticator in your account before signing in.');
+        const allowed = await client.rpc('admin_sign_in_eligible');
+        if (allowed.error || allowed.data !== true) {
+          await disconnect();
+          setNotice(allowed.error ? 'Unable to confirm access. Try again later.' : 'This account has no active platform role.');
           return;
         }
-        setFactor(totp.id);
+        const list = await auth.mfa.listFactors();
+        if (list.error) throw Error();
+        const options = list.data.totp.filter(item => item.status === 'verified').map((item, index) =>
+          ({id:item.id, label:item.friendly_name || 'Authenticator ' + (index + 1)}));
+        setFactors(options);
+        setFactor(options[0]?.id ?? '');
+        setStep(options.length ? 'verify' : 'enroll');
+        setVisible(false);
         return;
       }
-      const result = await client.auth.mfa.challengeAndVerify({
-        factorId: factor, code: String(data.get('code')).trim(),
-      });
+      if (step === 'enroll') {
+        const result = await auth.mfa.enroll({factorType:'totp', issuer:'ThinkFrame Admin',
+          friendlyName:'ThinkFrame ' + new Date().toISOString()});
+        if (result.error) throw Error();
+        setQr(result.data.totp.qr_code);
+        setFactor(result.data.id);
+        setStep('verify');
+        return;
+      }
+      const result = await auth.mfa.challengeAndVerify({factorId:factor,code:String(data.get('code')).trim()});
       if (result.error) throw Error();
-      const {data: {session}} = await client.auth.getSession();
-      if (!session?.expires_at) throw Error();
-      setExpires(session.expires_at * 1000);
-      setToken(session.access_token);
+      setQr('');
+      const {data:{session}} = await auth.getSession();
+      const level = await auth.mfa.getAuthenticatorAssuranceLevel();
+      if (!session || level.data?.currentLevel !== 'aal2') {
+        await disconnect();
+        setNotice('Verification did not establish an AAL2 session. Sign in again.');
+        return;
+      }
+      try {
+        const capabilities = await adminApi.capabilities(apiBase, session.access_token);
+        if (capabilities.user_id !== session.user.id || !capabilities.permissions.includes('dashboard.read')) throw Error();
+        setToken(session.access_token);
+      } catch {
+        await disconnect();
+        setNotice('Admin access could not be confirmed. Sign in again.');
+      }
     } catch {
-      setNotice('Sign-in failed. Check your credentials or authenticator code.');
+      if (step === 'password') await disconnect();
+      setNotice(step === 'verify' ? 'Code not accepted. Enter a new six-digit code.' :
+        step === 'enroll' ? 'Authenticator setup unavailable. Try again.' : 'Unable to sign in. Check your email and password.');
     } finally {
       setBusy(false);
     }
   }
 
-  if (!apiBase) return <p>Configure a secure Core API origin.</p>;
   if (token) return children(apiBase, token, disconnect);
-  return <main className="content"><section className="card">
-    <h1>ThinkFrame Admin</h1>
-    <p>Core API · {apiBase}</p>
-    <form className="authbar" onSubmit={event => {
-      event.preventDefault();
-      const data = new FormData(event.currentTarget);
-      event.currentTarget.reset();
-      void connect(data);
-    }}>
-      {!client ? <label>Supabase AAL2 token<input type="password" name="bearer" autoComplete="off" required /></label>
-        : factor ? <label>Authenticator code<input name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" required /></label>
-        : <><label>Email<input type="email" name="email" autoComplete="username" required /></label>
-          <label>Password<input type="password" name="password" autoComplete="current-password" required /></label></>}
-      <button type="submit" disabled={busy}>{factor ? 'Verify' : 'Connect'}</button>
-      {factor && <button type="button" disabled={busy} onClick={disconnect}>Cancel</button>}
-    </form>
-    <p role="status">{notice}</p>
-  </section></main>;
+  const login = step === 'password';
+  return <main className="admin-access">
+    <section aria-labelledby="signin-heading" className="access-panel">
+      <div className="access-brand"><span aria-hidden="true">TF</span> ThinkFrame <small>Admin</small></div>
+      <div className="access-track" aria-label={login ? 'Step 1 of 2' : 'Step 2 of 2'}>
+        <span className="active">01 &nbsp; Sign in</span>
+        <span className={login ? '' : 'active'}>02 &nbsp; Verification</span>
+      </div>
+      <h1 id="signin-heading">{login ? 'Administrator sign-in' : step === 'enroll' ? 'Set up an authenticator' : 'Verify your identity'}</h1>
+      <p>{login ? 'Use the email address assigned to your platform role.' :
+        step === 'enroll' ? 'Connect an authenticator app to protect your administrator account.' :
+        qr ? 'Scan this private QR code in your authenticator app. Then enter the code it generates.' :
+        'Enter the six-digit code from your authenticator app.'}</p>
+      {qr && <img className="access-code" src={qr} alt="Private authenticator enrollment QR code" />}
+      <form key={step} onSubmit={event => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const values = new FormData(form);
+        form.reset();
+        void submit(values);
+      }}>
+        {login && <>
+          <label>Email address<input type="email" name="email" required autoComplete="username" placeholder="name@company.com" /></label>
+          <label>Password<span className="access-password">
+            <input type={visible ? 'text' : 'password'} name="password" required autoComplete="current-password" />
+            <button type="button" onClick={() => setVisible(!visible)} aria-pressed={visible}>{visible ? 'Hide' : 'Show'}</button>
+          </span></label>
+        </>}
+        {step === 'verify' && <>
+          {factors.length > 1 && <label>Authenticator<select value={factor} onChange={e => setFactor(e.target.value)}>
+            {factors.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}
+          </select></label>}
+          <label>Verification code<input name="code" inputMode="numeric" autoComplete="one-time-code"
+            pattern="[0-9]{6}" maxLength={6} placeholder="000000" required /></label>
+        </>}
+        <div role="alert">{!client || !apiBase ? 'Admin authentication is not configured.' : notice}</div>
+        <button className="access-primary" disabled={busy || !client || !apiBase} type="submit">
+          {busy ? 'Please wait…' : login ? 'Continue →' : step === 'enroll' ? 'Generate private QR code' : 'Verify and open dashboard'}
+        </button>
+        {!login && <button type="button" disabled={busy} onClick={() => void disconnect()}>Back to sign-in</button>}
+      </form>
+      <footer>Restricted access · Multi-factor authentication required</footer>
+    </section>
+  </main>;
 }

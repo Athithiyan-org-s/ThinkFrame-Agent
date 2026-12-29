@@ -42,6 +42,14 @@ const TABS: Array<{ key: TabKey; label: string }> = [
   { key: 'maintenance', label: 'Maintenance' },
 ];
 
+const required: Record<TabKey, string> = {
+  overview: 'dashboard.read', users: 'users.read', workspaces: 'workspaces.read',
+  objectives: 'objectives.read', models: 'models.read', training: 'models.read',
+  hardware: 'telemetry.read', infrastructure: 'telemetry.read', workflows: 'workflows.read',
+  usage: 'usage.read', features: 'features.read', security: 'audit.read',
+  providers: 'providers.read', maintenance: 'maintenance.manage',
+};
+
 export function App() {
   return <AdminSession>{(apiBase, token, disconnect) =>
     <Console apiBase={apiBase} token={token} disconnect={disconnect} />}
@@ -50,6 +58,7 @@ export function App() {
 
 function Console({apiBase, token, disconnect}: {apiBase: string; token: string; disconnect: () => void}) {
   const [tab, setTab] = useState<TabKey>('overview');
+  useEffect(() => { document.title = "ThinkFrame Admin · " + TABS.find(item => item.key === tab)?.label; }, [tab]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -81,19 +90,23 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
     setLoading(true);
     setError(null);
     setRows([]);
-    setCaps(null);
+    if (tab !== "overview") setCaps(null);
     try {
       const c = await adminApi.capabilities(apiBase, token);
       setCaps(c);
+      if (!c.permissions.includes(required[tab])) {
+        setTab('overview');
+        return;
+      }
 
       if (tab === 'overview') {
         const [hw, svc, ov] = await Promise.all([
-          adminApi.hardware(apiBase, token),
-          adminApi.services(apiBase, token),
+          c.permissions.includes("telemetry.read") ? adminApi.hardware(apiBase, token) : null,
+          c.permissions.includes("telemetry.read") ? adminApi.services(apiBase, token) : null,
           adminApi.overview(apiBase, token),
         ]);
         setHardware(hw);
-        setServices(svc.services);
+        setServices(svc?.services ?? []);
         setOverview(ov);
       } else if (tab === 'users') {
         const res = await adminApi.users(apiBase, token);
@@ -114,7 +127,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
         setHardware(hw);
       } else if (tab === 'infrastructure') {
         const svc = await adminApi.services(apiBase, token);
-        setServices(svc.services);
+        setServices(svc?.services ?? []);
       } else if (tab === 'providers') {
         const res = await adminApi.providerPolicy(apiBase, token);
         setRows([res.policy]);
@@ -142,7 +155,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
         setRows(res.features);
       } else if (tab === 'security') {
         const [keys, audit] = await Promise.all([
-          adminApi.apiKeys(apiBase, token),
+          c.permissions.includes("api_keys.read") ? adminApi.apiKeys(apiBase, token) : { api_keys: [] },
           adminApi.auditEvents(apiBase, token),
         ]);
         setRows([...keys.api_keys, ...audit.events]);
@@ -151,6 +164,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
         setOverview(ov);
       }
     } catch (err) {
+      setCaps(null);
       if (err instanceof AdminApiError) {
         setError(`[${err.status}] ${err.message}`);
       } else {
@@ -164,6 +178,14 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
   useEffect(() => {
     void loadActiveTab();
   }, [loadActiveTab]);
+
+  useEffect(() => {
+    if (tab !== 'overview') return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadActiveTab();
+    }, 60000);
+    return () => window.clearInterval(timer);
+  }, [tab, loadActiveTab]);
 
   return (
     <div className="shell">
@@ -183,7 +205,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
 
       <div className="layout">
         <nav className="sidebar" aria-label="Admin sections">
-          {TABS.map((t) => (
+          {TABS.filter(t => caps?.permissions.includes(required[t.key])).map((t) => (
             <button
               key={t.key}
               type="button"
@@ -214,7 +236,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                 <p>CUDA GPU: {caps.capabilities.gpu_cuda ? 'Available' : 'Unavailable'}</p>
                 <p>llama.cpp Server: {caps.capabilities.llama_cpp_server ? 'Available' : 'Unavailable'}</p>
                 <p>Approved GGUF Models: {caps.capabilities.local_models_count}</p>
-                <p>Ollama Disabled: {String(caps.capabilities.ollama_disabled)}</p>
+                <p>Default inference · Free and local</p>
               </section>
 
               {hardware && (
@@ -292,7 +314,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                           >
                             Check VRAM
                           </button>{' '}
-                          {!f.is_mmproj && (
+                          {!f.is_mmproj && caps.permissions.includes("models.manage") && (
                             <>
                               <button
                                 type="button"
@@ -381,7 +403,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                     await adminApi.assignRole(apiBase, token, roleUserId.trim(), roleKey);
                     await loadActiveTab();
                   }}
-                  disabled={!roleUserId.trim()}
+                  disabled={!roleUserId.trim() || !caps.permissions.includes("roles.assign")}
                 >
                   Assign Role
                 </button>
@@ -428,7 +450,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                     setFeatureKey('');
                     await loadActiveTab();
                   }}
-                  disabled={!featureKey.trim()}
+                  disabled={!featureKey.trim() || !caps.permissions.includes("features.manage")}
                 >
                   Save Feature Config
                 </button>
@@ -441,7 +463,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
             <section className="card">
               <h2>API Keys & Redacted Audit Events</h2>
               <button
-                type="button"
+                type="button" disabled={!caps.permissions.includes("api_keys.rotate")}
                 onClick={async () => {
                   const res = await adminApi.rotateApiKey(apiBase, token, 'console-key');
                   setRotatedSecret(`${res.key_prefix}... -> ${res.secret}`);
@@ -491,7 +513,10 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
             </section>
           )}
 
-          {caps && tab === 'providers' && (
+          {caps && tab === 'providers' && !caps.permissions.includes('providers.manage') && (
+            <section className="card"><h2>Platform provider policy</h2><pre className="output">{JSON.stringify(rows, null, 2)}</pre></section>
+          )}
+          {caps && tab === 'providers' && caps.permissions.includes('providers.manage') && (
             <section className="card">
               <h2>AI Providers Policy (Free/Local Default · Optional Paid)</h2>
               <div className="authbar">
@@ -508,6 +533,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                 <button
                   type="button"
                   onClick={async () => {
+                    if (!caps.permissions.includes("providers.manage")) return;
                     await adminApi.updateProviderPolicy(apiBase, token, {
                       default_mode: paidEnabled ? 'hybrid' : 'free_local',
                       paid_enabled: paidEnabled,

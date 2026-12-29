@@ -653,30 +653,38 @@ def install_admin_routes(app: FastAPI, identity) -> None:
 
     @router.get("/overview")
     async def get_overview(actor: UUID = Depends(identity)):
-        await _require_admin(actor, "dashboard.read")
+        caller = await _require_admin(actor, "dashboard.read")
         conn = await _db_conn()
         try:
-            counts = await conn.fetchrow(
-                """
-                select
-                  (select count(*) from private.durable_jobs where state='running') as running,
-                  (select count(*) from private.durable_jobs where state='queued') as queued,
-                  (select count(*) from private.aai_execution_requests where status='pending') as pending_aai,
-                  (select count(*) from public.profiles) as users,
-                  (select count(*) from public.workspaces) as workspaces,
-                  (select count(*) from private.aai_agent_identities) as agents,
-                  (select count(*) from private.objective_intakes) as objectives,
-                  (select count(*) from private.workflow_definitions) as workflows,
-                  (select count(*) from public.audit_events) as audit_events
-                """
-            )
+            counts = {}
+            sources = {
+                "users": ("users.read", "public.profiles"),
+                "workspaces": ("workspaces.read", "public.workspaces"),
+                "agents": ("agents.read", "private.aai_agent_identities"),
+                "objectives": ("objectives.read", "private.objective_intakes"),
+                "workflows": ("workflows.read", "private.workflow_definitions"),
+                "audit_events": ("audit.read", "public.audit_events"),
+                "pending_aai": ("objectives.read", "private.aai_execution_requests"),
+            }
+            for label, (permission, table) in sources.items():
+                if permission not in caller.permissions or not await conn.fetchval(
+                        "select to_regclass($1) is not null", table):
+                    continue
+                predicate = " where status='pending'" if label == "pending_aai" else ""
+                counts[label] = await conn.fetchval(f"select count(*) from {table}{predicate}")
+            if "telemetry.read" in caller.permissions:
+                counts.update(dict(await conn.fetchrow("""
+                    select count(*) filter (where state='queued') as queued,
+                           count(*) filter (where state='running') as running
+                    from private.durable_jobs where state in ('running','queued')
+                """)))
             maint = await conn.fetchrow("select maintenance_mode, draining from private.admin_maintenance_state where id = true")
         finally:
             await conn.close()
         return {
             "counts": dict(counts) if counts else {},
             "maintenance": dict(maint) if maint else {"maintenance_mode": False, "draining": False},
-            "gpu": _gpu_telemetry(),
+            "gpu": _gpu_telemetry() if "telemetry.read" in caller.permissions else None,
         }
 
     @router.get("/users")
