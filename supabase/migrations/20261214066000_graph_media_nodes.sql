@@ -95,36 +95,6 @@ begin
             or jsonb_typeof(node->'prompt') is distinct from 'string'
             or octet_length(node->>'prompt') not between 1 and 256
             or jsonb_typeof(node->'seed') is distinct from 'number'
-            or coalesce(node->>'seed','') !~ '^[0-9]{1,10}
-          return null;
-      end case;
-      ids:=array_append(ids,node_id);
-      referenced:=referenced||deps;
-    else
-      expected_sinks:=array(select value from unnest(ids) with ordinality x(value,ordinal)
-        where not value=any(referenced) order by ordinal);
-      if node_id<>'finish' or node->>'action' is distinct from 'local'
-        or cap not between 1 and 256 or deps is distinct from expected_sinks
-        or node ? 'tool' or node ? 'input' then return null; end if;
-      local_reserved:=local_reserved+768+cap;
-      if local_reserved>5120 then return null; end if;
-    end if;
-  end loop;
-  return plan;
-exception when invalid_text_representation or numeric_value_out_of_range then return null;
-end
-$fn$;
-
-            or (node->>'seed')::bigint>2147483647 then return null; end if;
-        when 'media' then
-          if cap<>0 or node ? 'tool' or node ? 'input'
-            or jsonb_typeof(node->'family') is distinct from 'string'
-            or node->>'family' not in ('speech-caption-srt','speech-caption-vtt','video-understanding',
-              'blip-vqa','stable-edit','image-filter','audio-filter','video-frame','video-clip',
-              'stable-diffusion','vits','musicgen','text-to-video')
-            or jsonb_typeof(node->'prompt') is distinct from 'string'
-            or octet_length(node->>'prompt') not between 1 and 256
-            or jsonb_typeof(node->'seed') is distinct from 'number'
             or coalesce(node->>'seed','') !~ '^[0-9]{1,10}$'
             or (node->>'seed')::bigint>2147483647 then return null; end if;
         else

@@ -508,7 +508,7 @@ grant execute on function private.local_specialist_impl(text,uuid,uuid,bigint,te
 
 create function public.read_local_prompt_budget(
   p_id uuid,p_worker uuid,p_fence bigint
-) returns jsonb language plpgsql security definer set search_path='' as $
+) returns jsonb language plpgsql security definer set search_path='' as $$
 declare r private.local_ai_runs%rowtype; root uuid; b private.local_prompt_budgets%rowtype;
   run_input bigint:=0; run_output bigint:=0;
 begin
@@ -535,7 +535,7 @@ begin
     'root_input_remaining',b.input_limit-b.input_reserved,
     'root_output_remaining',b.output_limit-b.output_reserved);
 end
-$;
+$$;
 revoke all on function public.read_local_prompt_budget(uuid,uuid,bigint)
   from public,anon,authenticated,service_role;
 grant execute on function public.read_local_prompt_budget(uuid,uuid,bigint)

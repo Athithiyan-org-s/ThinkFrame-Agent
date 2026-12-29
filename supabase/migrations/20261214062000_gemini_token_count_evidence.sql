@@ -204,7 +204,7 @@ revoke all on function private.transition_ai_free_execution_before_token_count(
 ) from public,anon,authenticated,service_role;
 
 create or replace function private.guard_provider_token_count_immutability()
-returns trigger language plpgsql set search_path='' as $
+returns trigger language plpgsql set search_path='' as $$
 begin
   if (old.provider_token_count_status,old.provider_token_count_evidence,
       old.provider_token_count_evidence_digest,old.provider_token_count_recorded_at)
@@ -224,7 +224,7 @@ begin
   end if;
   return new;
 end
-$;
+$$;
 
 create function public.transition_ai_free_execution(
   p_request_id uuid,p_account_id uuid,p_credential_id uuid,p_model_id text,
@@ -232,7 +232,7 @@ create function public.transition_ai_free_execution(
   p_input_tokens bigint default null,p_output_tokens bigint default null,
   p_total_tokens bigint default null,p_cost_status text default 'unknown',
   p_reconciliation_id uuid default null
-) returns text language plpgsql security definer set search_path='' as $
+) returns text language plpgsql security definer set search_path='' as $$
 declare
   result text;
   q public.ai_free_quota_reservations%rowtype;
@@ -268,7 +268,7 @@ begin
   if actual_delta<>0 then return 'TOKEN_COUNT_USAGE_MISMATCH'; end if;
   return result;
 end
-$;
+$$;
 revoke all on function public.transition_ai_free_execution(
   uuid,uuid,uuid,text,uuid,uuid,text,bigint,bigint,bigint,text,uuid
 ) from public,anon,authenticated,service_role;
