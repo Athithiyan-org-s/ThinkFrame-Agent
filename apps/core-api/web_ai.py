@@ -4154,10 +4154,11 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             content+='<p>At least two released answers are required.</p>'
         else:
             fields=''
-            for label,name,index in (('First answer','first',0),('Second answer','second',1)):
-                fields+=f'<label>{label}<select name="{name}" required>'
+            for index,name in enumerate(('first','second','third','fourth')[:len(released)]):
+                label = name.capitalize() + ' answer' + (' (optional)' if index>=2 else '')
+                fields+=f'<label>{label}<select name="{name}"'+(' required>' if index<2 else '><option value="">None</option>')
                 for i,entry in enumerate(released):
-                    fields+=f'<option value="{e(entry["id"])}"{" selected" if i==index else ""}>{e(entry["prompt"][:100])} · {e(entry["model_id"])}</option>'
+                    fields+=f'<option value="{e(entry["id"])}"{" selected" if index<2 and i==index else ""}>{e(entry["prompt"][:100])} · {e(entry["model_id"])}</option>'
                 fields+='</select></label>'
             content+=action(request,workspace_path(workspace,'gemini-compare'),fields,'Compare saved answers')
         return ui(request,'Gemini comparison',content+link(workspace_path(workspace,'gemini-chat'),'Back to Chat'),row=row)
@@ -4167,15 +4168,17 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         if not gemini_chat_enabled():
             raise HTTPException(404,'Gemini chat disabled')
         values=await read_form(request)
-        exact(values,'first','second')
-        identifiers=[uid(values['first']),uid(values['second'])]
-        if len(set(identifiers))!=2:
+        names=('first','second','third','fourth')
+        if not {'first','second'}<=values.keys() or values.keys()-set(names):
+            invalid()
+        identifiers=[uid(values[name]) for name in names if name in names[:2] or values.get(name)]
+        if len(set(identifiers))!=len(identifiers):
             invalid()
         session,row=await access(request,workspace_id)
         workspace=str(workspace_id)
         result=rows(await invoke(session,'POST','/v1/gemini/chats',{'operation':'compare',
-            'workspace_id':workspace,'ids':identifiers},array=True),2)
-        if len(result)!=2:
+            'workspace_id':workspace,'ids':identifiers},array=True),len(identifiers))
+        if len(result)!=len(identifiers):
             bad_core()
         content='<p>Comparing saved answers. No inference requested.</p>'
         for identifier,raw in zip(identifiers,result):
@@ -4183,7 +4186,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             if entry['answer_state']!='available':
                 bad_core()
             content+='<section><h2>'+e(entry['model_id'])+'</h2><h3>Prompt</h3><pre>'+e(entry['prompt'])+'</pre><h3>Released answer</h3><pre>'+e(entry['answer'])+'</pre>'+released_metrics(entry)+'</section>'
-        if any(result[0][key]!=result[1][key] for key in ('prompt','max_output')):
+        if any(result[0][key]!=item[key] for item in result[1:] for key in ('prompt','max_output')):
             content='<p role="status">Prompts or output limits differ. Account for this when comparing usage and timing.</p>'+content
         return ui(request,'Gemini comparison',content+link(workspace_path(workspace,'gemini-compare'),'Choose other answers'),row=row)
 

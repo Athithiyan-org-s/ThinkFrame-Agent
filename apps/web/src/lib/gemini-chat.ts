@@ -270,7 +270,14 @@ export const geminiCommand = z.discriminatedUnion('operation', [
     .object({
       ...scope,
       operation: z.literal('compare'),
-      ids: z.array(id).min(2).max(3),
+      ids: z
+        .array(id)
+        .min(2)
+        .max(4)
+        .refine(
+          (ids) =>
+            new Set(ids.map((id) => id.toLowerCase())).size === ids.length,
+        ),
     })
     .strict(),
   z

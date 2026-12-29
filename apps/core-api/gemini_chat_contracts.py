@@ -198,7 +198,7 @@ class Regenerate(Strict):
 class Compare(Strict):
     operation: Literal["compare"]
     workspace_id: UUID
-    ids: list[UUID] = Field(min_length=2, max_length=3)
+    ids: list[UUID] = Field(min_length=2, max_length=4)
 
     @model_validator(mode="after")
     def distinct(self):

@@ -423,7 +423,11 @@ fun GeminiPanel(api: NativeApi, workspace: Workspace, foreground:Boolean,onBack:
                         finally{busy=false}
                     } }, enabled=!busy && selected.size>=2){Text("Compare selected ("+selected.size+")")}
                     TextButton({selected=emptyList();comparison=emptyList()},enabled=!busy){Text("Clear comparison")}
-                    if(comparison.isNotEmpty())key(workspace.id,comparison.map{it.id}){
+                    if(comparison.any{it.prompt!=comparison.first().prompt || it.maxOutput!=comparison.first().maxOutput}){
+                        Text("Prompts or output limits differ. Account for this when comparing usage and timing.")
+                    }
+                    if(comparison.size>3)Text("Select up to three answers for local synthesis.")
+                    if(comparison.size in 2..3)key(workspace.id,comparison.map{it.id}){
                         LocalSynthesis(api,workspace.id,comparison,!busy)
                     }
                     comparison.forEach { result ->
@@ -450,7 +454,7 @@ fun GeminiPanel(api: NativeApi, workspace: Workspace, foreground:Boolean,onBack:
                         if(run.answerState=="available") OutlinedButton({
                             comparison=emptyList()
                             selected=if(run.id in selected) selected-run.id else selected+run.id
-                        },enabled=run.id in selected || selected.size<3){
+                        },enabled=run.id in selected || selected.size<4){
                             Text(if(run.id in selected) "Remove from comparison" else "Select for comparison")
                         }
                         if(unresolved==null && (run.state=="failed" || run.answerState=="available")){

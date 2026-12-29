@@ -2561,10 +2561,23 @@ function hostedChat(){
       }
     }
   });
-  const ids=field("Compare two or three released answer IDs, separated by commas");
+  const ids=field("Compare two to four released answer IDs, separated by commas");
   button(page,"Compare saved answers",async()=>{
-    const result=await call("gemini",{operation:"compare",ids:ids.value.split(",").map(x=>x.trim())});
+    const selected=ids.value.split(",").map(x=>x.trim().toLowerCase());
+    if(selected.length<2||selected.length>4||selected.includes("")||new Set(selected).size!==selected.length){
+      status.textContent="Enter two to four distinct answer IDs.";return;
+    }
+    const workspace=space.value,owner=actor;
+    output.replaceChildren();
+    const result=await call("gemini",{operation:"compare",ids:selected});
+    if(!ids.isConnected||space.value!==workspace||actor!==owner)return;
+    if(!Array.isArray(result)||result.length!==selected.length||result.some((row,i)=>
+      row?.id!==selected[i]||row.workspace_id!==workspace||row.actor_id!==owner||
+      row.kind!=="gemini_chat"||row.state!=="succeeded"||row.answer_state!=="available"||
+      row.usage?.cost_status!=="zero_verified"||!row.answer?.trim()))throw Error();
     runs(result,"gemini");
+    if(result.some(row=>row.prompt!==result[0].prompt||row.max_output!==result[0].max_output))
+      status.textContent="Prompts or output limits differ. Account for this when comparing usage and timing.";
   });
   text(page,"Start a new hosted request under Objectives. Choose Gemini to review the model and payload.");
 }

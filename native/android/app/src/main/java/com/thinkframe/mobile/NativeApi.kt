@@ -909,7 +909,7 @@ class NativeApi(context: Context) {
     }
     suspend fun compareGemini(workspace:String,ids:List<String>):List<GeminiRun> = withContext(Dispatchers.IO) {
         mutex.withLock {
-            require(ids.size in 2..3 && ids.distinct().size==ids.size)
+            require(ids.size in 2..4 && ids.distinct().size==ids.size)
             val command=JSONObject().put("operation","compare").put("ids",JSONArray(ids))
             val rows=JSONArray(geminiRequest(workspace,command))
             require(rows.length()==ids.size)

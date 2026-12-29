@@ -1407,7 +1407,7 @@ export default function GeminiWorkspace({
       </label>
       <h3>
         {compare
-          ? 'Choose two or three released answers'
+          ? 'Choose two to four released answers'
           : thread
             ? 'Conversation · newest first'
             : 'Recent runs'}
@@ -1538,15 +1538,17 @@ export default function GeminiWorkspace({
                   type="checkbox"
                   checked={selected.includes(row.id)}
                   disabled={
-                    busy || (!selected.includes(row.id) && selected.length >= 3)
+                    busy || (!selected.includes(row.id) && selected.length >= 4)
                   }
-                  onChange={(event) =>
+                  onChange={(event) => {
+                    const checked = event.target.checked;
+                    setComparison([]);
                     setSelected((previous) =>
-                      event.target.checked
+                      checked
                         ? [...previous, row.id]
                         : previous.filter((id) => id !== row.id),
-                    )
-                  }
+                    );
+                  }}
                 />
                 {row.prompt.slice(0, 160)} · {row.model_id}
               </label>
@@ -1693,7 +1695,20 @@ export default function GeminiWorkspace({
           >
             Compare saved answers
           </button>
-          {localEvidence && comparison.length > 1 && (
+          {comparison.some(
+            (row) =>
+              row.prompt !== comparison[0].prompt ||
+              row.max_output !== comparison[0].max_output,
+          ) && (
+            <p role="status">
+              Prompts or output limits differ. Account for this when comparing
+              usage and timing.
+            </p>
+          )}
+          {localEvidence && comparison.length > 3 && (
+            <p>Select up to three answers for local synthesis.</p>
+          )}
+          {localEvidence && comparison.length > 1 && comparison.length <= 3 && (
             <LocalSynthesis
               key={comparison.map((row) => row.id).join()}
               workspaceId={workspaceId}

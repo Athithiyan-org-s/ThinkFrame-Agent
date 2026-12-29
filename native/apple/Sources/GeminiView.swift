@@ -307,7 +307,11 @@ struct GeminiView: View {
                     Button("Compare selected (\(selected.count))") { Task { await compare() } }
                         .disabled(busy || selected.count < 2)
                     Button("Clear comparison") { selected = []; comparison = [] }.disabled(busy)
-                    if !comparison.isEmpty {
+                    if let first=comparison.first, comparison.contains(where: {
+                        !$0.prompt.utf8.elementsEqual(first.prompt.utf8) || $0.max_output != first.max_output
+                    }) { Text("Prompts or output limits differ. Account for this when comparing usage and timing.") }
+                    if comparison.count>3 { Text("Select up to three answers for local synthesis.") }
+                    if (2...3).contains(comparison.count) {
                         LocalSynthesis(api:api,workspace:membership.id,rows:comparison).id(comparison.map(\.id)).disabled(busy)
                     }
                     ForEach(comparison) { row in
@@ -340,7 +344,7 @@ struct GeminiView: View {
                                 comparison = []
                                 if selected.contains(run.id) { selected.removeAll { $0 == run.id } }
                                 else { selected.append(run.id) }
-                            }.disabled(selected.count >= 3 && !selected.contains(run.id))
+                            }.disabled(selected.count >= 4 && !selected.contains(run.id))
                         }
                         if unresolvedRoute == nil && (run.answer_state == "available" || run.state == "failed") {
                             Picker("Rank alternatives by",selection:$routePriority) {

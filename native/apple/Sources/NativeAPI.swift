@@ -1080,7 +1080,7 @@ actor NativeAPI {
         else { throw APIError.invalidResponse }
     }
     func compareGemini(workspace: UUID, ids:[UUID]) async throws -> [GeminiRun] {
-        guard (2...3).contains(ids.count), Set(ids).count == ids.count else { throw APIError.invalidResponse }
+        guard (2...4).contains(ids.count), Set(ids).count == ids.count else { throw APIError.invalidResponse }
         let data = try await geminiRequest(workspace:workspace, values:[
             "operation":"compare","ids":ids.map { $0.uuidString.lowercased() }])
         let runs = try JSONDecoder().decode([GeminiRun].self, from:data)
