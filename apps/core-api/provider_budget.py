@@ -52,12 +52,21 @@ async def workspace_org(conn, uid, workspace):
     return row["organization_id"]
 
 
+async def provider_admission(conn, uid, workspace):
+    org = await workspace_org(conn, uid, workspace)
+    if not await conn.fetchval(
+        "select private.workload_admitted($1,$2,'provider_chat_enabled')", uid, workspace
+    ):
+        raise HTTPException(503, "Provider requests paused")
+    return org
+
+
 async def reserve(uid, workspace, provider, model, amount, request_id):
     conn = await _db_conn()
     try:
         async with conn.transaction():
             await conn.execute("set local time zone 'UTC'")
-            org = await workspace_org(conn, uid, workspace)
+            org = await provider_admission(conn, uid, workspace)
             rows = await conn.fetch("""
                 select * from private.provider_routing_policies
                 where (scope_type='platform' and scope_id='global')

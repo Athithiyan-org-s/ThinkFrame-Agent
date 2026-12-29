@@ -20,7 +20,7 @@ from uuid import UUID
 import asyncpg
 import redis.asyncio as aioredis
 from fastapi import APIRouter, FastAPI, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from admin_ssrf import SSRFBlockedError, pinned_http_probe
 
@@ -286,8 +286,8 @@ class ApiKeyRotateRequest(BaseModel):
 
 class ProviderPolicyUpdateRequest(BaseModel):
     default_mode: str = Field(default="free_local", pattern="^(free_local|free_cloud|hybrid|paid_authorized)$")
-    paid_enabled: bool = False
-    explicit_consent: bool = False
+    paid_enabled: StrictBool = False
+    explicit_consent: StrictBool = False
     allow_fallback_to_paid: bool = False
     daily_spend_limit_usd: float = Field(default=0.0, ge=0.0, le=100000.0)
     monthly_spend_limit_usd: float = Field(default=0.0, ge=0.0, le=1000000.0)
@@ -592,6 +592,9 @@ def install_admin_routes(app: FastAPI, identity) -> None:
             counts = await conn.fetchrow(
                 """
                 select
+                  (select count(*) from private.durable_jobs where state='running') as running,
+                  (select count(*) from private.durable_jobs where state='queued') as queued,
+                  (select count(*) from private.aai_execution_requests where status='pending') as pending_aai,
                   (select count(*) from public.profiles) as users,
                   (select count(*) from public.workspaces) as workspaces,
                   (select count(*) from private.aai_agent_identities) as agents,
@@ -836,29 +839,36 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         caller = await _require_admin(actor, "features.manage")
         conn = await _db_conn()
         try:
-            row = await conn.fetchrow(
-                """
-                insert into private.admin_feature_configs
-                  (scope_type, scope_id, client_type, role_key, config_key, config_value, enabled, updated_by)
-                values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
-                on conflict (scope_type, scope_id, client_type, role_key, config_key)
-                do update set
-                  config_value = excluded.config_value,
-                  enabled = excluded.enabled,
-                  version = private.admin_feature_configs.version + 1,
-                  updated_by = excluded.updated_by,
-                  updated_at = now()
-                returning *
-                """,
-                body.scope_type,
-                body.scope_id,
-                body.client_type,
-                body.role_key,
-                body.config_key,
-                json.dumps(body.config_value),
-                body.enabled,
-                caller.user_id,
-            )
+            async with conn.transaction():
+                row = await conn.fetchrow(
+                    """
+                    insert into private.admin_feature_configs
+                      (scope_type, scope_id, client_type, role_key, config_key, config_value, enabled, updated_by)
+                    values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
+                    on conflict (scope_type, scope_id, client_type, role_key, config_key)
+                    do update set
+                      config_value = excluded.config_value,
+                      enabled = excluded.enabled,
+                      version = private.admin_feature_configs.version + 1,
+                      updated_by = excluded.updated_by,
+                      updated_at = now()
+                    returning *
+                    """,
+                    body.scope_type,
+                    body.scope_id,
+                    body.client_type,
+                    body.role_key,
+                    body.config_key,
+                    json.dumps(body.config_value),
+                    body.enabled,
+                    caller.user_id,
+                )
+                await conn.execute(
+                    """insert into public.audit_events(actor_user_id,event_type,metadata)
+                       values ($1,'admin.feature_updated',$2::jsonb)""",
+                    caller.user_id, json.dumps({"id": str(row["id"]), "version": row["version"],
+                                               "enabled": body.enabled}),
+                )
         finally:
             await conn.close()
         return {"feature": dict(row)}

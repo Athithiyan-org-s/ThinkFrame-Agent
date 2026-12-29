@@ -21,7 +21,7 @@ from admin_ssrf import SSRFBlockedError, resolve_and_pin_url
 
 import re
 from decimal import Decimal
-from provider_budget import reserve, settle, tariff, workspace_org
+from provider_budget import reserve, settle, tariff, provider_admission
 
 _PROVIDER_COOLDOWNS: dict[str, float] = {}
 
@@ -199,12 +199,11 @@ async def execute_provider_chat(
         raise HTTPException(422, "Expected text messages")
 
     if provider_key == "local_llama_cpp":
-        if workspace_id:
-            conn = await _db_conn()
-            try:
-                await workspace_org(conn, user_id, workspace_id)
-            finally:
-                await conn.close()
+        conn = await _db_conn()
+        try:
+            await provider_admission(conn, user_id, workspace_id)
+        finally:
+            await conn.close()
         port = int(os.getenv("LLAMA_SERVER_PORT", "18088"))
         url = f"http://127.0.0.1:{port}/v1/chat/completions"
         async with httpx.AsyncClient(timeout=httpx.Timeout(60.0), trust_env=False) as client:

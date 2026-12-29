@@ -459,6 +459,19 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
             <section className="card">
               <h2>Maintenance & Workload Draining</h2>
               <p>Maintenance Mode: {String(overview.maintenance.maintenance_mode)}</p>
+              <p>Queued {overview.counts.queued} · Running {overview.counts.running} · Pending AAI {overview.counts.pending_aai}</p>
+              <p>Maintenance and draining pause new durable jobs and provider chat. Accepted work can finish.</p>
+              <button type="button" disabled={loading || !caps.permissions.includes('maintenance.manage')}
+                onClick={async () => {
+                  setLoading(true);
+                  try {
+                    await adminApi.updateMaintenance(apiBase, token, overview.maintenance.maintenance_mode,
+                      !overview.maintenance.draining, 'Admin workload drain');
+                    await loadActiveTab();
+                  } catch {
+                    setError('Drain change unconfirmed. Refresh before retrying.');
+                  } finally { setLoading(false); }
+                }}>{overview.maintenance.draining ? 'End drain' : 'Start drain'}</button>
               <p>Workload Draining: {String(overview.maintenance.draining)}</p>
               <button
                 type="button"
