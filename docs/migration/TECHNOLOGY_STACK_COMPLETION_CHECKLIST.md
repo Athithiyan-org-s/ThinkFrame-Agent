@@ -3396,3 +3396,5 @@ AAI-07 · S7-03 · In Progress — Android validates private media receipts, len
 AAI-08 · S8-01 · In Progress — BuildKit verified all 30 module copies across five model image contexts including local import dependencies and read-only modes. Promotion modules imported offline under UID 65532. Full Torch builds remain unverified.
 
 AAI-06 · S6-01 · In Progress — CPU Torch 2.9.1 and Transformers 4.57.1 trained a synthetic local two-layer fixture for six steps. Epoch-one resume reproduced all 20 tensors and the holdout loss exactly. Blank and duplicate dataset fields were rejected.
+
+AAI-06 · S6-02 · In Progress — Reproduced rejection of tokenizer segment IDs on a local Llama fixture. With unsupported IDs omitted, Core and the CPU Transformers server agreed on sync and streaming text, four prompt tokens and eight generated tokens. Authorization and malformed request checks passed.

@@ -1,5 +1,6 @@
 """Explicit local Transformers inference; never downloads models or executes tools."""
 import hmac
+import inspect
 import json
 import logging
 import os
@@ -48,7 +49,9 @@ def configuration():
                               os.environ["THINKFRAME_TORCH_MODEL_MANIFEST_SHA256"])
     token_path = Path("/run/secrets/local-model-token")
     with token_path.open("rb") as stream:
-        raw = stream.read(258)
+        raw = stream.read(259)
+    if len(raw) > 258:
+        raise ValueError("Invalid token length")
     key = raw.decode("ascii").strip()
     if not re.fullmatch(r"[a-zA-Z0-9_-]{32,256}", key):
         raise ValueError("Invalid local authorization configuration")
@@ -65,14 +68,15 @@ def configuration():
 
 
 def parse_request(raw):
-    data = json.loads(raw, object_pairs_hook=object_pairs)
+    data = json.loads(raw.decode("utf-8"), object_pairs_hook=object_pairs)
     required={"model","messages","max_tokens","stream","n","cache_prompt"}
     if not isinstance(data,dict) or not required<=set(data) or set(data)-required-{"stream_options"}:
         raise ValueError("Invalid completion request")
     stream=data["stream"]
     if (data["model"]!=MODEL or type(stream) is not bool or type(data["n"]) is not int
             or data["n"]!=1 or data["cache_prompt"] is not False
-            or (stream and data.get("stream_options")!={"include_usage":True})
+            or (stream and (data.get("stream_options")!={"include_usage":True}
+                             or data["stream_options"]["include_usage"] is not True))
             or (not stream and "stream_options" in data)):
         raise ValueError("Unsupported completion options")
     maximum = data["max_tokens"]
@@ -131,6 +135,9 @@ class Engine:
             raise ValueError("Local parameter limit exceeded")
         self.model.to(device)
         self.model.eval()
+        # Generic fast tokenizers can emit segment IDs even for decoder-only
+        # models whose generate() rejects them before producing a token.
+        self.accepts_segments = "token_type_ids" in inspect.signature(self.model.forward).parameters
         loaded=getattr(self.model.config,"max_position_embeddings",None)
         if type(loaded) is not int or loaded<128:
             raise ValueError("Loaded model context unavailable")
@@ -145,6 +152,8 @@ class Engine:
         # Count the exact approved chat template. Do not truncate user text.
         inputs=self.tokenizer.apply_chat_template(messages,add_generation_prompt=True,
             tokenize=True,return_dict=True,return_tensors="pt")
+        if not self.accepts_segments:
+            inputs.pop("token_type_ids", None)
         prompt_tokens=int(inputs["input_ids"].shape[-1])
         if not 1<=prompt_tokens or prompt_tokens+maximum>self.context:
             raise ValueError("Context limit")
@@ -354,6 +363,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404,{"error":"not_found"});return
         lengths=self.headers.get_all("Content-Length",[])
         if (self.headers.get("Transfer-Encoding") is not None or len(lengths)!=1
+                or len(self.headers.get_all("Content-Type",[])) != 1
+                or self.headers.get_all("Content-Encoding",["identity"]) != ["identity"]
                 or not re.fullmatch(r"[0-9]{1,5}",lengths[0]) or not 1<=int(lengths[0])<=MAX_BODY
                 or self.headers.get("Content-Type","").split(";",1)[0].strip().lower()!="application/json"):
             self.reply(400,{"error":"invalid_request"});return
