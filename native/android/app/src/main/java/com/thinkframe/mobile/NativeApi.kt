@@ -1687,6 +1687,39 @@ class NativeApi(context: Context) {
             drafts.clear(scope)
         }
     }
+    suspend fun saveProviderPolicy(
+        defaultMode: String,
+        paidEnabled: Boolean,
+        explicitConsent: Boolean,
+        dailyLimitUsd: Double,
+        monthlyLimitUsd: Double,
+    ): String = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("default_mode", defaultMode)
+            put("paid_enabled", paidEnabled)
+            put("explicit_consent", explicitConsent)
+            put("allow_fallback_to_paid", false)
+            put("daily_spend_limit_usd", dailyLimitUsd)
+            put("monthly_spend_limit_usd", monthlyLimitUsd)
+        }
+        request(endpoint(BuildConfig.API_ORIGIN, "/v1/providers/policy"), "PUT", access(), body = body)
+    }
+
+    suspend fun savePersonalByok(
+        providerKey: String,
+        label: String,
+        apiKey: String,
+        isPaid: Boolean,
+    ): String = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("provider_key", providerKey)
+            put("label", label.ifBlank { "$providerKey key" })
+            put("api_key", apiKey)
+            put("is_paid", isPaid)
+        }
+        request(endpoint(BuildConfig.API_ORIGIN, "/v1/providers/byok"), "POST", access(), body = body)
+    }
+
     suspend fun signOut() = withContext(Dispatchers.IO) {
         mutex.withLock {
             val old = session

@@ -416,3 +416,31 @@ async def stream_provider_chat(
     )
     yield f"data: {json.dumps(result)}\n\n"
     yield "data: [DONE]\n\n"
+
+
+class PolicyRoutedTextGateway:
+    """TextGateway implementation backed by policy-routed free/local and optional paid providers."""
+
+    async def execute(self, request) -> Any:
+        from provider_contracts import ExecutionResponse, Finish, TokenUsage
+
+        messages = [{"role": m.role, "content": m.content} for m in request.messages]
+        result = await execute_with_policy_routing(
+            user_id=request.user_id,
+            workspace_id=request.workspace_id,
+            messages=messages,
+            preferred_provider=request.model.provider_id,
+            preferred_model=request.model.model_id,
+            max_tokens=request.max_output_tokens,
+        )
+        in_tok = result.get("input_tokens")
+        out_tok = result.get("output_tokens")
+        total = (in_tok + out_tok) if (in_tok is not None and out_tok is not None) else None
+        cost_status = "zero_reported" if float(result.get("cost_usd", 0.0)) == 0.0 else "unknown"
+        return ExecutionResponse(
+            text=str(result.get("content", "")),
+            finish=Finish(
+                reason="stop",
+                usage=TokenUsage(input_tokens=in_tok, output_tokens=out_tok, total_tokens=total, cost_status=cost_status),
+            ),
+        )

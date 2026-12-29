@@ -133,12 +133,34 @@ fun ThinkFrame(api: NativeApi,foreground:Boolean) {
                 ProviderPolicyPanel(
                     onSavePolicy = { policyState ->
                         scope.launch {
-                            message = "Saved provider policy: ${policyState.defaultMode} (paid=${policyState.paidEnabled})"
+                            busy = true
+                            try {
+                                api.saveProviderPolicy(
+                                    policyState.defaultMode,
+                                    policyState.paidEnabled,
+                                    policyState.explicitConsent,
+                                    policyState.dailyLimitUsd.toDoubleOrNull() ?: 0.0,
+                                    policyState.monthlyLimitUsd.toDoubleOrNull() ?: 0.0,
+                                )
+                                message = "Saved provider policy: ${policyState.defaultMode}"
+                            } catch (_: Exception) {
+                                message = "Unable to save provider policy."
+                            } finally {
+                                busy = false
+                            }
                         }
                     },
-                    onSaveByok = { pk, lbl, _, isPaid ->
+                    onSaveByok = { pk, lbl, key, isPaid ->
                         scope.launch {
-                            message = "Queued BYOK credential for $pk ($lbl, paid=$isPaid)"
+                            busy = true
+                            try {
+                                api.savePersonalByok(pk, lbl, key, isPaid)
+                                message = "Saved personal BYOK for $pk"
+                            } catch (_: Exception) {
+                                message = "Unable to save personal BYOK."
+                            } finally {
+                                busy = false
+                            }
                         }
                     },
                 )

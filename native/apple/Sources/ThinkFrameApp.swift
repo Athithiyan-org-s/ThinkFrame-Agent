@@ -128,10 +128,30 @@ struct WorkspaceView: View {
                 NavigationLink("Personal Providers & BYOK") {
                     ProviderPolicyView(
                         onSavePolicy = { policy in
-                            liveNotice = "Saved provider policy: \(policy.defaultMode) (paid=\(policy.paidEnabled))"
+                            Task {
+                                do {
+                                    try await api.saveProviderPolicy(
+                                        defaultMode: policy.defaultMode,
+                                        paidEnabled: policy.paidEnabled,
+                                        explicitConsent: policy.explicitConsent,
+                                        dailyLimitUsd: Double(policy.dailyLimitUsd) ?? 0.0,
+                                        monthlyLimitUsd: Double(policy.monthlyLimitUsd) ?? 0.0
+                                    )
+                                    liveNotice = "Saved provider policy: \(policy.defaultMode)"
+                                } catch {
+                                    liveNotice = "Unable to save provider policy."
+                                }
+                            }
                         },
-                        onSaveByok = { pk, lbl, _, isPaid in
-                            liveNotice = "Saved personal BYOK for \(pk) (\(lbl), paid=\(isPaid))"
+                        onSaveByok = { pk, lbl, key, isPaid in
+                            Task {
+                                do {
+                                    try await api.savePersonalByok(providerKey: pk, label: lbl, apiKey: key, isPaid: isPaid)
+                                    liveNotice = "Saved personal BYOK for \(pk)"
+                                } catch {
+                                    liveNotice = "Unable to save personal BYOK."
+                                }
+                            }
                         }
                     )
                 }

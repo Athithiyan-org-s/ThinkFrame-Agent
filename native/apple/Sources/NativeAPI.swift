@@ -1686,6 +1686,36 @@ actor NativeAPI {
         guard current != nil, let scope = unlockedDraft, scope.workspace == workspace else { throw APIError.denied }
         try DeviceDraftStore.clear(scope: scope)
     }
+    func saveProviderPolicy(
+        defaultMode: String,
+        paidEnabled: Bool,
+        explicitConsent: Bool,
+        dailyLimitUsd: Double,
+        monthlyLimitUsd: Double
+    ) async throws {
+        let url = try endpoint("ThinkFrameAPIOrigin", path: "/v1/providers/policy")
+        let body: [String: Any] = [
+            "default_mode": defaultMode,
+            "paid_enabled": paidEnabled,
+            "explicit_consent": explicitConsent,
+            "allow_fallback_to_paid": false,
+            "daily_spend_limit_usd": dailyLimitUsd,
+            "monthly_spend_limit_usd": monthlyLimitUsd,
+        ]
+        _ = try await request(url, method: "PUT", bearer: access(), body: body)
+    }
+
+    func savePersonalByok(providerKey: String, label: String, apiKey: String, isPaid: Bool) async throws {
+        let url = try endpoint("ThinkFrameAPIOrigin", path: "/v1/providers/byok")
+        let body: [String: Any] = [
+            "provider_key": providerKey,
+            "label": label.isEmpty ? "\(providerKey) key" : label,
+            "api_key": apiKey,
+            "is_paid": isPaid,
+        ]
+        _ = try await request(url, method: "POST", bearer: access(), body: body)
+    }
+
     func signOut() async throws {
         let old = current
         invalidateRenewal()
