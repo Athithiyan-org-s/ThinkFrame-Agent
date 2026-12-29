@@ -243,6 +243,7 @@ def install_workflow_routes(app,credentials,authenticated_user,client):
                     if (len(rows)>20 or len({row.id for row in rows})!=len(rows)
                             or any(row.workspace_id!=body.workspace_id or row.actor_id!=actor
                                    or (body.action!="read" and row.artifact is not None) for row in rows)
+                            or body.action=="erase" and any(row.id==body.id for row in rows)
                             or body.action in ("submit","read") and (len(rows)!=1 or rows[0].id!=body.id)):
                         raise HTTPException(502,"Invalid media render scope")
                     if body.action=="submit":

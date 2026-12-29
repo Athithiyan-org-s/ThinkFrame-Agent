@@ -34,8 +34,7 @@ struct Request {
     invocation_id: String,
     name: String,
     input: String,
-    #[serde(default)]
-    input_digest: Option<String>,
+    input_digest: String,
 }
 
 #[derive(Serialize)]
@@ -76,9 +75,7 @@ fn execute(req: &Request) -> Result<Value, &'static str> {
         req.input.len() > MAX_INPUT {
         return Err("INVALID_INPUT");
     }
-    if let Some(digest) = &req.input_digest
-        && digest != &format!("{:x}", Sha256::digest(req.input.as_bytes()))
-    {
+    if req.input_digest != format!("{:x}", Sha256::digest(req.input.as_bytes())) {
         return Err("INVALID_INPUT");
     }
     match req.name.as_str() {

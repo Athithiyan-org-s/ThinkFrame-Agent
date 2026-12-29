@@ -9,7 +9,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from execution_json import decode_execution_json
-from media_render_contracts import parse_design, validate_artifact
+from media_render_contracts import parse_design, validate_artifact, verify_design_payload
 from text_evidence import check_text_receipt
 
 SOCKET = "/run/thinkframe/tools/tool.sock"
@@ -130,7 +130,7 @@ class ToolRegistry:
             await authorize(request.workspace_id)
             body = json.dumps({"invocation_id": str(request.invocation_id),
                 "name": request.name, "input": request.input,
-                **({"input_digest": request.payload_digest} if request.payload_digest else {})}, ensure_ascii=False,
+                "input_digest": sha256(input_bytes).hexdigest()}, ensure_ascii=False,
                 separators=(",", ":")).encode()
             if len(body) > MAX_FRAME:
                 raise ToolUnavailable("INVALID_INPUT")
@@ -231,14 +231,7 @@ def verify_tool_result(name: ToolName, data: object, source: str) -> list[str]:
     elif name == "media_info":
         _check_media_sample(source, data)
     elif name == "render_media":
-        design = parse_design(source)
-        if design.kind == "graphic":
-            palette = b"".join(bytes((b, g, r, 0)) for r, g, b in design.palette)
-            if (data["mime"] != "image/bmp" or data["bytes"] != 54 + len(palette) + 16384
-                    or not bytes.fromhex(data["hex"])[54:].startswith(palette)):
-                raise ValueError("Unconfirmed image palette")
-        elif data["mime"] != "audio/wav" or data["bytes"] != 44 + design.duration_ms * 8:
-            raise ValueError("Unconfirmed audio duration")
+        verify_design_payload(parse_design(source), data)
     return []
 
 
