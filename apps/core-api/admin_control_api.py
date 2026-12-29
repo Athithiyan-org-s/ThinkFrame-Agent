@@ -299,7 +299,52 @@ async def _await_model(proc, port, alias):
     raise HTTPException(503, "Local server exited during startup")
 
 
-class LocalModelLoadRequest(BaseModel):
+class ModelResources(BaseModel):
+    threads: int | None = Field(default=None, strict=True, ge=1, le=256)
+    min_free_ram_mib: int = Field(default=0, strict=True, ge=0, le=1048576)
+    reserve_vram_mib: int = Field(default=0, strict=True, ge=0, le=1048576)
+
+
+def _cpu_slots():
+    try:
+        slots = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        slots = os.cpu_count() or 1
+    try:
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        if quota.isdecimal() and int(period) > 0:
+            slots = min(slots, max(1, int(quota) // int(period)))
+    except (ValueError, OSError):
+        pass
+    return max(1, slots)
+
+
+def _resource_check(body, model_path, gpu):
+    free = gpu["gpus"][0]["vram_free_mib"] if gpu["gpus"] else None
+    available = _ram_telemetry()["available_mib"]
+    estimate = int(model_path.stat().st_size / 1048576 * 1.08) + body.context_length // 8
+    required = estimate + body.reserve_vram_mib
+    issues = []
+    if free is None:
+        issues.append("GPU memory telemetry unavailable")
+    elif free < required:
+        issues.append(f"Need approximately {required} MiB VRAM including reserve, {free} MiB free")
+    if body.min_free_ram_mib and (available is None or available < body.min_free_ram_mib):
+        issues.append("Free RAM threshold cannot be met")
+    if body.threads and body.threads > _cpu_slots():
+        issues.append("Thread count exceeds CPU allocation")
+    return {"estimated_required_mib":required, "fits_vram":free is not None and free >= required,
+            "admissible":not issues, "reason":" · ".join(issues) or f"Resource check passed for approximately {required} MiB VRAM including reserve"}
+
+
+def _resource_arguments(body, model_path):
+    result = _resource_check(body, model_path, _gpu_telemetry())
+    if not result["admissible"]:
+        raise HTTPException(409, result["reason"])
+    return ["--threads", str(body.threads), "--threads-batch", str(body.threads)] if body.threads else []
+
+
+class LocalModelLoadRequest(ModelResources):
     filename: str
     context_length: int = Field(default=2048, ge=512, le=8192)
     n_gpu_layers: int = Field(default=99, ge=1, le=200)
@@ -312,7 +357,7 @@ class PublicationRequest(BaseModel):
     published: StrictBool
 
 
-class LocalModelInspectRequest(BaseModel):
+class LocalModelInspectRequest(ModelResources):
     action: str = Field(pattern="^(scan|check_vram)$")
     filename: str | None = None
     context_length: int = Field(default=2048, ge=512, le=32768)
@@ -323,7 +368,7 @@ class ModelHealthProbeRequest(BaseModel):
     allow_local_inference: bool = False
 
 
-class LocalModelInferRequest(BaseModel):
+class LocalModelInferRequest(ModelResources):
     filename: str
     prompt: str = Field(min_length=1, max_length=8192)
     context_length: int = Field(default=2048, ge=512, le=8192)
@@ -443,7 +488,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         await _require_admin(actor, "telemetry.read")
         disk = shutil.disk_usage(Path.cwd())
         return {
-            "cpu_count": os.cpu_count() or 0,
+            "cpu_count": _cpu_slots(),
             "ram": _ram_telemetry(),
             "gpu": _gpu_telemetry(),
             "disk": {
@@ -569,6 +614,9 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                 "context_length": body.context_length,
                 "vram_available_mib": vram_avail,
                 "files": files,
+                "gpu_available": bool(gpu["gpus"]),
+                "cpu_slots": _cpu_slots(),
+                "loaded_filename": _LLAMA_SERVER_MODEL if _LLAMA_SERVER_PROC and _LLAMA_SERVER_PROC.returncode is None else None,
             }
 
         if not body.filename:
@@ -577,25 +625,10 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         if not target:
             raise HTTPException(404, f"GGUF file not found: {body.filename}")
 
-        # Estimate model weights + KV cache headroom (~18% overhead + context scaling)
-        kv_overhead_mib = int((body.context_length / 2048) * 256)
-        estimated_required = int(target["size_mib"] * 1.08) + kv_overhead_mib
-        fits = vram_avail >= estimated_required
-        reason = (
-            f"Fits in available VRAM ({vram_avail} MiB >= {estimated_required} MiB)"
-            if fits
-            else f"Insufficient VRAM: requires ~{estimated_required} MiB, only {vram_avail} MiB free (GPU-only policy, no CPU fallback)"
-        )
-        return {
-            "action": "check_vram",
-            "context_length": body.context_length,
-            "files": [target],
-            "size_gb": target["size_gb"],
-            "vram_available_mib": vram_avail,
-            "estimated_required_mib": estimated_required,
-            "fits_vram": fits,
-            "reason": reason,
-        }
+        model_path = _resolve_approved_gguf(body.filename)
+        return {"action":"check_vram", "context_length":body.context_length, "files":[target],
+                "size_gb":target["size_gb"], "vram_available_mib":vram_avail,
+                **_resource_check(body, model_path, gpu)}
 
     @router.post("/local-models/load")
     async def load_local_model(body: LocalModelLoadRequest, actor: UUID = Depends(identity)):
@@ -611,23 +644,19 @@ def install_admin_routes(app: FastAPI, identity) -> None:
             raise HTTPException(503, "llama-server unavailable")
         if _LLAMA_SERVER_PROC and _LLAMA_SERVER_PROC.returncode is None:
             raise HTTPException(409, "Unload the active model before starting another")
-        gpu = _gpu_telemetry()
-        vram_avail = gpu["gpus"][0]["vram_free_mib"] if gpu["gpus"] else 0
-        est_mib = int((model_path.stat().st_size / (1024**2)) * 1.08) + int((body.context_length / 2048) * 256)
-        if vram_avail < est_mib:
-            raise HTTPException(409, f"Insufficient VRAM ({vram_avail} MiB < {est_mib} MiB required)")
+        resources = await asyncio.to_thread(_resource_arguments, body, model_path)
 
         alias = "local-" + secrets.token_hex(12)
         conn = await _db_conn()
         try:
             _LLAMA_SERVER_PROC = await asyncio.create_subprocess_exec(
-                str(exe), "-m", str(model_path), "-ngl", str(body.n_gpu_layers),
+                str(exe), *resources, "-m", str(model_path), "-ngl", str(body.n_gpu_layers),
                 "-c", str(body.context_length), "--port", str(body.port),
                 "--host", "127.0.0.1", "--alias", alias,
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             )
             await _await_model(_LLAMA_SERVER_PROC, body.port, alias)
-            result = {"filename": body.filename, "port": body.port, "pid": _LLAMA_SERVER_PROC.pid}
+            result = {**body.model_dump(), "pid": _LLAMA_SERVER_PROC.pid}
             await conn.execute(
                 "insert into public.audit_events (actor_user_id, event_type, metadata) values ($1, 'admin.local_model_loaded', $2::jsonb)",
                 caller.user_id, json.dumps(result),
@@ -664,21 +693,28 @@ def install_admin_routes(app: FastAPI, identity) -> None:
 
     @router.post("/local-models/infer")
     async def run_local_model_inference(body: LocalModelInferRequest, actor: UUID = Depends(identity)):
-        await _require_admin(actor, "models.manage")
+        caller = await _require_admin(actor, "models.manage")
+        async with _LLAMA_LOCK:
+            return await _infer_once(body, caller)
+
+    async def _infer_once(body, caller):
         model_path = _resolve_approved_gguf(body.filename)
         exe = _llama_executable("llama-completion.exe") or _llama_executable("llama-cli.exe")
         if not exe:
             raise HTTPException(503, "llama-completion.exe not found")
 
-        gpu = _gpu_telemetry()
-        vram_avail = gpu["gpus"][0]["vram_free_mib"] if gpu["gpus"] else 0
-        est_mib = int((model_path.stat().st_size / (1024**2)) * 1.08) + int((body.context_length / 2048) * 256)
-        if vram_avail < est_mib:
-            raise HTTPException(409, f"Insufficient VRAM ({vram_avail} MiB < {est_mib} MiB required)")
+        resources = await asyncio.to_thread(_resource_arguments, body, model_path)
 
+        conn = await _db_conn()
+        try:
+            await conn.execute(
+                "insert into public.audit_events (actor_user_id,event_type,metadata) values ($1,'admin.local_inference_requested',$2::jsonb)",
+                caller.user_id, json.dumps(body.model_dump(exclude={"prompt"})))
+        finally:
+            await conn.close()
         t0 = time.monotonic()
         proc = await asyncio.create_subprocess_exec(
-            str(exe),
+            str(exe), *resources,
             "-m",
             str(model_path),
             "-ngl",
@@ -696,9 +732,11 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=60.0)
         except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
-            raise HTTPException(504, "Local inference timed out and was cancelled")
+            raise HTTPException(504, "Local inference timed out and was cancelled") from None
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
 
         elapsed_ms = round((time.monotonic() - t0) * 1000, 1)
         if proc.returncode != 0:

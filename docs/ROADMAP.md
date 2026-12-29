@@ -2003,3 +2003,5 @@ AAI-08 · S2-05 · In Progress — Next.js and Python Web reopen up to 32 retain
 AAI-08 · AAI-09 · In Progress — Native clients validate caller, workspace and correlation before offering retained objective IDs for authorized history reads. Owner validation pending.
 
 Phase 06 · S2-05 · In Progress — Explicit encrypted history, deletion and scoped archive recovery reuse the conversation format. Restored messages grant no execution authority and are excluded from automatic context. Owner validation pending.
+
+Phase 20 · In Progress — GGUF startup and diagnostics enforce CPU allocation, free RAM threshold and estimated VRAM reserve under the server lock. GPU-only policy preserved. Owner validation pending.

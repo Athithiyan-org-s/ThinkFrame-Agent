@@ -305,3 +305,5 @@ td {
 .shell .error{border-color:#d74d58}
 .shell[data-theme=light] .error{color:#a12834}
 .shell[data-theme=light] .notice{color:#1d4e9a}
+.resource-inputs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr));gap:1rem;border:1px solid var(--stroke);border-radius:12px;min-width:0}
+.resource-inputs input,.shell .card form label input:not([type=checkbox]){display:block;width:100%;margin-top:.35rem}

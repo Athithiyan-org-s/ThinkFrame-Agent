@@ -45,7 +45,18 @@ export interface LocalModelFile {
   is_mmproj: boolean;
 }
 
+export type ModelResources = {
+  context_length:number;
+  threads?:number;
+  reserve_vram_mib?:number;
+  min_free_ram_mib?:number;
+};
+
 export interface LocalModelInspectResponse {
+  gpu_available?:boolean;
+  loaded_filename?:string|null;
+  cpu_slots?:number;
+  admissible?:boolean;
   action: 'scan' | 'check_vram';
   context_length: number;
   vram_available_mib: number;
@@ -154,12 +165,12 @@ export const adminApi = {
       `/v1/admin/objectives/${encodeURIComponent(objectiveId)}/cancel`,
       { method: 'POST' },
     ),
-  loadLocalModel: (base: string, token: string, filename: string, context_length = 2048) =>
+  loadLocalModel: (base: string, token: string, filename: string, resources: ModelResources) =>
     request<{ loaded: boolean; filename: string; pid: number; port: number }>(
       base,
       token,
       '/v1/admin/local-models/load',
-      { method: 'POST', body: JSON.stringify({ filename, context_length }) },
+      { method: 'POST', body: JSON.stringify({ filename, ...resources }) },
     ),
   unloadLocalModel: (base: string, token: string) =>
     request<{ unloaded: boolean; filename: string | null }>(
@@ -187,7 +198,7 @@ export const adminApi = {
   inspectLocalModels: (
     base: string,
     token: string,
-    payload: { action: 'scan' | 'check_vram'; filename?: string; context_length: number },
+    payload: ModelResources & { action: 'scan' | 'check_vram'; filename?: string },
   ) =>
     request<LocalModelInspectResponse>(base, token, '/v1/admin/local-models/inspect', {
       method: 'POST',
@@ -196,7 +207,7 @@ export const adminApi = {
   inferLocalModel: (
     base: string,
     token: string,
-    payload: { filename: string; prompt: string; context_length: number; max_tokens: number },
+    payload: ModelResources & { filename: string; prompt: string; max_tokens: number },
   ) =>
     request<{ model: string; output: string; elapsed_ms: number }>(
       base,

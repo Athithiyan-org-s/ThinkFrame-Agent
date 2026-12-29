@@ -78,6 +78,13 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
   const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
   const [modelsScan, setModelsScan] = useState<LocalModelInspectResponse | null>(null);
   const [vramCheck, setVramCheck] = useState<LocalModelInspectResponse | null>(null);
+  const [context,setContext]=useState('2048');
+  const [threads,setThreads]=useState('');
+  const [ram,setRam]=useState('0');
+  const [reserve,setReserve]=useState('0');
+  const resources={context_length:Number(context),threads:threads?Number(threads):undefined,
+    min_free_ram_mib:Number(ram),reserve_vram_mib:Number(reserve)};
+  const [modelQuery,setModelQuery]=useState('');
   const [inferPrompt, setInferPrompt] = useState('Summarize ThinkFrame autonomous execution in one sentence.');
   const [inferOutput, setInferOutput] = useState<string | null>(null);
   const [rotatedSecret, setRotatedSecret] = useState<string | null>(null);
@@ -317,99 +324,75 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
 
           {caps && tab === 'models' && modelsScan && (
             <section className="card">
-              <h2>Approved Local GGUF Models (VRAM Free: {modelsScan.vram_available_mib} MiB)</h2>
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Filename</th>
-                      <th>Size (GB)</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {modelsScan.files.map((f) => (
-                      <tr key={f.relative_path}>
-                        <td>{f.filename}</td>
-                        <td>{f.size_gb}</td>
-                        <td>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const res = await adminApi.inspectLocalModels(apiBase, token, {
-                                action: 'check_vram',
-                                filename: f.filename,
-                                context_length: 2048,
-                              });
-                              setVramCheck(res);
-                            }}
-                          >
-                            Check VRAM
-                          </button>{' '}
-                          {!f.is_mmproj && caps.permissions.includes("models.manage") && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  setLoading(true);
-                                  try {
-                                    const res = await adminApi.loadLocalModel(apiBase, token, f.filename, 2048);
-                                    setInferOutput(`Loaded ${res.filename} on port ${res.port} (PID ${res.pid})`);
-                                  } catch (e) {
-                                    setError(e instanceof Error ? e.message : 'Load failed');
-                                  } finally {
-                                    setLoading(false);
-                                  }
-                                }}
-                              >
-                                Load GPU
-                              </button>{' '}
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  setLoading(true);
-                                  try {
-                                    const res = await adminApi.inferLocalModel(apiBase, token, {
-                                      filename: f.filename,
-                                      prompt: inferPrompt,
-                                      context_length: 2048,
-                                      max_tokens: 48,
-                                    });
-                                    setInferOutput(`${res.model} (${res.elapsed_ms} ms): ${res.output}`);
-                                  } catch (e) {
-                                    setError(e instanceof Error ? e.message : 'Inference failed');
-                                  } finally {
-                                    setLoading(false);
-                                  }
-                                }}
-                              >
-                                Run GPU Inference
-                              </button>
-                            </>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <div className="prompt-box">
-                <input
-                  value={inferPrompt}
-                  onChange={(e) => setInferPrompt(e.target.value)}
-                  aria-label="Local inference prompt"
-                />
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const res = await adminApi.unloadLocalModel(apiBase, token);
-                    setInferOutput(`Unloaded ${res.filename ?? 'active model'}`);
-                  }}
-                >
-                  Unload Active GPU Model
-                </button>
-              </div>
-              {vramCheck && <p className="notice">{vramCheck.reason}</p>}
+              <h2>Approved GGUF models</h2>
+              <p>{modelsScan.gpu_available ? modelsScan.vram_available_mib+' MiB VRAM free' : 'GPU unavailable. Loading and GPU inference are disabled.'}</p>
+              <p>Managed server · {modelsScan.loaded_filename ?? 'No model loaded'}</p>
+              <form onSubmit={event=>event.preventDefault()}>
+                <fieldset className="resource-inputs" disabled={loading} onChange={()=>setVramCheck(null)}>
+                  <legend>Resource checks for the next request</legend>
+                  <label>Context tokens<input type="number" required min={512} max={8192} value={context} onChange={e=>setContext(e.target.value)}/></label>
+                  <label>CPU threads<input type="number" min={1} max={Math.min(256,modelsScan.cpu_slots??256)} placeholder="Automatic" value={threads} onChange={e=>setThreads(e.target.value)}/></label>
+                  <label>Minimum free RAM (MiB)<input type="number" required min={0} max={1048576} value={ram} onChange={e=>setRam(e.target.value)}/></label>
+                  <label>VRAM reserve (MiB)<input type="number" required min={0} max={1048576} value={reserve} onChange={e=>setReserve(e.target.value)}/></label>
+                </fieldset>
+                <p>Memory thresholds apply at admission. Actual allocation varies by model and context.</p>
+                <div className="record-controls">
+                  <input type="search" placeholder="Filter models" aria-label="Filter models" value={modelQuery} onChange={e=>setModelQuery(e.target.value)}/>
+                  {caps.permissions.includes("models.manage") && <button type="button" disabled={loading||!modelsScan.loaded_filename}
+                    onClick={async()=>{
+                      if(!window.confirm('Stop the managed model server? Active requests may be interrupted.'))return;
+                      setLoading(true);setError(null);
+                      try{
+                        const res=await adminApi.unloadLocalModel(apiBase,token);
+                        setInferOutput('Unloaded '+res.filename);
+                        await loadActiveTab();
+                      }catch{setError('Unload unconfirmed. Refresh model status before retrying.');}
+                      finally{setLoading(false);}
+                    }}>Unload managed model</button>}
+                </div>
+                {!modelsScan.files.length && <p>No GGUF files found in approved directories.</p>}
+                {caps.permissions.includes("models.manage") &&
+                  <label>Diagnostic prompt<input value={inferPrompt} maxLength={8192} onChange={e=>setInferPrompt(e.target.value)}/></label>}
+                <div className="table-wrap">
+                  <table><thead><tr><th>Filename</th><th>Size (GiB)</th><th>Actions</th></tr></thead>
+                  <tbody>{modelsScan.files.filter(f=>f.relative_path.toLowerCase().includes(modelQuery.trim().toLowerCase())).map(f=>
+                    <tr key={f.directory+'/'+f.relative_path}><td>{f.relative_path}</td><td>{f.size_gb}</td>
+                    <td>{f.is_mmproj?'Vision projector':<>
+                      <button type="button" disabled={loading} onClick={async event=>{
+                        if(!event.currentTarget.form?.reportValidity())return;
+                        setLoading(true);setError(null);setVramCheck(null);
+                        try{setVramCheck(await adminApi.inspectLocalModels(apiBase,token,{action:'check_vram',filename:f.filename,...resources}));}
+                        catch{setError('Resource check unavailable. Refresh the inventory.');}
+                        finally{setLoading(false);}
+                      }}>Check resources</button>
+                      {caps.permissions.includes('models.manage') && <>
+                        <button type="button" disabled={loading||!modelsScan.gpu_available||Boolean(modelsScan.loaded_filename)}
+                          onClick={async event=>{
+                            if(!event.currentTarget.form?.reportValidity())return;
+                            setLoading(true);setError(null);setInferOutput(null);
+                            try{
+                              const res=await adminApi.loadLocalModel(apiBase,token,f.filename,resources);
+                              setInferOutput('Loaded '+res.filename+' on port '+res.port);
+                              await loadActiveTab();
+                            }catch(e){setError(e instanceof Error?e.message:'Load unconfirmed. Refresh before retrying.');}
+                            finally{setLoading(false);}
+                          }}>Load GPU</button>
+                        <button type="button" disabled={loading||!modelsScan.gpu_available||!inferPrompt.trim()}
+                          onClick={async event=>{
+                            if(!event.currentTarget.form?.reportValidity())return;
+                            setLoading(true);setError(null);setInferOutput(null);
+                            try{
+                              const res=await adminApi.inferLocalModel(apiBase,token,{filename:f.filename,prompt:inferPrompt,max_tokens:48,...resources});
+                              setInferOutput(res.model+' ('+res.elapsed_ms+' ms) '+res.output);
+                            }catch(e){setError(e instanceof Error?e.message:'Inference failed.');}
+                            finally{setLoading(false);}
+                          }}>Run GPU inference</button>
+                      </>}
+                    </>}</td></tr>
+                  )}</tbody></table>
+                </div>
+              </form>
+              {vramCheck && <p className={vramCheck.admissible?'notice':'error'} role="status">{vramCheck.files[0]?.filename} · {vramCheck.reason}</p>}
               {inferOutput && <pre className="output">{inferOutput}</pre>}
             </section>
           )}
