@@ -3406,3 +3406,5 @@ AAI-06 · S6-01 · In Progress — An isolated Unix socket supervisor ran a real
 AAI-06 · S6-02 · In Progress — Built the verified b11199 CPU source with UI, subprocess and TLS disabled. Core matched measured prompt counts for one and two slots, sync and SSE. Isolated pool checks covered guard, auth, malformed inputs, drain and generation with synthetic GGUF. Transformers clean EOF and 16 loopback checks passed. Docker build checks passed. CUDA and approved weights remain open.
 
 AAI-06 · S6-04 · In Progress — Isolated supervisor switched twice between local GGUF fixtures, retained the verified listener after a digest mismatch and drained on malformed selection. Core rejected oversized and duplicate state records. Single and dual slot generation passed again.
+
+AAI-07 · S5-07 · In Progress — Bounded CSV exports include exact column summaries and stacked cell counts. Workbook inspection covered formula and URL safety, decimal precision, literal fallback and chart structure. Six export checks covered scope revocation and changed or deleted revisions.

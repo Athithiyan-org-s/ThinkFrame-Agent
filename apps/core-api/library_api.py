@@ -393,12 +393,7 @@ async def document_history(upstream, headers, actor, body: History | RestoreDocu
     return [exact_saved_version(expected, actor, rows[1:])]
 
 
-async def export_document(upstream, headers, actor, body: ExportDocument):
-    """Read the current private version under the caller. Never publish or copy it into storage."""
-    import base64
-    from hashlib import sha256
-    from studio_documents import render_artifact
-
+async def current_export(upstream, headers, actor, body: ExportDocument):
     rows = await rpc(upstream, headers, "workspace_library", {
         "p_workspace": str(body.workspace_id),
         "p_command": {"operation": "history", "kind": "artifact", "id": str(body.id), "offset": 0},
@@ -408,8 +403,22 @@ async def export_document(upstream, headers, actor, body: ExportDocument):
         raise HTTPException(502, "Invalid artifact scope")
     if not rows or rows[0].revision != body.revision or any(row.revision >= body.revision for row in rows[1:]):
         raise HTTPException(409, "Open the current saved artifact before downloading")
-    item = rows[0]
+    return rows[0]
+
+
+async def export_document(upstream, headers, actor, body: ExportDocument, authenticated_user):
+    """Read the current private version under the caller. Never publish or copy it into storage."""
+    import base64
+    from hashlib import sha256
+    from studio_documents import render_artifact
+
+    item = await current_export(upstream, headers, actor, body)
     data = await asyncio.to_thread(render_artifact, item.title, item.content.text, item.content.studio, body.format)
+    if await authenticated_user(upstream, headers) != actor:
+        raise HTTPException(403, "Document access changed")
+    await authorize_workspace(upstream, headers, body.workspace_id, actor)
+    if await current_export(upstream, headers, actor, body) != item:
+        raise HTTPException(409, "Document changed during export")
     receipt = DocumentDownload(**body.model_dump(), actor_id=actor, sha256=sha256(data).hexdigest(),
                                data=base64.b64encode(data).decode("ascii"))
     return JSONResponse(receipt.model_dump(mode="json"), headers={"Cache-Control": "no-store"})
@@ -430,7 +439,7 @@ def install_library_routes(app, credentials, authenticated_user, client):
                 if isinstance(body, (History, RestoreDocument)) and body.kind == "artifact":
                     return await document_history(upstream, headers, actor, body)
                 if isinstance(body, ExportDocument):
-                    return await export_document(upstream, headers, actor, body)
+                    return await export_document(upstream, headers, actor, body, authenticated_user)
                 if isinstance(body, Save):
                     return await save_library_version(upstream, headers, actor, body)
                 if isinstance(body, TemplateReviewCommand):

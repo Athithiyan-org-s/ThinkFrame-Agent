@@ -39,7 +39,42 @@ def table_rows(rows):
     return rows
 
 
-def render_sheet(sheets):
+def add_profile_sheet(book, profile, header):
+    """Chart counts from the same bounded CSV profile used by local analysis."""
+    sheet = book.add_worksheet("Column profile")
+    sheet.freeze_panes(1, 1)
+    sheet.set_column(0, 0, 34)
+    sheet.set_column(1, 3, 14)
+    sheet.set_column(4, 6, 24)
+    sheet.write_row(0, 0, ["Column", "Numeric", "Other", "Missing", "Minimum", "Maximum", "Mean"], header)
+    for row, column in enumerate(profile.columns, 1):
+        sheet.write_string(row, 0, column.name)
+        sheet.write_row(row, 1, [column.numeric, column.other, column.missing])
+        # Preserve decimal strings exactly, including values beyond Excel precision.
+        for index, value in enumerate((column.minimum, column.maximum, column.mean), 4):
+            if value is not None:
+                sheet.write_string(row, index, value)
+    count = len(profile.columns)
+    sheet.autofilter(0, 0, count, 6)
+    sheet.merge_range(count + 2, 0, count + 2, 6,
+                      f"{profile.rows} data rows. Minimum, maximum and mean use numeric cells only. Means are rounded to eight decimal places.")
+    chart = book.add_chart({"type": "bar", "subtype": "stacked"})
+    for index, color in enumerate(("#176B67", "#436998", "#E9A246"), 1):
+        chart.add_series({
+            "name": [sheet.name, 0, index],
+            "categories": [sheet.name, 1, 0, count, 0],
+            "values": [sheet.name, 1, index, count, index],
+            "fill": {"color": color}, "border": {"none": True},
+        })
+    chart.set_title({"name": "Cell counts by column"})
+    chart.set_x_axis({"min": 0, "max": profile.rows, "major_unit": max(1, math.ceil(profile.rows / 8))})
+    chart.set_y_axis({"reverse": True})
+    chart.set_legend({"position": "bottom"})
+    chart.set_size({"width": 840, "height": max(310, 145 + 36 * count)})
+    sheet.insert_chart(count + 4, 0, chart, {"description": "Numeric, other and missing cell counts from the table above."})
+
+
+def render_sheet(sheets, *, profile=None):
     import xlsxwriter
 
     if not 1 <= len(sheets) <= 12:
@@ -74,6 +109,8 @@ def render_sheet(sheets):
                     widths[j] = min(64, max(widths.get(j, 14), len(str(value)) + 3))
             for column, width in widths.items():
                 target.set_column(column, column, width)
+        if profile is not None:
+            add_profile_sheet(book, profile, header)
     return bounded(stream)
 
 
@@ -266,7 +303,15 @@ def render_artifact(title, text, studio, kind):
                     else [[title]] + [[line] for line in text.split("\n")])
         except csv.Error:
             raise HTTPException(422, "Invalid data studio CSV") from None
-        return render_sheet([{"name": "Artifact", "rows": rows}])
+        profile = None
+        if studio == "data":
+            from local_tasks import profile_csv
+            try:
+                profile = profile_csv(text)
+            except ValueError:
+                # The literal workbook also supports ragged or larger tables.
+                pass
+        return render_sheet([{"name": "Artifact", "rows": rows}], profile=profile)
     if kind == "pptx":
         lines = [piece for line in text.split("\n") for piece in
                  (wrap(line, width=62, replace_whitespace=False, drop_whitespace=False) or [""])]
