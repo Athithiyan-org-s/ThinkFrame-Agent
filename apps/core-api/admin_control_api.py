@@ -126,6 +126,45 @@ async def _require_admin(uid: UUID, permission: str) -> AdminCaller:
     return AdminCaller(user_id=uid, aal="aal2", roles=roles, permissions=perms)
 
 
+async def _guard_role_change(conn, actor, target, permission, role=None):
+    if actor == target:
+        raise HTTPException(403, "Self-administration denied")
+    await conn.execute("select pg_advisory_xact_lock(hashtext('thinkframe_admin_owner_lock'))")
+    grants = await conn.fetch("""
+        select a.role_key, r.rank, rp.permission_key
+        from private.admin_role_assignments a
+        join private.admin_roles r using (role_key)
+        join private.admin_role_permissions rp using (role_key)
+        where a.user_id=$1 and a.organization_id is null and a.workspace_id is null
+          and a.revoked_at is null and a.suspended_at is null for share of a
+    """, actor)
+    permissions = {g["permission_key"] for g in grants}
+    if permission not in permissions:
+        raise HTTPException(403, "Administrative grant unavailable")
+    owner = any(g["role_key"] == "owner" for g in grants)
+    rank = max(g["rank"] for g in grants)
+    targets = await conn.fetch("""
+        select r.rank, a.suspended_at from private.admin_role_assignments a
+        join private.admin_roles r using (role_key)
+        where user_id=$1 and revoked_at is null for update of a
+    """, target)
+    if not owner and any(t["rank"] >= rank for t in targets):
+        raise HTTPException(403, "Target exceeds administrative authority")
+    if role is None:
+        if not targets:
+            raise HTTPException(404, "No administrative assignments")
+        return
+    if any(t["suspended_at"] is not None for t in targets):
+        raise HTTPException(409, "Resolve suspended assignments before granting roles")
+    requested = await conn.fetch("""
+        select r.rank, rp.permission_key from private.admin_roles r
+        join private.admin_role_permissions rp using (role_key) where role_key=$1
+    """, role)
+    if not requested or (not owner and any(
+            r["rank"] >= rank or r["permission_key"] not in permissions for r in requested)):
+        raise HTTPException(403, "Role exceeds delegation authority")
+
+
 def _gpu_telemetry() -> dict[str, Any]:
     nvidia = shutil.which("nvidia-smi")
     if not nvidia:
@@ -598,21 +637,22 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         conn = await _db_conn()
         try:
             async with conn.transaction():
+                await _guard_role_change(conn, actor, user_id, "users.manage")
                 await conn.execute(
-                    "update private.admin_role_assignments set suspended_at = case when $2 then now() else null end where user_id = $1 and revoked_at is null",
+                    "update private.admin_role_assignments set updated_at=now(), suspended_at = case when $2 then now() else null end where user_id = $1 and revoked_at is null",
                     user_id,
                     body.suspended,
                 )
                 await conn.execute(
                     "insert into public.audit_events (actor_user_id, event_type, metadata) values ($1, 'admin.user_suspension_changed', $2::jsonb)",
                     caller.user_id,
-                    json.dumps({"target_user_id": str(user_id), "suspended": body.suspended, "reason": body.reason}),
+                    json.dumps({"target_user_id": str(user_id), "suspended": body.suspended, "reason": redact_secrets(body.reason[:256])}),
                 )
         except asyncpg.PostgresError as exc:
             raise HTTPException(409, "Administrative change denied") from None
         finally:
             await conn.close()
-        return {"user_id": str(user_id), "suspended": body.suspended}
+        return {"user_id": str(user_id), "suspended": body.suspended, "scope": "admin_assignments"}
 
     @router.post("/roles/assign")
     async def assign_role(body: RoleAssignRequest, actor: UUID = Depends(identity)):
@@ -620,11 +660,19 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         conn = await _db_conn()
         try:
             async with conn.transaction():
-                await conn.execute(
+                await _guard_role_change(conn, actor, body.user_id, "roles.assign", body.role_key)
+                if body.role_key == "owner" and (body.organization_id or body.workspace_id):
+                    raise HTTPException(422, "Ownership requires platform scope")
+                if body.organization_id and body.workspace_id and not await conn.fetchval(
+                    "select true from public.workspaces where id=$1 and organization_id=$2 for share",
+                    body.workspace_id, body.organization_id,
+                ):
+                    raise HTTPException(422, "Workspace does not belong to organization")
+                assignment = await conn.fetchval(
                     """
                     insert into private.admin_role_assignments (user_id, role_key, organization_id, workspace_id, assigned_by)
                     values ($1, $2, $3, $4, $5)
-                    on conflict do nothing
+                    on conflict do nothing returning id
                     """,
                     body.user_id,
                     body.role_key,
@@ -632,6 +680,15 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                     body.workspace_id,
                     caller.user_id,
                 )
+                if not assignment:
+                    raise HTTPException(409, "Role already assigned")
+                await conn.execute(
+                    """insert into public.audit_events (actor_user_id, event_type, metadata)
+                       values ($1, 'admin.role_assigned', $2::jsonb)""",
+                    actor, json.dumps({**body.model_dump(mode="json"), "assignment_id": str(assignment)}),
+                )
+        except asyncpg.PostgresError:
+            raise HTTPException(409, "Role assignment denied") from None
         finally:
             await conn.close()
         return {"assigned": True, "user_id": str(body.user_id), "role_key": body.role_key}
@@ -910,7 +967,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                 await conn.execute(
                     "insert into public.audit_events (actor_user_id, event_type, metadata) values ($1, 'admin.maintenance_updated', $2::jsonb)",
                     caller.user_id,
-                    json.dumps({"maintenance_mode": body.maintenance_mode, "draining": body.draining, "reason": body.reason}),
+                    json.dumps({"maintenance_mode": body.maintenance_mode, "draining": body.draining, "reason": redact_secrets(body.reason[:256])}),
                 )
         finally:
             await conn.close()

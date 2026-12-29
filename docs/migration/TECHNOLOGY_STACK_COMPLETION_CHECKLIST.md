@@ -3442,3 +3442,5 @@ Phase 20 · S2-02 · In Progress — authenticated control APIs, platform scope 
 Phase 20 · S2-05 · In Progress — authenticated BYOK envelopes, explicit routes and server-controlled destinations. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — explicit per-request paid consent, expiring model rates, serialized spend reservations and receipt states. Migration pending. Owner validation pending.
+
+Phase 20 · S2-02 · In Progress — rank and permission ceilings, self-change denial and audited administrative grants. Owner validation pending.
