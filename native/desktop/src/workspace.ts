@@ -2130,6 +2130,23 @@ function render(){
         workflowHandoff(output,job,workspace,owner,payload=>call("local",payload),current);
       });
       const plan=field("Workflow node array (JSON)","[]",true);
+      const lineTool=select("Tool per line",["text_stats","sha256","json_keys"]);
+      const lines=field("2–8 nonblank lines for an empty plan","",true);
+      lines.maxLength=8192;
+      button(page,"Prepare one step per line",async()=>{
+        if(!/^\s*(?:\[\s*\])?\s*$/.test(plan.value)){
+          status.textContent="Clear the current plan before preparing another.";
+          return;
+        }
+        const inputs=lines.value.replace(/\n$/,"").split("\n");
+        if(inputs.length<2||inputs.length>8||inputs.some(value=>!value.trim()||value.includes("\0")||new TextEncoder().encode(value).length>8192)){
+          status.textContent="Use 2–8 nonblank lines of at most 8192 bytes each.";
+          return;
+        }
+        plan.value=JSON.stringify(inputs.map((input,i)=>({id:"node_"+(i+1),tool:lineTool.value,input})),null,2);
+        status.textContent="Review each step before submitting.";
+        plan.focus();
+      });
       command("Submit this plan to the isolated tool worker","workflow",()=>({operation:"submit",id:uuid(),plan:JSON.parse(plan.value)}));
       break;
     }

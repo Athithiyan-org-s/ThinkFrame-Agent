@@ -52,6 +52,7 @@ private struct TemplateLibrary: View {
     @State private var project=""
     @State private var source=""
     @State private var firstQuery=""
+    @State private var lineInputs=""
     @State private var fallbackQuery=""
     @State private var base:TemplateRow?
     @State private var decision:Decision?
@@ -94,6 +95,14 @@ private struct TemplateLibrary: View {
                     .lineLimit(4...16).autocorrectionDisabled().textInputAutocapitalization(.never)
                 Text(kind=="agent" ? "Include objective and max_output (1–512). Optional policy limits roles, parallelism and support tokens." : "Provide a plan of up to eight ordered tool nodes. Review every input and condition.")
                 if kind=="workflow" {
+                    DisclosureGroup("One step per line") {
+                        TextField("2–8 nonblank lines for an empty template",text:$lineInputs,axis:.vertical)
+                            .lineLimit(2...8).autocorrectionDisabled().textInputAutocapitalization(.never)
+                        ForEach(["text_stats","sha256","json_keys"],id:\.self) { tool in
+                            Button("Prepare \(tool) per line"){ prepareLines(tool) }
+                                .disabled(!source.isEmpty || lineInputs.utf16.count > 8192)
+                        }
+                    }
                     DisclosureGroup("Search workspace documents") {
                         Text("The second query runs only when the first finds no matches. Start with empty template JSON.")
                         TextField("First knowledge query",text:$firstQuery)
@@ -168,6 +177,27 @@ private struct TemplateLibrary: View {
             Alert(title:Text("Confirm template action"),message:Text(d.text),
                   primaryButton:.default(Text("Confirm")){d.apply()},secondaryButton:.cancel())
         }
+    }
+
+    private func prepareLines(_ tool:String) {
+        guard !busy, source.isEmpty, lineInputs.utf16.count <= 8192 else { return }
+        var lines=lineInputs.replacingOccurrences(of:"\r\n",with:"\n").components(separatedBy:"\n")
+        if lines.last == "" { lines.removeLast() }
+        guard (2...8).contains(lines.count), lines.allSatisfy({
+            !$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && $0.utf8.count <= 8192 && !$0.contains("\0")
+        }) else {
+            message="Enter 2–8 nonblank lines of at most 8192 bytes each."
+            return
+        }
+        let plan=lines.enumerated().map { index,value in
+            ["id":"node_\(index+1)","tool":tool,"input":value]
+        }
+        do {
+            let data=try JSONSerialization.data(withJSONObject:["plan":plan],options:[.prettyPrinted,.sortedKeys])
+            base=nil
+            source=String(decoding:data,as:UTF8.self)
+            message="Review each step before saving."
+        } catch { message="Could not prepare workflow steps." }
     }
 
     private func prepareSearch() {

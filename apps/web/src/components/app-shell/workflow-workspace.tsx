@@ -672,13 +672,18 @@ function WorkflowEditor({
                     if (items.at(-1) === '') items.pop();
                     if (
                       items.length < 2 ||
-                      items.some((item) => !item.trim()) ||
+                      items.some(
+                        (item) =>
+                          !item.trim() ||
+                          item.includes('\0') ||
+                          new TextEncoder().encode(item).length > 8192,
+                      ) ||
                       i + items.length > 8
                     ) {
                       setNotice(
                         'Use 2–' +
                           (8 - i) +
-                          ' nonblank lines within the eight-step limit.',
+                          ' nonblank lines of at most 8192 bytes each.',
                       );
                       return;
                     }

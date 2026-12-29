@@ -53,6 +53,7 @@ private fun TemplateLibrary(api:NativeApi,workspace:String,kind:String){
     var project by remember{mutableStateOf("")}
     var draft by remember{mutableStateOf("")}
     var firstQuery by remember{mutableStateOf("")}
+    var lineInputs by remember{mutableStateOf("")}
     var fallbackQuery by remember{mutableStateOf("")}
     var base by remember{mutableStateOf<JSONObject?>(null)}
     var scheduled by remember{mutableStateOf<JSONObject?>(null)}
@@ -185,6 +186,24 @@ private fun TemplateLibrary(api:NativeApi,workspace:String,kind:String){
                 else "Provide a plan of up to eight ordered tool nodes. Review every input and condition.")
             OutlinedTextField(draft,{draft=it},label={Text("Template JSON")},minLines=4,maxLines=16,enabled=!busy)
             if(kind=="workflow"){
+                OutlinedTextField(lineInputs,{if(it.length<=8192)lineInputs=it},
+                    label={Text("2–8 nonblank lines for an empty template")},minLines=2,maxLines=8,enabled=!busy)
+                for(tool in listOf("text_stats","sha256","json_keys")){
+                    Button({
+                        val lines=lineInputs.replace("\r\n","\n").removeSuffix("\n").split('\n')
+                        if(lines.size !in 2..8 || lines.any{it.isBlank() || it.toByteArray().size>8192 || '\u0000' in it}){
+                            notice="Enter 2–8 nonblank lines of at most 8192 bytes each."
+                            return@Button
+                        }
+                        val plan=JSONArray()
+                        lines.forEachIndexed{index,value->
+                            plan.put(JSONObject().put("id","node_"+(index+1)).put("tool",tool).put("input",value))
+                        }
+                        base=null
+                        draft=JSONObject().put("plan",plan).toString(2)
+                        notice="Review each step before saving."
+                    },enabled=!busy&&draft.isEmpty()){Text("Prepare $tool per line")}
+                }
                 Text("Search workspace documents. The second query runs only when the first finds no matches. Start with empty template JSON.")
                 OutlinedTextField(firstQuery,{firstQuery=it},label={Text("First knowledge query")},enabled=!busy)
                 OutlinedTextField(fallbackQuery,{fallbackQuery=it},label={Text("Fallback knowledge query")},enabled=!busy)

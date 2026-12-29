@@ -247,6 +247,21 @@ def input_box(label, name, value="", *, kind="text", limit=120, min_value=None, 
     return f'<label>{e(label)}<input name="{name}" type="{kind}" value="{e(value)}" {limits} required></label>'
 
 
+LINE_TOOLS = ('text_stats', 'sha256', 'json_keys')
+
+
+def line_plan(tool, source):
+    lines = source.replace('\r\n', '\n').removesuffix('\n').split('\n')
+    if (tool not in LINE_TOOLS or len(source) > 8192 or not 2 <= len(lines) <= 8
+            or any(not line.strip() or '\x00' in line or len(line.encode()) > 8192 for line in lines)):
+        invalid()
+    plan = json.dumps([{'id': f'node_{i}', 'tool': tool, 'input': value}
+                       for i, value in enumerate(lines, 1)], indent=2, ensure_ascii=False)
+    if len(plan) > 16000 or len(plan.encode()) > 30000:
+        invalid()
+    return plan
+
+
 def area(label, name, limit, value=""):
     return f'<label>{e(label)}<textarea name="{name}" maxlength="{limit}" rows="5" required>{e(value)}</textarea></label>'
 
@@ -1071,6 +1086,22 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 "three excerpts you can access. The second query runs only when the first finds no matches.</p><pre>"
                 + escape(search_plan("meeting notes", "minutes")) + "</pre></details>")
 
+    @app.post('/app/workspaces/{workspace_id}/workflows/line-draft')
+    async def workflow_line_draft(request: Request, workspace_id: UUID):
+        if not workflows_enabled():
+            raise HTTPException(404, 'Workflows disabled')
+        values = await read_form(request, max_bytes=100*1024)
+        exact(values, 'tool', 'lines')
+        _, row = await access(request, workspace_id)
+        if row['role'] == 'viewer':
+            raise HTTPException(403, 'Workflow execution not permitted')
+        plan = line_plan(values['tool'], values['lines'])
+        path = workspace_path(str(workspace_id), 'workflows')
+        content = '<p>Review each step before queuing. Nothing has been saved or run.</p>'
+        content += action(request, path, hidden('id', str(uuid4())) +
+                          area('Workflow JSON (ordered nodes)', 'plan', 16000, plan), 'Queue workflow')
+        return ui(request, 'Review workflow steps', content, row=row)
+
     @app.post('/app/workspaces/{workspace_id}/workflows/search-draft')
     async def workflow_search_draft(request: Request, workspace_id: UUID):
         if not workflows_enabled():
@@ -1114,6 +1145,9 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         if row['role'] != 'viewer':
             content += link(workspace_path(workspace,'library/workflow'),'Private versions and workflow marketplace')
             content += knowledge_workflow_help()
+            content += action(request, path + '/line-draft',
+                              select('Tool per line', 'tool', LINE_TOOLS) +
+                              area('2–8 nonblank lines', 'lines', 8192), 'Prepare one step per line')
             content += action(request, path + '/search-draft',
                               input_box('First knowledge query', 'first', limit=256) +
                               input_box('Fallback knowledge query', 'fallback', limit=256), 'Prepare search draft')
