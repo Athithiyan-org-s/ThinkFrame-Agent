@@ -1,5 +1,6 @@
 'use client';
 
+import { z } from 'zod';
 import AnswerArtifact from './answer-artifact';
 import { useEffect, useRef, useState } from 'react';
 
@@ -127,6 +128,11 @@ function LocalTextDraft({ save, busy }: { save: (fields: Record<string, string>)
   </details>;
 }
 
+const retainedEntries = z.array(z.object({
+  id:z.string().uuid(),version:z.number().int().positive(),cancelled:z.boolean(),
+  created_at:z.string().datetime({offset:true}),expires_at:z.string().datetime({offset:true}),
+}).strict()).max(32);
+
 type PanelProps = { visible?: boolean; initialText?: string; standalone?: boolean; workspace: string; origin?: string; draft?: string };
 
 export default function ObjectiveIntakePanel(props: PanelProps) {
@@ -161,6 +167,7 @@ function WorkspaceIntake({ workspace, origin, draft, standalone, initialText, vi
   const [followupModel, setFollowupModel] = useState('');
   const [considerHosted, setConsiderHosted] = useState(false);
   const [id, setId] = useState('');
+  const [recent,setRecent] = useState<z.infer<typeof retainedEntries>>();
   const [view, setView] = useState<Intake>();
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [evaluations, setEvaluations] = useState<Evaluation[]>([]);
@@ -182,7 +189,8 @@ function WorkspaceIntake({ workspace, origin, draft, standalone, initialText, vi
     const controller = new AbortController();
     pending.current = controller;
     setBusy(true);
-    if (operation !== 'launch') setLaunch(undefined);
+    if (operation !== 'launch' && operation !== 'recent') setLaunch(undefined);
+    setRecent(undefined);
     setNotice(operation === 'propose' ? 'Assessing deliverables and current routes…' : 'Reading objective state…');
     let reviewConflict = false;
     const post = (command: string, values: Record<string, unknown>) =>
@@ -225,6 +233,11 @@ function WorkspaceIntake({ workspace, origin, draft, standalone, initialText, vi
     try {
       let result = await call(operation, extra);
       if (controller.signal.aborted) return;
+      if (operation === 'recent') {
+        setRecent(retainedEntries.parse(result.items));
+        setNotice('');
+        return;
+      }
       if (['clarify_candidate', 'invalidate_candidate', 'clarify_released', 'choose_release_note'].includes(operation)) {
         result = await call('read');
       }
@@ -282,6 +295,10 @@ function WorkspaceIntake({ workspace, origin, draft, standalone, initialText, vi
         : operation === 'source_options' && !result.sources.length ? 'No new matching sources.' : '');
     } catch {
       if (!controller.signal.aborted) {
+        if (operation === 'recent') {
+          setNotice('Recent objectives unavailable. You can still open a saved ID.');
+          return;
+        }
         if (operation === 'source_options') {
           setOptions([]);
           setNotice('Source search unavailable. Check the current objective before trying again.');
@@ -505,6 +522,21 @@ function WorkspaceIntake({ workspace, origin, draft, standalone, initialText, vi
         ceilings: limits, deadline: deadline ? new Date(deadline).toISOString() : undefined, privacy: considerHosted ? 'review_hosted' : 'local_only',
         missing_inputs: missing.trim() ? [{ id: 'details', question: missing }] : [] } }, target);
     }}>Save objective</button>
+    <button type="button" disabled={busy} onClick={()=>void send('recent',{},crypto.randomUUID())}>
+      Browse my retained objectives
+    </button>
+    {recent && <section aria-label="My retained objectives">
+      <button type="button" onClick={()=>setRecent(undefined)}>Close list</button>
+      {!recent.length && <p>No retained objectives in this workspace.</p>}
+      {recent.map(item=><article key={item.id}>
+        <button type="button" disabled={busy} onClick={()=>{
+          setId(item.id);setView(undefined);setProposals([]);setEvaluations([]);setAnswers({});
+          void send('read',{},item.id);
+        }}>Open {new Date(item.created_at).toLocaleString()} · revision {item.version}</button>
+        <small>{item.cancelled?'Cancelled · ':''}Retained until {new Date(item.expires_at).toLocaleString()}</small>
+        <code>{item.id}</code>
+      </article>)}
+    </section>}
     <label>Saved objective ID<input maxLength={36} value={id} disabled={busy} onChange={(event) => {
       setId(event.target.value.trim().toLowerCase()); setView(undefined); setProposals([]); setEvaluations([]); setAnswers({}); setLaunch(undefined);
     }} /></label>

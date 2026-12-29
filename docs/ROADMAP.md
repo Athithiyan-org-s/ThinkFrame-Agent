@@ -1997,3 +1997,5 @@ Phase 20 · In Progress — Transient read failures clear stale telemetry and re
 Phase 09 · In Progress — Native clients reuse authenticated bounded CSV profiling and existing column validators without initiating inference. Owner validation pending.
 
 AAI-08 · S2-05 · In Progress — Chat can open and resume objective intake without model consent transfer. Only completed chat replies and released synthesis enter the explicit artifact editor. Owner validation pending.
+
+AAI-08 · S2-05 · In Progress — Next.js and Python Web reopen up to 32 retained objectives through fresh authorized reads. Index excludes erased and expired rows and reveals no prompts or outputs. Owner validation pending.

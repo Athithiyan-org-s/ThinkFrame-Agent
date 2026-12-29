@@ -39,7 +39,7 @@ MODALITIES = ("text", "image", "audio", "video", "file", "embeddings", "rerank",
 FEATURES = {"media":"Private media", "creative": "Creative", "integrations": "Integrations", "research": "Research", "coding": "Coding", "documents": "Documents", "data": "Data analysis", "chat": "Chat", "compare": "Compare", "agents": "Agent Studio", "agent-teams": "Agent teams", "workflows": "Workflows", "approvals": "Approvals", "local-ai": "Local AI", "gemini-chat": "Gemini chat", "gemini-compare": "Gemini comparison", "gemini-agents": "Gemini Agent Studio", "gemini-context": "Gemini private context", "knowledge": "Knowledge and memory", "ai-settings": "Gemini connection", "activity": "Workspace activity", "usage": "Workspace usage", "team": "Workspace team", "settings": "Workspace settings"}
 FEATURES["marketplace"] = "Templates and marketplace"
 FEATURES["training"] = "Managed local training"
-FEATURES.update(projects="Projects", library="Workspace library")
+FEATURES.update(objectives="Objectives", projects="Projects", library="Workspace library")
 FEATURES["providers"] = "Personal providers"
 
 
@@ -2345,10 +2345,18 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                          + '<label>Routes<select name="privacy"><option value="local_only">Local only</option><option value="review_hosted">Consider Gemini for separate review</option></select></label>'
                          + '<label>Missing information to request, if known<input name="question" maxlength="400"></label>'
                          + '<p>Draft objective ID <code>' + e(identity) + '</code></p>', 'Save objective')
+                + action(request, path, hidden('op', 'recent'), 'Browse my retained objectives')
                 + action(request, path, hidden('op', 'availability'), 'Check worker availability')
                 + action(request, path, hidden('op', 'read')
                          + '<label>Saved objective ID<input name="id" maxlength="36" required></label>',
                          'Read objective and history') + '</details>')
+
+    @app.get('/app/workspaces/{workspace_id}/objectives')
+    async def objectives_home(request: Request, workspace_id: UUID):
+        _, row = await access(request, workspace_id)
+        if row['role'] == 'viewer':
+            raise HTTPException(403, 'Objective planning unavailable')
+        return ui(request, 'Objectives', objective_intake_controls(request, str(workspace_id)), row=row)
 
     @app.post('/app/workspaces/{workspace_id}/intelligence/objectives')
     async def objective_intake_page(request: Request, workspace_id: UUID):
@@ -2360,6 +2368,24 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         path = workspace_path(workspace, 'intelligence/objectives')
         endpoint = '/v1/intelligence/objectives'
         operation = values.get('op')
+        if operation == 'recent':
+            exact(values, 'op')
+            correlation = str(uuid4())
+            index = record(await invoke(session, 'POST', endpoint, {'operation':'recent',
+                'workspace_id':workspace,'id':correlation}))
+            if (index.get('id') != correlation or index.get('actor_id') != str(session.user_id)
+                    or index.get('workspace_id') != workspace or index.get('execution_authorized') is not False):
+                bad_core()
+            content = objective_intake_controls(request, workspace)
+            items = rows(index.get('items'), 32)
+            if not items:
+                content += '<p>No retained objectives in this workspace.</p>'
+            for item in items:
+                identifier = uid(item.get('id'))
+                caption = ('Cancelled · ' if item.get('cancelled') else '') + str(item.get('created_at'))
+                content += action(request, path, hidden('op','read') + hidden('id',identifier),
+                                  caption + ' · Open ' + identifier)
+            return ui(request, 'My retained objectives', content, row=row)
         if operation == 'availability':
             exact(values, 'op')
             content = objective_intake_controls(request, workspace)

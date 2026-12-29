@@ -339,6 +339,24 @@ class Revise(Command):
         return self
 
 
+class RecentObjectives(Command):
+    operation: Literal["recent"]
+
+
+class RecentEntry(Strict):
+    id: UUID
+    version: StrictInt = Field(ge=1)
+    created_at: datetime
+    expires_at: datetime
+    cancelled: bool = Field(strict=True)
+
+
+class RecentIndex(Strict):
+    workspace_id: UUID
+    actor_id: UUID
+    items: list[RecentEntry] = Field(max_length=32)
+
+
 class Read(Command):
     operation: Literal["read", "cancel", "resume"]
 
@@ -697,7 +715,7 @@ class PlanHistory(Command):
 
 
 OBJECTIVE_COMMAND = TypeAdapter(Annotated[
-    SaveToolDraft | Submit | Revise | Read | SaveAnswer | Clarify | ClarifyReleased | ChooseReleaseNote | ClarifyCandidate |
+    RecentObjectives | SaveToolDraft | Submit | Revise | Read | SaveAnswer | Clarify | ClarifyReleased | ChooseReleaseNote | ClarifyCandidate |
     DiscoverCandidates | RankCandidates | RetrieveCandidates | CorrectCandidate |
     InvalidateCandidate | PreviewCandidate | CompareCandidates | DetectAmbiguity |
     GetClarificationHistory | ReplanCandidate | Propose | Review | Launch |
@@ -1890,6 +1908,13 @@ def install_objective_intake(app, credentials, authenticated_user, client):
             async with asyncio.timeout(70 if isinstance(body, SourceOptions) and body.discovery else 20), client(origin) as upstream:
                 actor = await authenticated_user(upstream, headers)
                 await authorize_workspace(upstream, headers, body.workspace_id, actor)
+                if isinstance(body, RecentObjectives):
+                    index = await rpc(upstream, headers, "recent_objective_intakes",
+                                      {"p_workspace": str(body.workspace_id)}, RecentIndex)
+                    if (index.workspace_id != body.workspace_id or index.actor_id != actor
+                            or len({item.id for item in index.items}) != len(index.items)):
+                        raise HTTPException(502, "Objective index scope changed")
+                    return {**index.model_dump(mode="json"), "id": str(body.id), "execution_authorized": False}
                 if isinstance(body, SourceOptions):
                     if body.discovery:
                         try:
