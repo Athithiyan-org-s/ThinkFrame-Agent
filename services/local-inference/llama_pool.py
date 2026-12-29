@@ -19,6 +19,19 @@ TOKEN = Path("/run/secrets/local-model-token")
 GPU = "/opt/thinkframe/gpu-tools/gpu-guard"
 
 
+def unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate field")
+    return result
+
+
+def canonical_request(data):
+    payload = json.loads(data.decode("utf-8"), object_pairs_hook=unique_fields)
+    encoded = json.dumps(payload, allow_nan=False, ensure_ascii=False, separators=(",", ":")).encode()
+    return payload, encoded
+
+
 def capacity(minimum=64):
     result = subprocess.run([GPU, str(minimum), "--sample"], capture_output=True, timeout=4, check=True)
     return int(result.stdout)
@@ -141,7 +154,11 @@ async def serve(write, gate):
         initial = capacity(budget)
     limits = runtime_limits(meta, projector, slots, layers, budget)
     alias = f"thinkframe-local-{digest}-llama-{identity}"
-    key = TOKEN.read_text().strip()
+    with TOKEN.open("rb") as source:
+        raw = source.read(259)
+    if len(raw) > 258:
+        raise ValueError("Invalid token length")
+    key = raw.decode("ascii").strip()
     if not re.fullmatch("[A-Za-z0-9_-]{32,256}", key):
         raise ValueError("Invalid token")
     ready = False
@@ -159,7 +176,7 @@ async def serve(write, gate):
             "--batch-size", str(limits["batch"]), "--ubatch-size", str(min(512, limits["batch"])),
             "--cache-type-k", limits["kv_type"], "--cache-type-v", limits["kv_type"],
             "--flash-attn", "on" if limits["kv_type"] == "q8_0" else "auto",
-            "--api-key-file", str(TOKEN), "--no-webui", "--log-disable",
+            "--api-key-file", str(TOKEN), "--offline", "--no-webui", "--no-slots", "--no-cache-prompt", "--cache-ram", "0", "--log-disable",
             env={"PATH": "/usr/bin:/bin", "LD_LIBRARY_PATH": "/opt/llama/bin:/usr/local/cuda/lib64"},
             pass_fds=inherited)
         try:
@@ -178,7 +195,8 @@ async def serve(write, gate):
                 async def relay(request):
                     if not ready or stop.is_set() or child.returncode is not None:
                         raise web.HTTPServiceUnavailable()
-                    if not hmac.compare_digest(request.headers.get("Authorization", "").encode(),
+                    if len(request.headers.getall("Authorization", [])) != 1 or not hmac.compare_digest(
+                                               request.headers["Authorization"].encode(),
                                                ("Bearer " + key).encode()):
                         raise web.HTTPUnauthorized()
                     nonlocal admitted
@@ -204,9 +222,13 @@ async def serve(write, gate):
                 async def forward(request):
                     data = None
                     if request.method == "POST":
+                        if (len(request.headers.getall("Content-Type", [])) != 1
+                                or request.content_type != "application/json"
+                                or request.headers.getall("Content-Encoding", ["identity"]) != ["identity"]):
+                            raise web.HTTPBadRequest()
                         try:
                             data = await asyncio.wait_for(request.read(), 5)
-                            payload = json.loads(data)
+                            payload, data = canonical_request(data)
                         except (ValueError, RecursionError, asyncio.TimeoutError):
                             raise web.HTTPBadRequest() from None
                         if not isinstance(payload, dict) or payload.get("model") != alias:
@@ -223,11 +245,9 @@ async def serve(write, gate):
                                 or not isinstance(payload["messages"], list)
                                 or not 1 <= len(payload["messages"]) <= 16
                                 or streaming and (request.path.endswith("/input_tokens")
-                                    or payload["stream_options"] != {"include_usage": True})):
+                                    or payload["stream_options"] != {"include_usage": True}
+                                    or payload["stream_options"]["include_usage"] is not True)):
                             raise web.HTTPBadRequest()
-                        # Canonicalize before forwarding so duplicate JSON keys
-                        # cannot change what the native parser receives.
-                        data = json.dumps(payload, separators=(",", ":")).encode()
                         for message in payload.get("messages", []):
                             if (not isinstance(message, dict) or set(message) != {"role", "content"}
                                     or message["role"] not in ("system", "user", "assistant")):
@@ -304,7 +324,7 @@ async def serve(write, gate):
                     loaded = capacity()
                     if initial - loaded > budget * 1024**2:
                         raise RuntimeError("Loaded footprint exceeds approved budget")
-                app = web.Application(client_max_size=2**20)
+                app = web.Application(client_max_size=2**20, handler_args={"auto_decompress": False})
                 for path in ("/health", "/props", "/v1/models"):
                     app.router.add_get(path, relay)
                 for path in ("/v1/chat/completions", "/v1/chat/completions/input_tokens"):

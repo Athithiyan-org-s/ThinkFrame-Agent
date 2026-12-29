@@ -1,7 +1,14 @@
 #!/bin/sh
 set -eu
 : "${THINKFRAME_LOCAL_MODEL_SHA256:?Provision a trusted model digest}"
-test -r /run/secrets/local-model-token
+# llama-server accepts multiple keys from one file. Admit exactly one.
+# Keep the key out of shell variables, process arguments and diagnostics.
+/usr/bin/python3 -I -c '
+import re
+with open("/run/secrets/local-model-token", "rb") as token:
+    if not re.fullmatch(rb"[A-Za-z0-9_-]{32,256}\n?", token.read(258)):
+        raise SystemExit("Invalid local authorization configuration")
+'
 if [ -n "${THINKFRAME_GGUF_POOL:-}" ]; then exec /usr/bin/python3 -E -s /opt/thinkframe/llama_pool.py; fi
 /opt/thinkframe/gguf-guard "$THINKFRAME_LOCAL_MODEL_SHA256"
 layers="${THINKFRAME_LOCAL_GPU_LAYERS:-0}"
@@ -43,4 +50,4 @@ context_size=$((4096 * slots))
 exec env -i PATH=/usr/bin:/bin LD_LIBRARY_PATH=/opt/llama/bin:/usr/local/cuda/lib64 \
   /opt/llama/bin/llama-server --model /models/model.gguf --alias "$alias_name" \
   --host 127.0.0.1 --port 8040 --ctx-size "$context_size" --no-context-shift --parallel "$slots" --threads 4 \
-  --n-gpu-layers "$layers" --api-key-file /run/secrets/local-model-token --no-webui
+  --n-gpu-layers "$layers" --api-key-file /run/secrets/local-model-token --offline --no-webui --no-slots --no-cache-prompt --cache-ram 0 --log-disable

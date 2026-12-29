@@ -65,6 +65,7 @@ async def payloads(response: httpx.Response) -> AsyncIterator[bytes]:
     pending = bytearray()
     data = None
     total = frames = 0
+    done = False
     async for chunk in response.aiter_raw():
         total += len(chunk)
         if total > MAX_UPSTREAM:
@@ -80,7 +81,12 @@ async def payloads(response: httpx.Response) -> AsyncIterator[bytes]:
                     frames += 1
                     if frames > MAX_FRAMES:
                         raise ValueError("Stream frame limit")
-                    yield data
+                    if done:
+                        raise ValueError("Unexpected frame after completion")
+                    if data == b"[DONE]":
+                        done = True
+                    else:
+                        yield data
                     data = None
             elif line.startswith(b":") and len(line) <= 128:
                 continue
@@ -92,6 +98,9 @@ async def payloads(response: httpx.Response) -> AsyncIterator[bytes]:
             raise ValueError("Stream line exceeds bound")
     if pending or data is not None:
         raise ValueError("Incomplete completion frame")
+    # Final accounting is publishable only after a clean HTTP body end.
+    if done:
+        yield b"[DONE]"
 
 
 async def generate(runtime, body: StreamRequest, expected_route: ModelRoute | None = None,
