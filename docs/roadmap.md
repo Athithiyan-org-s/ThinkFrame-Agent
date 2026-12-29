@@ -1909,3 +1909,5 @@ AAI-06 · S6-02 · In Progress — Built the verified b11199 CPU source with UI,
 AAI-06 · S6-04 · In Progress — Isolated supervisor switched twice between local GGUF fixtures, retained the verified listener after a digest mismatch and drained on malformed selection. Core rejected oversized and duplicate state records. Single and dual slot generation passed again.
 
 AAI-07 · S5-07 · In Progress — Bounded CSV exports include exact column summaries and stacked cell counts. Workbook inspection covered formula and URL safety, decimal precision, literal fallback and chart structure. Six export checks covered scope revocation and changed or deleted revisions.
+
+AAI-07 · S5-07 · S7-04 · In Progress — Added CSV and first visible XLSX worksheet import with explicit private parsing, no automatic inference and access revalidation. Ten workbook and five ASGI checks passed. Chromium covered three UI components with fixture transport. Next typecheck, Tauri frontend build, Kotlin source compile, Swift parse and six extracted Swift checks passed. Native device checks remain open.

@@ -21,7 +21,7 @@ export const knowledgeCommandSchema = z.discriminatedUnion('operation', [
     .extend({
       operation: z.literal('office_preview'),
       include_images: z.boolean().optional(),
-      kind: previewKind,
+      kind: previewKind.or(z.literal('xlsx_csv')),
       content: z.string().min(1).max(43692),
     })
     .strict(),

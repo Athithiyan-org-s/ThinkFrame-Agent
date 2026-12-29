@@ -78,7 +78,7 @@ function confirmedData(raw:unknown,workspace:string,actor:string,request:DataReq
 
 function text(parent:HTMLElement,value:string,tag='p'){const element=document.createElement(tag);element.textContent=value;parent.append(element);return element;}
 export function workspaceData(parent:HTMLElement,workspace:string,actor:string,bridge:(command:DataRequest)=>Promise<unknown>,
-  isCurrent:()=>boolean,localDraft:()=>string,onDraft:(answer:string)=>boolean){
+  isCurrent:()=>boolean,localDraft:()=>string,onDraft:(answer:string)=>boolean,previewWorkbook:(content:string)=>Promise<unknown>){
   let busy=false,disposed=false,epoch=0,review:DataRequest|undefined,flight:number|undefined;
   const controls=document.createElement('fieldset');parent.append(controls);text(controls,'Data Studio · bounded CSV interpretation','legend');
   text(controls,'Send a reviewed CSV to the private backend for a deterministic profile and local interpretation. The local model receives the computed column profile and your question. No raw CSV cells, document retrieval or hosted-provider request are added to its prompt.');
@@ -98,6 +98,39 @@ export function workspaceData(parent:HTMLElement,workspace:string,actor:string,b
   function discard(){review=undefined;reviewPanel.replaceChildren();}
   function changed(){discard();resultPanel.replaceChildren();capacity.textContent=encoder.encode(csv.value).length+' of 16,384 CSV bytes';}
   for(const field of [prompt,csv,limit])field.addEventListener('input',changed);
+  const picker=document.createElement('input');
+  picker.type='file';picker.accept='.csv,.xlsx';
+  text(controls,'Choose a CSV up to 16 KiB or XLSX up to 32 KiB','label').append(picker);
+  text(controls,'CSV is read locally. Workbook preview sends the entire file to the private parser. Only the first visible sheet is imported. Use headers in row 1 and no formulas, merged cells or hidden rows or columns. Dates may appear as stored numbers.');
+  const importButton=button(controls,'Preview and replace CSV draft',async()=>{
+    const file=picker.files?.[0],workbook=file?.name.toLowerCase().endsWith('.xlsx');
+    if(!file||!file.size||(!workbook&&!/\.csv$/i.test(file.name))||file.size>(workbook?32768:16384)){
+      notice.textContent='Choose a CSV or XLSX within the file limits.';return;
+    }
+    const version=++epoch;
+    busy=true;controls.disabled=true;discard();
+    try{
+      const bytes=new Uint8Array(await file.arrayBuffer());
+      if(!current()||version!==epoch)return;
+      if(bytes.length!==file.size)throw Error();
+      let value:unknown;
+      if(workbook){
+        const row=record(await previewWorkbook(btoa(String.fromCharCode(...bytes))),['operation','data']);
+        if(row.operation!=='office_preview')throw Error();
+        value=row.data;
+      }else value=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+      if(!current()||version!==epoch)return;
+      if(typeof value!=='string'||!value.trim()||value.includes('\0')||encoder.encode(value).length>16384)throw Error();
+      csv.value=value;changed();notice.textContent='Review the imported table before submission. No model has run.';
+    }catch{
+      if(current()&&version===epoch)notice.textContent='Table import failed. Check the size, format and private parser availability.';
+    }finally{
+      picker.value='';importButton.disabled=true;busy=false;
+      if(inScope())controls.disabled=document.visibilityState!=='visible';
+    }
+  });
+  importButton.disabled=true;
+  picker.onchange=()=>{discard();importButton.disabled=!picker.files?.length;};
   button(controls,'Replace CSV with my local file draft',()=>{
     const value=localDraft();if(!value||encoder.encode(value).length>16384||value.includes('\0')){notice.textContent='The existing local draft must contain 1–16,384 UTF-8 bytes without NUL characters. The CSV editor was kept unchanged.';return;}
     csv.value=value;changed();notice.textContent='Local draft copied into the CSV editor. No data has been submitted.';
@@ -154,11 +187,11 @@ export function workspaceData(parent:HTMLElement,workspace:string,actor:string,b
     const apply=button(reviewPanel,'Send this reviewed request',()=>{if(review===exact&&consent.checked){consent.checked=false;apply.disabled=true;void submit(exact);}});
     apply.disabled=true;consent.onchange=()=>{apply.disabled=!consent.checked;};button(reviewPanel,'Discard this review',discard);heading.focus();notice.textContent='Nothing has been submitted. Review both inputs and explicitly confirm.';
   });
-  button(controls,'Clear this data draft and result',()=>{prompt.value='';csv.value='';changed();notice.textContent='This Data Studio draft and its result were cleared from the view. No backend deletion or cancellation is implied.';});
+  button(controls,'Clear this data draft and result',()=>{picker.value='';importButton.disabled=true;prompt.value='';csv.value='';changed();notice.textContent='This Data Studio draft and its result were cleared from the view. No backend deletion or cancellation is implied.';});
   function visibility(){
     if(!inScope())return;
     if(document.visibilityState!=='visible'){
-      ++epoch;prompt.value='';csv.value='';changed();controls.disabled=true;
+      ++epoch;picker.value='';importButton.disabled=true;prompt.value='';csv.value='';changed();controls.disabled=true;
       notice.textContent=busy?'Private inputs and result were cleared while the window was inactive. Any submitted processing may still finish; no retry or cancellation was sent.':'Private Data Studio inputs, result and pending confirmation were cleared while the window was inactive.';
     }else{controls.disabled=busy;notice.textContent=busy?'Waiting for the earlier request to finish. Its inactive result will not be restored.':'Copy or enter the CSV and question again before a new review.';}
   }

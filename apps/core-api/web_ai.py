@@ -293,6 +293,15 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         return f"/app/workspaces/{workspace_id}/{suffix}"
 
     def importer(workspace,field="prompt"):
+        if field == "data_csv":
+            office = knowledge_available()
+            return ('<details data-import-document="data_csv" data-endpoint="'+workspace_path(workspace,"knowledge/office_preview")+'">'
+                    '<summary>Import a table</summary><p>UTF-8 CSV up to 16 KiB stays in the browser until submission. '
+                    + ('Preview sends the entire XLSX file (up to 32 KiB) to the private parser. Use a flat first visible sheet with headers, no hidden rows or columns, merged cells or formulas. Dates may appear as stored numbers.' if office else 'Workbook preview is unavailable.')
+                    + '</p><label>Table file<input type="file" accept="'+('.csv,.xlsx' if office else '.csv')+'"></label>'
+                    '<button disabled type="button">Preview table</button><output role="status"></output>'
+                    '<label>Editable CSV preview<textarea maxlength="16384" rows="6"></textarea></label>'
+                    '<button data-insert disabled type="button">Use reviewed CSV</button></details>')
         if not knowledge_available():
             return ""
         return ('<details data-import-document="'+field+'" data-endpoint="'+workspace_path(workspace,"knowledge/office_preview")+'">'
@@ -734,7 +743,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             pictures=choice(values.pop('pictures','no'),('yes','no'))
             exact(values,'kind','content')
             preview=await command(session,'/v1/knowledge',workspace,operation,
-                kind=choice(values['kind'],('pdf','png','odt','docx','pptx','xlsx','ods','odp')),
+                kind=choice(values['kind'],('pdf','png','odt','docx','pptx','xlsx','xlsx_csv','ods','odp')),
                 include_images=pictures=='yes',content=text(values['content'],43692))
             if not isinstance(preview,str) or not 1<=len(preview.encode())<=32768:
                 bad_core()
@@ -1675,7 +1684,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             return ui(request,task_titles[task],'<p>Local model or writable workspace unavailable.</p>',row=row)
         fields=importer(workspace_id)+area('Task or question','prompt',4000)+input_box('Maximum output tokens','max_tokens',512,kind='number',min_value=1,max_value=512)
         if task=='data':
-            fields+=area('CSV with headers (up to 250 rows, 12 columns, 16 KiB)','data_csv',16384)
+            fields+=importer(workspace_id,'data_csv')+area('CSV with headers (up to 250 rows, 12 columns, 16 KiB)','data_csv',16384)
         elif enabled('PYTHON_SEMANTIC_KNOWLEDGE_ENABLED') and not offline_available():
             fields+='<fieldset><legend>Optional local context</legend><label><input type="checkbox" name="documents" value="yes">Retrieve visible documents</label><label><input type="checkbox" name="memories" value="yes">Use visible saved memories</label></fieldset>'
         if task=="research":

@@ -1399,6 +1399,20 @@ class NativeApi(context: Context) {
         }
     }
 
+    suspend fun tableDraft(workspace:String,resolver:android.content.ContentResolver,
+                           uri:android.net.Uri,workbook:Boolean):String = withContext(Dispatchers.IO) {
+        require(uri.scheme=="content")
+        val mime=resolver.getType(uri)
+        require(if(workbook) previewFormats[mime]=="xlsx" else mime=="text/csv")
+        val bytes=documentBytes(resolver,uri)
+        val text=if(workbook) documentPreview(workspace,"xlsx_csv",bytes) else {
+            require(bytes.size<=16384)
+            bytes.decodeToString(throwOnInvalidSequence=true).removePrefix("\uFEFF")
+        }
+        require(text.isNotBlank() && text.toByteArray().size<=16384 && '\u0000' !in text)
+        text
+    }
+
     suspend fun documentPreview(workspace:String,resolver:android.content.ContentResolver,uri:android.net.Uri,includeImages:Boolean=false):String =
         withContext(Dispatchers.IO){
             require(uri.scheme=="content")
@@ -1408,11 +1422,11 @@ class NativeApi(context: Context) {
 
     suspend fun documentPreview(workspace:String,kind:String,bytes:ByteArray,includeImages:Boolean=false):String = withContext(Dispatchers.IO) {
         mutex.withLock {
-            require(kind in previewFormats.values && bytes.size in 1..32768)
+            require((kind in previewFormats.values || kind=="xlsx_csv" && !includeImages) && bytes.size in 1..32768)
             val body=JSONObject().put("workspace_id",workspace).put("operation","office_preview").put("include_images",includeImages)
                 .put("kind",kind).put("content",android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP))
             val result=JSONObject(request(endpoint(BuildConfig.API_ORIGIN,"/v1/knowledge"),"POST",access(),body=body))
-            require(result.getString("operation")=="office_preview")
+            require(result.get("operation")=="office_preview" && result.get("data") is String)
             result.getString("data").also { require(it.toByteArray().size in 1..32768 && '\u0000' !in it) }
         }
     }

@@ -52,6 +52,90 @@ export default function ProductivityWorkspace({
   const [busy, setBusy] = useState(false);
   const abort = useRef<AbortController | null>(null);
   useEffect(() => () => abort.current?.abort(), []);
+  async function importTable(file: File) {
+    if (abort.current) return;
+    const workbook = /\.xlsx$/i.test(file.name);
+    if (
+      (!workbook && !/\.csv$/i.test(file.name)) ||
+      !file.size ||
+      file.size > (workbook ? 32768 : 16384)
+    ) {
+      setNotice('Choose a UTF-8 CSV up to 16 KiB or XLSX up to 32 KiB.');
+      return;
+    }
+    if (
+      csv &&
+      !confirm('Replace the current CSV draft if this import succeeds?')
+    )
+      return;
+    if (
+      workbook &&
+      !confirm(
+        'Send the entire workbook to the private parser for a preview of the first visible sheet? No model will run.',
+      )
+    )
+      return;
+    const controller = new AbortController();
+    abort.current = controller;
+    setBusy(true);
+    setNotice('Preparing the table for review…');
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (controller.signal.aborted) return;
+      let value: string;
+      if (workbook) {
+        const response = await fetch('/api/ai/knowledge', {
+          method: 'POST',
+          redirect: 'error',
+          cache: 'no-store',
+          signal: AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(16000),
+          ]),
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            workspace_id: workspaceId,
+            operation: 'office_preview',
+            kind: 'xlsx_csv',
+            content: btoa(String.fromCharCode(...bytes)),
+          }),
+        });
+        if (!response.ok) throw Error();
+        const preview = await response.json();
+        if (
+          preview.operation !== 'office_preview' ||
+          typeof preview.data !== 'string'
+        )
+          throw Error();
+        value = preview.data;
+      } else {
+        value = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      }
+      if (
+        !value.trim() ||
+        value.includes('\0') ||
+        new TextEncoder().encode(value).length > 16384
+      )
+        throw Error();
+      if (!controller.signal.aborted) {
+        setCsv(value);
+        setResult(null);
+        setNotice(
+          'Review the imported CSV before running the local task. No model has run.',
+        );
+      }
+    } catch {
+      if (!controller.signal.aborted)
+        setNotice(
+          'Import failed. Check the file limits and private parser availability. Your draft was kept.',
+        );
+    } finally {
+      if (abort.current === controller) {
+        abort.current = null;
+        setBusy(false);
+      }
+    }
+  }
   async function submit() {
     if (abort.current) return;
     if (
@@ -128,7 +212,7 @@ export default function ProductivityWorkspace({
       const parsed = directResult.parse((await response.json()).data);
       if (!controller.signal.aborted) {
         setResult(parsed);
-        setArtifact(parsed.result.text);
+        if (task !== 'data' || !artifact) setArtifact(parsed.result.text);
         if (lookup && !parsed.tool_activity)
           setNotice(
             'The selected specialist was not needed. No citation was retrieved.',
@@ -149,8 +233,12 @@ export default function ProductivityWorkspace({
   return (
     <section aria-label={titles[task]}>
       <h2>{titles[task]}</h2>
-      <ObjectiveIntakePanel key={workspaceId + ('productivity')} workspace={workspaceId}
-        origin={'productivity'} draft={prompt} />
+      <ObjectiveIntakePanel
+        key={workspaceId + 'productivity'}
+        workspace={workspaceId}
+        origin={'productivity'}
+        draft={prompt}
+      />
       <p>{descriptions[task]}</p>
       <p>
         This request uses only the explicitly configured local model. Inputs and
@@ -174,16 +262,58 @@ export default function ProductivityWorkspace({
           />
         </label>
         {task === 'data' ? (
-          <label>
-            CSV with headers (up to 250 rows, 12 columns and 16 KiB)
-            <textarea
-              required
-              maxLength={16384}
-              value={csv}
-              disabled={busy}
-              onChange={(e) => setCsv(e.target.value)}
-            />
-          </label>
+          <fieldset disabled={busy}>
+            <legend>Review table data</legend>
+            <label>
+              Import CSV or XLSX
+              <input
+                type="file"
+                accept=".csv,.xlsx"
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0];
+                  event.currentTarget.value = '';
+                  if (file) void importTable(file);
+                }}
+              />
+            </label>
+            <p>
+              CSV stays in your browser until submission. XLSX preview requires
+              the private parser. Use a flat first visible sheet with headers in
+              row 1, no hidden rows or columns, merged cells or formulas. Dates
+              may appear as stored numbers.
+            </p>
+            <label>
+              CSV with headers (up to 250 rows, 12 columns and 16 KiB)
+              <textarea
+                required
+                maxLength={16384}
+                value={csv}
+                disabled={busy}
+                onChange={(e) => {
+                  setCsv(e.target.value);
+                  setResult(null);
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              disabled={!csv.trim() || Array.from(csv).length > 12000}
+              onClick={() => {
+                if (
+                  !artifact ||
+                  confirm('Replace the editable artifact with this CSV?')
+                )
+                  setArtifact(csv);
+              }}
+            >
+              Copy CSV to editable artifact
+            </button>
+            <p>
+              Save the CSV as an artifact to export a workbook with a column
+              chart. Running the task sends the table to the private backend.
+              The local model receives your question and the column profile.
+            </p>
+          </fieldset>
         ) : (
           semantic && (
             <fieldset disabled={busy}>
@@ -332,7 +462,14 @@ export default function ProductivityWorkspace({
                   {result.data_profile.columns.map((c) => (
                     <tr key={c.name}>
                       <th scope="row">{c.name}</th>
-                      <td>{c.missing}</td>
+                      <td>
+                        {c.missing}{' '}
+                        <meter
+                          aria-label={`Missing cells in ${c.name}`}
+                          value={c.missing}
+                          max={result.data_profile!.rows}
+                        />
+                      </td>
                       <td>{c.numeric}</td>
                       <td>{c.other}</td>
                       <td>{c.minimum ?? '—'}</td>

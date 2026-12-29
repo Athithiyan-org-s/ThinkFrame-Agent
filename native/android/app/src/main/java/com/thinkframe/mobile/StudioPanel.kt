@@ -92,7 +92,7 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
     var useDataCite by remember(workspace){mutableStateOf(false)}
     var doi by remember{mutableStateOf("")}
     var authorize by remember{mutableStateOf(false)}
-    var csv by remember{mutableStateOf("")}
+    var csv by remember(workspace){mutableStateOf("")}
     var docs by remember{mutableStateOf(false)}
     var reply by remember{mutableStateOf<JSONObject?>(null)}
     var draft by remember{mutableStateOf("")}
@@ -112,6 +112,29 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
     var objectiveID by remember(workspace){mutableStateOf("")}
     var agentID by remember(workspace){mutableStateOf("answer")}
     var confirmDelivery by remember{mutableStateOf(false)}
+    var tableRequest by remember(workspace){mutableStateOf<Boolean?>(null)}
+    val tablePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        val workbook=tableRequest
+        tableRequest=null
+        if(uri!=null && workbook!=null && studio=="data" && csv.isEmpty() && !busy){
+            busy=true
+            scope.launch {
+                try {
+                    val value=api.tableDraft(workspace,context.contentResolver,uri,workbook)
+                    if(studio=="data" && csv.isEmpty()){
+                        csv=value;reply=null;notice="Review the CSV before running locally. No model has run."
+                    }
+                } catch(e:CancellationException){throw e}
+                catch(e:Exception){notice="Check the table format, size and private parser availability."}
+                finally{busy=false}
+            }
+        }
+    }
+    fun chooseTable(workbook:Boolean){
+        tableRequest=workbook
+        try{tablePicker.launch(arrayOf(if(workbook) "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" else "text/csv"))}
+        catch(e:android.content.ActivityNotFoundException){tableRequest=null;notice="File picker unavailable."}
+    }
     val valid=!busy&&project.isNotBlank()&&title.isNotBlank()&&draft.isNotBlank()&&draft.toByteArray().size<=12000
     fun execute(action:String,source:String?=null,start:Int=0,prior:JSONObject?=null){
         if(busy)return
@@ -202,8 +225,13 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
             }
             OutlinedTextField(prompt,{prompt=it},maxLines=10,enabled=!busy,label={Text("Objective")})
             if(studio=="data"){
-                OutlinedTextField(csv,{csv=it},maxLines=10,enabled=!busy,label={Text("CSV with headers")})
+                Text("CSV stays on this device until submission. XLSX preview sends the full workbook to the private parser. Use headers in row 1 of the first visible sheet, without formulas, merged cells or hidden rows or columns. Dates may appear as numbers.")
+                OutlinedButton({chooseTable(false)},enabled=!busy && csv.isEmpty() && tableRequest==null){Text("Import CSV up to 16 KiB")}
+                OutlinedButton({chooseTable(true)},enabled=!busy && csv.isEmpty() && tableRequest==null){Text("Send XLSX for preview up to 32 KiB")}
+                OutlinedTextField(csv,{csv=it;reply=null},maxLines=10,enabled=!busy,label={Text("CSV with headers")})
                 Text("Up to 250 rows and 12 columns. The local model receives the computed profile.")
+                OutlinedButton({csv="";reply=null},enabled=!busy && csv.isNotEmpty()){Text("Clear CSV")}
+                OutlinedButton({draft=csv;origin=null},enabled=!busy && draft.isEmpty() && csv.isNotBlank() && csv.toByteArray().size<=12000){Text("Copy CSV to empty artifact draft")}
             }else Row{
                 Checkbox(docs,{docs=it},enabled=!busy);Text("Search authorized documents")
             }

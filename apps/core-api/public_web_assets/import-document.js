@@ -15,6 +15,7 @@ for (const picker of document.querySelectorAll('[data-import-document]')) {
   const source = picker.querySelector('textarea');
   const insert = picker.querySelector('[data-insert]');
   const isDocument = target.name === 'content';
+  const table = target.name === 'data_csv';
   fileInput.addEventListener('change', () => {
     source.value = '';
     insert.disabled = true;
@@ -33,6 +34,11 @@ for (const picker of document.querySelectorAll('[data-import-document]')) {
       return;
     }
     const kind = file.name.split('.').pop().toLowerCase();
+    if (table && (!['csv','xlsx'].includes(kind) || (kind === 'csv' && file.size > 16384) ||
+        (kind === 'xlsx' && !fileInput.accept.includes('.xlsx')))) {
+      status.textContent = 'Choose a supported table within the file limits.';
+      return;
+    }
     fileInput.disabled = button.disabled = true;
     status.textContent = 'Preparing a text preview…';
     try {
@@ -54,7 +60,7 @@ for (const picker of document.querySelectorAll('[data-import-document]')) {
             pictures: includeImages && ['docx', 'odt', 'pptx'].includes(kind)
               ? 'yes'
               : 'no',
-            kind,
+            kind: table ? 'xlsx_csv' : kind,
             content: btoa(String.fromCharCode(...binary)),
           }),
         });
@@ -65,7 +71,7 @@ for (const picker of document.querySelectorAll('[data-import-document]')) {
         typeof value !== 'string' ||
         !value.trim() ||
         value.includes('\0') ||
-        bytes(value) > 32768
+        bytes(value) > (table ? 16384 : 32768)
       )
         throw Error();
       source.value = value;
@@ -84,7 +90,7 @@ for (const picker of document.querySelectorAll('[data-import-document]')) {
     }
   });
   insert.addEventListener('click', () => {
-    const value = isDocument
+    const value = isDocument || table
       ? source.value
       : target.value.trimEnd() + '\n\nAttached text:\n' + source.value;
     const limit =
@@ -93,18 +99,19 @@ for (const picker of document.querySelectorAll('[data-import-document]')) {
         : target.maxLength;
     if (
       !source.value.trim() ||
-      (!isDocument && !target.value.trim()) ||
+      (!table && !isDocument && !target.value.trim()) ||
       bytes(value) > limit
     ) {
       status.textContent =
-        'Enter a task first and keep the combined text within ' +
+        (table ? 'Use CSV within ' : 'Enter a task first and keep the combined text within ') +
         limit +
         ' UTF-8 bytes.';
       return;
     }
-    if (isDocument && target.value && !confirm('Replace your current draft?'))
+    if ((isDocument || table) && target.value && !confirm('Replace your current draft?'))
       return;
     target.value = value;
+    target.dispatchEvent(new Event('input', { bubbles: true }));
     if (isDocument) {
       form.elements.namedItem('media_type').value = source.dataset.mime;
       form.elements.namedItem('visibility').value = 'private';

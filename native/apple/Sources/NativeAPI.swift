@@ -1473,6 +1473,22 @@ actor NativeAPI {
         return (text,"text/plain")
     }
 
+    func tableDraft(workspace: UUID, file url: URL, workbook: Bool) async throws -> String {
+        guard url.pathExtension.lowercased() == (workbook ? "xlsx" : "csv") else { throw APIError.configuration }
+        let bytes = try documentBytes(url)
+        var value: String
+        if workbook {
+            value = try await documentPreview(workspace: workspace, kind: "xlsx_csv", bytes: bytes)
+        } else {
+            guard bytes.count <= 16384, let text = String(data: bytes, encoding: .utf8) else { throw APIError.configuration }
+            value = text
+            if value.hasPrefix("\u{feff}") { value.removeFirst() }
+        }
+        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !value.contains("\0"), value.utf8.count <= 16384 else { throw APIError.invalidResponse }
+        return value
+    }
+
     func documentPreview(workspace:UUID,file url:URL,includeImages:Bool=false) async throws -> String {
         let kind=url.pathExtension.lowercased()
         let bytes=try documentBytes(url)
@@ -1482,7 +1498,7 @@ actor NativeAPI {
 
     func documentPreview(workspace: UUID, kind: String, bytes: Data, includeImages:Bool=false) async throws -> String {
         struct TextPreview: Decodable { let operation, data: String }
-        guard previewExtensions.contains(kind), (1...32768).contains(bytes.count)
+        guard previewExtensions.contains(kind) || (kind == "xlsx_csv" && !includeImages), (1...32768).contains(bytes.count)
         else { throw APIError.configuration }
         let response = try await request(endpoint("ThinkFrameAPIOrigin",path:"/v1/knowledge"),method:"POST",
             bearer:access(),body:["operation":"office_preview","include_images":includeImages,"kind":kind,"content":bytes.base64EncodedString(),

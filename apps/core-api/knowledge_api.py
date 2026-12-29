@@ -29,7 +29,7 @@ class KnowledgeList(KnowledgeCommand):
 class OfficePreview(KnowledgeCommand):
     operation: Literal["office_preview"]
     include_images: bool = Field(default=False,strict=True)
-    kind: Literal["docx", "odt", "pdf", "png", "xlsx", "pptx", "ods", "odp"]
+    kind: Literal["docx", "odt", "pdf", "png", "xlsx", "xlsx_csv", "pptx", "ods", "odp"]
     content: str = Field(min_length=1, max_length=43692, repr=False)
 
 
@@ -193,6 +193,16 @@ def install_knowledge_routes(app,credentials,authenticated_user,client):
                     await authorize_workspace(upstream, headers, body.workspace_id, actor)
                     await require_execution_entitlement(upstream, headers, body.workspace_id, actor, "knowledge")
                     text = await DocumentProcessor.extract_preview(body.kind, body.content, body.include_images)
+                    if body.kind == "xlsx_csv":
+                        from local_tasks import profile_csv
+                        try:
+                            profile_csv(text)
+                        except ValueError:
+                            raise HTTPException(422, "Use a bounded table with unique headers in the first visible sheet") from None
+                    if await authenticated_user(upstream, headers) != actor:
+                        raise HTTPException(403, "Preview access changed")
+                    await authorize_workspace(upstream, headers, body.workspace_id, actor)
+                    await require_execution_entitlement(upstream, headers, body.workspace_id, actor, "knowledge")
                     return KnowledgeResponse(operation=op, data=text)
                 if isinstance(body,KnowledgeList):
                     name,shape={

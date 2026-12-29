@@ -282,7 +282,8 @@ def _tabular_or_slides(kind, names, read, pictures=None):
     a = "http://schemas.openxmlformats.org/drawingml/2006/main}"
     r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     rel = "http://schemas.openxmlformats.org/package/2006/relationships}Relationship"
-    sheets = kind == "xlsx"
+    as_csv = kind == "xlsx_csv"
+    sheets = kind == "xlsx" or as_csv
     base, index, root, marker, role = (
         ("xl/", "workbook.xml", x+"workbook", x+"sheet", "worksheet") if sheets else
         ("ppt/", "presentation.xml", p+"presentation", p+"sldId", "slide")
@@ -352,9 +353,16 @@ def _tabular_or_slides(kind, names, read, pictures=None):
             raise ValueError("Expected worksheet")
         if any(col.get("hidden","0") not in ("0","false") for col in doc.iter(x+"col")):
             raise ValueError("Hidden columns are unsupported")
-        append("Sheet "+json.dumps(entry.attrib["name"], ensure_ascii=False))
+        if as_csv:
+            if any(True for _ in doc.iter(x+"mergeCell")) or any(True for _ in doc.iter(x+"f")):
+                raise ValueError("Import a flat, formula-free table")
+            cells = {}
+        else:
+            append("Sheet "+json.dumps(entry.attrib["name"], ensure_ascii=False))
         for row in doc.iter(x+"row"):
             if row.get("hidden","0") not in ("0","false"):
+                if as_csv:
+                    raise ValueError("Hidden rows are unsupported")
                 continue
             for cell in row:
                 if cell.tag != x+"c" or any(child.tag==x+"f" for child in cell):
@@ -373,10 +381,36 @@ def _tabular_or_slides(kind, names, read, pictures=None):
                 elif fmt=="b":
                     raw = {"0":"false","1":"true"}[raw]
                 elif fmt not in ("n","d","str"):
+                    if as_csv:
+                        raise ValueError("Unsupported table value")
+                    continue
+                if as_csv:
+                    if raw is None:
+                        continue
+                    if (not re.fullmatch(r"[A-L][1-9][0-9]{0,2}", address)
+                            or int(address[1:]) > 251 or row.get("r") != address[1:]
+                            or len(raw.encode()) > 256):
+                        raise ValueError("Invalid table cell")
+                    key = (int(address[1:]), ord(address[0]) - ord("A"))
+                    if key in cells:
+                        raise ValueError("Repeated table cell")
+                    cells[key] = raw
                     continue
                 if raw and raw.strip():
                     append(address+" "+json.dumps(raw,ensure_ascii=False))
                     count += 1
+        if as_csv:
+            # Only the first visible worksheet is imported. Keep sparse cells
+            # in their original columns and quote every value as literal text.
+            if not cells:
+                raise ValueError("Empty worksheet")
+            width = 1 + max(column for _, column in cells)
+            height = max(row for row, _ in cells)
+            output = io.StringIO(newline="")
+            writer = csv.writer(output, quoting=csv.QUOTE_ALL, lineterminator="\n")
+            for number in range(1, height + 1):
+                writer.writerow([cells.get((number, column), "") for column in range(width)])
+            return output.getvalue().removesuffix("\n")
     if not count and not pictures:
         raise ValueError("No readable cells or slide text")
     return "\n".join(text)
@@ -462,7 +496,7 @@ def office_text(kind: str, encoded: str, *, pictures=None) -> str:
                 return data
             if kind in ("ods", "odp"):
                 return _open_document_preview(kind, read)
-            if kind in ("xlsx","pptx"):
+            if kind in ("xlsx","xlsx_csv","pptx"):
                 return _tabular_or_slides(kind, set(archive.namelist()), read,pictures)
             part={"docx":"word/document.xml","odt":"content.xml"}[kind]
             xml=read(part)
@@ -568,7 +602,7 @@ async def isolated_office_preview(kind,encoded,images=False):
     import asyncio
     import sys
 
-    if kind not in ("docx","odt","xlsx","pptx","ods","odp"):
+    if kind not in ("docx","odt","xlsx","xlsx_csv","pptx","ods","odp"):
         raise ValueError("Invalid office type")
     async with asyncio.timeout(8):
         process=await asyncio.create_subprocess_exec(sys.executable,"-I","-S","-B",__file__,kind,

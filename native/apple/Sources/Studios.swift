@@ -131,6 +131,8 @@ struct Studios: View {
     @State private var studio="research"
     @State private var prompt=""
     @State private var csv=""
+    @State private var choosingTable = false
+    @State private var workbook = false
     @State private var doi=""
     @State private var useDataCite=false
     @State private var confirmCitation=false
@@ -167,7 +169,14 @@ struct Studios: View {
                 }.onChange(of:studio){_,_ in documents=false;reply=nil;doi="" }
                 TextField("Objective",text:$prompt,axis:.vertical).lineLimit(3...8)
                 if studio=="data" {
+                    Text("CSV stays on this device until submission. XLSX preview sends the full workbook to the private parser. Use headers in row 1 of the first visible sheet, without formulas, merged cells or hidden rows or columns. Dates may appear as numbers.").font(.caption)
+                    Button("Import CSV up to 16 KiB") { workbook=false;choosingTable=true }.disabled(!csv.isEmpty)
+                    Button("Send XLSX for preview up to 32 KiB") { workbook=true;choosingTable=true }.disabled(!csv.isEmpty)
                     TextField("CSV with headers",text:$csv,axis:.vertical).lineLimit(3...12)
+                        .autocorrectionDisabled().onChange(of:csv) { _,_ in reply=nil }
+                    Button("Clear CSV") { csv="" }.disabled(csv.isEmpty)
+                    Button("Copy CSV to empty artifact draft") { draft=csv;origin=nil }
+                        .disabled(!draft.isEmpty || csv.isEmpty || csv.utf8.count>12000)
                     Text("Up to 250 rows and 12 columns. The local model receives the computed profile.").font(.caption)
                 } else { Toggle("Search authorized documents",isOn:$documents) }
                 if studio=="research" {
@@ -267,6 +276,20 @@ struct Studios: View {
                 if versions.count==30 { Button("Next page") { page(30) } }
             }
         }.disabled(busy).navigationTitle("Studios")
+        .fileImporter(isPresented: $choosingTable,
+                      allowedContentTypes: workbook ? [UTType(filenameExtension: "xlsx") ?? .spreadsheet] : [.commaSeparatedText]) { result in
+            guard case .success(let url) = result, studio=="data", csv.isEmpty, !busy else { return }
+            busy=true
+            Task { @MainActor [workbook, workspace] in
+                defer { busy=false }
+                do {
+                    let value=try await api.tableDraft(workspace: workspace, file: url, workbook: workbook)
+                    guard self.workspace==workspace, studio=="data", csv.isEmpty else { return }
+                    csv=value
+                    notice="Review the CSV before running locally. No model has run."
+                } catch { notice="Check the table format, size and private parser availability." }
+            }
+        }
         .confirmationDialog("Save this earlier version as a new private revision?",
                             isPresented: Binding(get: { restoring != nil }, set: { if !$0 { restoring = nil } }),
                             titleVisibility: .visible, presenting: restoring) { row in

@@ -2147,7 +2147,8 @@ function render(){
         answer=>{const draft=body.value+(body.value?"\n\n":"")+answer;
           // The stored two-field JSONB text includes three separator spaces.
           if(Array.from(draft).length>12000||new TextEncoder().encode(JSON.stringify({studio:"data",text:draft})).length+3>32000)return false;
-          studio.value="data";body.value=draft;status.textContent="Local interpretation appended. Save a private artifact version explicitly to retain it.";return true;});
+          studio.value="data";body.value=draft;status.textContent="Local interpretation appended. Save a private artifact version explicitly to retain it.";return true;},
+        content=>call("knowledge",{operation:"office_preview",kind:"xlsx_csv",content}));
       button(page,"Run adaptive local objective",async()=>runs([await call("local",{operation:"submit",
         id:uuid(),mode:"team",prompt:studio.value+" objective\n"+body.value})],"local"));
       const id=field("Existing asset ID (blank for new)"),rev=field("Current revision","0");
