@@ -3448,3 +3448,5 @@ Phase 20 · S2-02 · In Progress — rank and permission ceilings, self-change d
 Phase 20 · S2-05 · In Progress — authenticated Next.js provider transport, active workspace chat, explicit ceiling and usage states. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — iOS personal provider reads, revocation, model cost confirmation and receipts. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — Android masked key input, personal policy retrieval, revocation, scoped message consent and receipts. Owner validation pending.

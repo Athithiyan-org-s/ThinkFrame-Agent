@@ -128,43 +128,7 @@ fun ThinkFrame(api: NativeApi,foreground:Boolean) {
         } else if (draftOpen) {
             DraftPanel(api,checkNotNull(selected),{value->prompt=value;answer="";draftOpen=false}) { draftOpen=false }
         } else if (providers) {
-            Column(Modifier.fillMaxWidth()) {
-                TextButton({ providers = false }) { Text("Back") }
-                ProviderPolicyPanel(
-                    onSavePolicy = { policyState ->
-                        scope.launch {
-                            busy = true
-                            try {
-                                api.saveProviderPolicy(
-                                    policyState.defaultMode,
-                                    policyState.paidEnabled,
-                                    policyState.explicitConsent,
-                                    policyState.dailyLimitUsd.toDoubleOrNull() ?: 0.0,
-                                    policyState.monthlyLimitUsd.toDoubleOrNull() ?: 0.0,
-                                )
-                                message = "Saved provider policy: ${policyState.defaultMode}"
-                            } catch (_: Exception) {
-                                message = "Unable to save provider policy."
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                    onSaveByok = { pk, lbl, key, isPaid ->
-                        scope.launch {
-                            busy = true
-                            try {
-                                api.savePersonalByok(pk, lbl, key, isPaid)
-                                message = "Saved personal BYOK for $pk"
-                            } catch (_: Exception) {
-                                message = "Unable to save personal BYOK."
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                )
-            }
+            PersonalProviderScreen(api, checkNotNull(selected).id) { providers = false }
         } else if (routing) {
             ObjectiveRouting(api,checkNotNull(selected).id){routing=false}
         } else if (media) {

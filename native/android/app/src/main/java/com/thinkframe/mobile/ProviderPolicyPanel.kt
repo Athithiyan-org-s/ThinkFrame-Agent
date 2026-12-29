@@ -1,5 +1,13 @@
 package com.thinkframe.mobile
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import org.json.JSONObject
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -70,7 +78,7 @@ fun ProviderPolicyPanel(
             label = { Text("Monthly Spend Limit (USD)") },
             modifier = Modifier.fillMaxWidth(),
         )
-        Button(onClick = { onSavePolicy(state) }) {
+        Button(enabled = !state.paidEnabled || state.explicitConsent, onClick = { onSavePolicy(state) }) {
             Text("Save Provider Policy")
         }
 
@@ -88,18 +96,109 @@ fun ProviderPolicyPanel(
         )
         OutlinedTextField(
             value = apiKey,
+            singleLine = true,
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
             onValueChange = { apiKey = it },
             label = { Text("Personal API Key") },
             modifier = Modifier.fillMaxWidth(),
         )
         Button(
             onClick = {
-                onSaveByok(providerKey.trim(), label.trim(), apiKey, state.paidEnabled)
+                onSaveByok(providerKey.trim(), label.trim(), apiKey, true)
                 apiKey = ""
             },
             enabled = apiKey.isNotBlank(),
         ) {
             Text("Save Personal BYOK")
         }
+    }
+}
+
+data class PersonalProviderReport(
+    val policy: UserProviderPolicyState,
+    val keys: List<JSONObject>,
+    val receipts: List<JSONObject>,
+    val models: List<JSONObject>,
+)
+
+@Composable
+fun PersonalProviderScreen(api: NativeApi, workspace: String, back: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var report by remember(workspace) { mutableStateOf<PersonalProviderReport?>(null) }
+    var selected by remember(workspace) { mutableStateOf<JSONObject?>(null) }
+    var prompt by remember(workspace) { mutableStateOf("") }
+    var answer by remember(workspace) { mutableStateOf("") }
+    var notice by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    fun update(action: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                action()
+                notice = "Updated"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                notice = "Request unavailable. Review receipts before retrying."
+            }
+            try {
+                report = api.personalProviders()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                notice = "Unable to refresh personal provider settings."
+            } finally {
+                busy = false
+            }
+        }
+    }
+    LaunchedEffect(workspace) { update {} }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+        Button(onClick = back) { Text("Back") }
+        Text(notice)
+        Button(enabled = !busy, onClick = { update {} }) { Text("Refresh") }
+        report?.let { value ->
+            if (!busy) {
+                ProviderPolicyPanel(value.policy, { state ->
+                    update {
+                        api.saveProviderPolicy(state.defaultMode, state.paidEnabled, state.explicitConsent,
+                            state.dailyLimitUsd.toDouble(), state.monthlyLimitUsd.toDouble())
+                    }
+                }, { provider, label, key, paid ->
+                    update { api.savePersonalByok(provider, label, key, paid) }
+                })
+            }
+            for (item in value.keys) {
+                Text(item.getString("provider_key") + " · " + item.getString("label") + " · ****" + item.getString("secret_last4"))
+                if (item.optBoolean("requires_reentry")) Text("Re-enter this key")
+                Button(enabled = !busy, onClick = { update { api.revokePersonalKey(item.getString("id")) } }) { Text("Revoke") }
+            }
+            OutlinedTextField(value = prompt, onValueChange = { prompt = it.take(8000) }, label = { Text("One-message chat") })
+            for (model in value.models) {
+                Button(enabled = !busy && prompt.isNotBlank() && (value.policy.paidEnabled || !model.has("maximum_cost_usd")),
+                    onClick = { selected = model }) {
+                    Text(model.getString("provider_key") + " · " + model.getString("model_id"))
+                }
+            }
+            Text(answer)
+            Text("Recent receipts")
+            for (receipt in value.receipts) {
+                Text(receipt.getString("provider_key") + " · " + receipt.getString("model_id") +
+                    " · " + receipt.getString("settlement_status") + " USD " + receipt.getString("estimated_cost_usd"))
+            }
+        }
+    }
+    selected?.let { model ->
+        AlertDialog(onDismissRequest = { selected = null },
+            title = { Text("Send to " + model.getString("provider_key") + " · " + model.getString("model_id") + "?") },
+            text = { Text(if (model.has("maximum_cost_usd"))
+                "Reserve up to USD " + model.getString("maximum_cost_usd") + " using your key." else "Free local execution") },
+            dismissButton = { Button(onClick = { selected = null }) { Text("Cancel") } },
+            confirmButton = { Button(onClick = {
+                selected = null
+                val message = prompt
+                update { answer = ""; answer = api.personalChat(workspace, model, message) }
+            }) { Text("Send") } })
     }
 }

@@ -1687,6 +1687,39 @@ class NativeApi(context: Context) {
             drafts.clear(scope)
         }
     }
+    suspend fun personalProviders() = withContext(Dispatchers.IO) {
+        val token = access()
+        fun read(route: String) = JSONObject(request(
+            endpoint(BuildConfig.API_ORIGIN, "/v1/providers/$route"), "GET", token))
+        fun rows(route: String, field: String): List<JSONObject> {
+            val values = read(route).getJSONArray(field)
+            return List(values.length()) { values.getJSONObject(it) }
+        }
+        val policy = read("policy").getJSONObject("policy")
+        PersonalProviderReport(
+            UserProviderPolicyState(policy.getString("default_mode"), policy.getBoolean("paid_enabled"),
+                false, policy.optString("daily_spend_limit_usd", "0"), policy.optString("monthly_spend_limit_usd", "0")),
+            rows("byok", "credentials"), rows("usage", "receipts"), rows("models", "models"))
+    }
+
+    suspend fun revokePersonalKey(id: String) = withContext(Dispatchers.IO) {
+        request(endpoint(BuildConfig.API_ORIGIN, "/v1/providers/byok/${UUID.fromString(id)}"), "DELETE", access())
+    }
+
+    suspend fun personalChat(workspace: String, model: JSONObject, prompt: String) = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("workspace_id", workspace)
+            put("provider_key", model.getString("provider_key"))
+            put("model_id", model.getString("model_id"))
+            put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
+            put("request_id", UUID.randomUUID().toString())
+            put("paid_consent", model.has("maximum_cost_usd"))
+            if (model.has("maximum_cost_usd")) put("maximum_cost_usd", model.getDouble("maximum_cost_usd"))
+        }
+        JSONObject(request(endpoint(BuildConfig.API_ORIGIN, "/v1/providers/chat"),
+            "POST", access(), body = body, totalDeadlineMillis = 75000)).getString("content")
+    }
+
     suspend fun saveProviderPolicy(
         defaultMode: String,
         paidEnabled: Boolean,
@@ -1701,6 +1734,9 @@ class NativeApi(context: Context) {
             put("allow_fallback_to_paid", false)
             put("daily_spend_limit_usd", dailyLimitUsd)
             put("monthly_spend_limit_usd", monthlyLimitUsd)
+            val providers = mutableListOf("local_llama_cpp", "gemini_free")
+            if (paidEnabled) providers.addAll(listOf("openai", "anthropic", "openrouter", "gemini", "compatible"))
+            put("allowed_providers", JSONArray(providers))
         }
         request(endpoint(BuildConfig.API_ORIGIN, "/v1/providers/policy"), "PUT", access(), body = body)
     }
