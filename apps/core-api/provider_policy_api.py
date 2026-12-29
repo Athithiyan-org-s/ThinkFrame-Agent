@@ -11,9 +11,11 @@ from uuid import UUID
 
 import asyncpg
 from fastapi import APIRouter, FastAPI, Header, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from admin_control_api import _db_conn, _decode_jwt_claims
+from provider_execution import discover_available_models, execute_provider_chat, stream_provider_chat
 
 
 def _require_user(authorization: str | None) -> UUID:
@@ -51,6 +53,17 @@ class UserByokCreateRequest(BaseModel):
 class AuthorizePaidRequest(BaseModel):
     provider_key: str = Field(min_length=1, max_length=64)
     estimated_cost_usd: float = Field(ge=0.0, le=1000.0)
+
+
+class ProviderChatRequest(BaseModel):
+    provider_key: str = Field(default="local_llama_cpp", min_length=1, max_length=64)
+    model_id: str = Field(min_length=1, max_length=160)
+    workspace_id: UUID | None = None
+    messages: list[dict[str, str]] = Field(min_length=1)
+    max_tokens: int = Field(default=256, ge=1, le=4096)
+    temperature: float = Field(default=0.2, ge=0.0, le=2.0)
+    stream: bool = False
+    custom_base_url: str | None = None
 
 
 def install_provider_policy_routes(app: FastAPI) -> None:
@@ -194,5 +207,56 @@ def install_provider_policy_routes(app: FastAPI) -> None:
         if isinstance(result, str):
             result = json.loads(result)
         return result if isinstance(result, dict) else {"authorized": False, "reason": "Authorization failed"}
+
+    @router.get("/models")
+    async def list_available_models(authorization: str | None = Header(default=None)):
+        uid = _require_user(authorization)
+        return {"models": await discover_available_models(uid)}
+
+    @router.get("/usage")
+    async def get_user_usage(authorization: str | None = Header(default=None)):
+        uid = _require_user(authorization)
+        conn = await _db_conn()
+        try:
+            rows = await conn.fetch(
+                """
+                select id, provider_key, model_id, is_paid_execution, input_tokens, output_tokens, estimated_cost_usd, created_at
+                from private.provider_usage_receipts
+                where user_id = $1
+                order by created_at desc
+                limit 100
+                """,
+                uid,
+            )
+        finally:
+            await conn.close()
+        return {"receipts": [dict(r) for r in rows]}
+
+    @router.post("/chat")
+    async def chat_with_provider(body: ProviderChatRequest, authorization: str | None = Header(default=None)):
+        uid = _require_user(authorization)
+        if body.stream:
+            return StreamingResponse(
+                stream_provider_chat(
+                    user_id=uid,
+                    workspace_id=body.workspace_id,
+                    provider_key=body.provider_key,
+                    model_id=body.model_id,
+                    messages=body.messages,
+                    max_tokens=body.max_tokens,
+                    temperature=body.temperature,
+                ),
+                media_type="text/event-stream",
+            )
+        return await execute_provider_chat(
+            user_id=uid,
+            workspace_id=body.workspace_id,
+            provider_key=body.provider_key,
+            model_id=body.model_id,
+            messages=body.messages,
+            max_tokens=body.max_tokens,
+            temperature=body.temperature,
+            custom_base_url=body.custom_base_url,
+        )
 
     app.include_router(router)
