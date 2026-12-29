@@ -9,6 +9,7 @@ from time import monotonic
 import contextlib
 import ctypes
 import io
+from numbers import Integral
 import json
 import os
 import re
@@ -179,6 +180,15 @@ def check_pcm(count, rate, channels, width):
         raise ValueError("Unsupported recording")
 
 
+def decode_frames(tokenizer, frames, timed):
+    # CTC must group repetitions before removing blanks. Dropping special
+    # IDs first shortens the timeline and joins letters separated by silence.
+    blank = tokenizer.pad_token_id
+    hidden = set(tokenizer.all_special_ids) - {tokenizer.word_delimiter_token_id}
+    tokens = [blank if token in hidden else token for token in frames]
+    return tokenizer.decode(tokens, skip_special_tokens=False, output_word_offsets=timed)
+
+
 def recognizer():
     root = Path("/models/approved")
     digest = os.environ["THINKFRAME_SPEECH_DIGEST"]
@@ -199,7 +209,9 @@ def recognizer():
     tokenizer = Wav2Vec2CTCTokenizer.from_pretrained(root, local_files_only=True)
     features = Wav2Vec2FeatureExtractor.from_pretrained(root, local_files_only=True)
     model = Wav2Vec2ForCTC.from_pretrained(root, local_files_only=True, use_safetensors=True).to(device).eval()
-    if features.sampling_rate != 16000 or model.config.vocab_size != len(tokenizer):
+    if (features.sampling_rate != 16000 or model.config.vocab_size != len(tokenizer)
+            or type(tokenizer.pad_token_id) is not int or tokenizer.pad_token_id != model.config.pad_token_id
+            or tokenizer.pad_token_id == tokenizer.word_delimiter_token_id):
         raise ValueError("Incompatible speech profile")
 
     stride=getattr(model.config,"inputs_to_logits_ratio",None)
@@ -233,7 +245,7 @@ def recognizer():
         if timed:
             if not timed_supported:
                 raise ValueError("Caption offsets unavailable")
-            decoded=tokenizer.decode(predicted,skip_special_tokens=True,output_word_offsets=True)
+            decoded=decode_frames(tokenizer,predicted.tolist(),True)
             offsets=decoded.word_offsets
             if not isinstance(offsets,list) or not 1<=len(offsets)<=512:
                 raise ValueError("No usable timed transcript")
@@ -243,8 +255,11 @@ def recognizer():
             for word in offsets:
                 start,end=word.get("start_offset"),word.get("end_offset")
                 value=word.get("word")
-                if (type(start) is not int or type(end) is not int
-                    or not previous<=start<end<=predicted.numel()
+                # Transformers computes offsets with NumPy cumulative sums.
+                if any(isinstance(index, bool) or not isinstance(index, Integral) for index in (start, end)):
+                    raise ValueError("Invalid model offsets")
+                start, end = int(start), int(end)
+                if (not previous<=start<end<=predicted.numel()
                     or not isinstance(value,str) or not value.strip() or not value.isprintable()
                     or len(value.encode())>240 or any(c in value for c in "<>&") or "-->" in value):
                     raise ValueError("Invalid model offsets")
@@ -263,7 +278,7 @@ def recognizer():
             if len(result)>CAPTION_LIMIT:
                 raise ValueError("Caption size")
             return result
-        text = tokenizer.decode(predicted,skip_special_tokens=True).strip()
+        text = decode_frames(tokenizer,predicted.tolist(),False).strip()
         if not text or len(text.encode())>4096 or not text.isprintable():
             raise ValueError("No usable transcript")
         return text.encode()
