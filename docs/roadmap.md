@@ -1925,3 +1925,5 @@ AAI-07 · S7-04 · In Progress — Prepare text statistics, SHA-256 or JSON keys
 AAI-04 · S4-01 · In Progress — Bind resource receipts to worker, attempt, scope, fence and measured values. Both migration digest expressions matched isolated PostgreSQL. Eleven receipt cases, 12 worker and image checks, eight Rust operations and restored checkpoints passed.
 
 AAI-05 · S5-06 · In Progress — Desktop review binds scope, objective and optional answer tool or branches. Edits invalidate review. Core verifies action state and revision, rejects ambiguous schedule bodies. Chromium with isolated transport, desktop build, 11 ASGI cases and Core 1546 plus 34 subtests passed.
+
+AAI-03 · S3-01 · In Progress — Shared byte and header checks now guard objective, local, routed, Gemini and MCP commands. FastAPI typed bodies are bounded before parsing. Ten ingress cases and 1546 Core tests plus 34 subtests passed.

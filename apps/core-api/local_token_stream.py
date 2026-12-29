@@ -23,7 +23,7 @@ from local_inference import check_resident_capacity, BoundLocalInference, LocalC
 from local_run_contracts import local_database
 from knowledge_context import authorize_workspace, confirm_context
 from workspace_entitlements import require_execution_entitlement
-from offline_api import Bearer
+from offline_api import read_json_body, Bearer
 
 MAX_UPSTREAM = 1024 * 1024
 MAX_LINE = 128 * 1024
@@ -315,17 +315,11 @@ def install_local_stream(app, runtime, credentials, authenticated_user, client):
     async def local_chat_stream(request: Request, authorization: Bearer):
         if not enabled():
             raise HTTPException(404,"NOT_FOUND")
-        if (request.query_params or request.headers.get("content-type","").split(";",1)[0].strip().lower()!="application/json"
-                or request.headers.get("content-encoding","identity")!="identity"
+        if (request.query_params or len(request.headers.getlist("sec-fetch-site")) > 1
                 or request.headers.get("sec-fetch-site") not in (None,"same-origin","none")):
             raise HTTPException(400,"Invalid local stream request")
-        raw=bytearray()
+        raw = await read_json_body(request, 735000)
         try:
-            async with asyncio.timeout(5):
-                async for chunk in request.stream():
-                    if len(raw)+len(chunk)>735000:
-                        raise HTTPException(413,"Request too large")
-                    raw.extend(chunk)
             body=StreamRequest.model_validate_json(checked_command(raw))
             if not body.image and len(raw)>32768:
                 raise HTTPException(413,"Request too large")

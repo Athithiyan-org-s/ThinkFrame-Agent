@@ -6,7 +6,7 @@ import httpx
 import json
 from uuid import UUID, uuid4
 from fastapi import HTTPException, Request, Response
-from offline_api import Bearer, rpc
+from offline_api import Bearer, read_json_body, rpc
 from knowledge_context import authorize_workspace
 from execution_json import decode_execution_json
 from tool_registry import ToolRegistry, ToolRequest, ToolResult, ToolUnavailable, enabled, CAPABILITIES
@@ -81,21 +81,13 @@ def install_tool_routes(app, credentials, authenticated_user, client):
         if (not enabled() or os.getenv("THINKFRAME_MCP_ENABLED") != "true"
                 or request.headers.get("origin") is not None):
             raise HTTPException(403, "Private MCP access required")
-        if (request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json"
-                or request.headers.get("content-encoding", "identity") != "identity"):
-            raise HTTPException(415, "JSON required")
+        data = await read_json_body(request, 32768, media_status=415)
         version = "2025-06-18"
         if request.headers.get("mcp-protocol-version", version) != version:
             raise HTTPException(400, "Unsupported protocol version")
         tools = await capabilities(workspace, authorization)
         if not tools:
             raise HTTPException(503, "Sandbox unavailable")
-        data = bytearray()
-        async with asyncio.timeout(5):
-            async for chunk in request.stream():
-                if len(data) + len(chunk) > 32768:
-                    raise HTTPException(413, "MCP request too large")
-                data.extend(chunk)
         identity = None
 
         def error(code, message):

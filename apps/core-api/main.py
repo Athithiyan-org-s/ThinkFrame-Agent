@@ -24,7 +24,7 @@ from execution_json import decode_execution_json
 from account_data import AccountData, AvatarFailure, Caller, detach_avatar, publish_avatar, read_avatar_bytes
 from invitation_service import InvitationFailure, invitation_command
 from dashboard import DashboardSummary, read_dashboard_summary
-from offline_api import install_offline_routes
+from offline_api import install_offline_routes, read_json_body
 from objective_intake import install_objective_intake
 from agent_api import install_agent_routes
 from gemini_byok import GeminiConnectionStatus, manage as manage_gemini_connection, read_mutation as read_gemini_mutation, request_schema as gemini_request_schema, require_enabled as require_gemini_byok
@@ -124,6 +124,13 @@ def credentials(authorization: str | None) -> tuple[str, dict[str, str]]:
 
 
 class CommandRequest(Request):
+    async def body(self) -> bytes:
+        # FastAPI reads the entire body before binding typed commands. Account
+        # for escaped Unicode in the largest document before field validation.
+        if not hasattr(self, "_body"):
+            self._body = bytes(await read_json_body(self, 512 * 1024))
+        return self._body
+
     async def json(self):
         try:
             value = decode_execution_json(await self.body())

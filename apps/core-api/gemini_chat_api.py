@@ -11,7 +11,7 @@ import httpx
 from execution_json import checked_command
 from fastapi import HTTPException, Request
 from pydantic import TypeAdapter, ValidationError
-from offline_api import Bearer,rpc
+from offline_api import read_json_body, Bearer,rpc
 from run_events import DurableRunEvents
 from gemini_chat_contracts import (AgentAdvance, AgentList, AgentRead, AgentStart, Command, Compare, Continue, RunAction,
                                    ContextPreview, ContextSubmit, GeminiContextPreview,
@@ -41,15 +41,8 @@ def install_gemini_chat_routes(app,credentials,authenticated_user,client):
     streams = DurableRunEvents()
     @app.post("/v1/gemini/chats",response_model=GeminiRun | list[GeminiRun] | list[HistoryEntry] | GeminiAgentView | GeminiContextPreview | ObjectiveRecoveryView | HostedEffectCapacityView | dict)
     async def gemini_chats(request: Request,authorization: Bearer):
-        if request.headers.get("content-type","").split(";",1)[0].strip().lower()!="application/json":
-            raise HTTPException(400,"JSON required")
-        raw=bytearray()
+        raw = await read_json_body(request, 16384)
         try:
-            async with asyncio.timeout(5):
-                async for chunk in request.stream():
-                    if len(raw)+len(chunk)>16384:
-                        raise HTTPException(413,"Request too large")
-                    raw.extend(chunk)
             body=COMMAND.validate_json(checked_command(raw))
         except (ValidationError,ValueError,TimeoutError):
             raise HTTPException(400,"Invalid Gemini chat command") from None

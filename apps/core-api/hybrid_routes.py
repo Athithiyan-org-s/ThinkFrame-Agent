@@ -24,7 +24,7 @@ from knowledge_context import authorize_workspace
 from local_agent import intake
 import local_registry
 from local_run_contracts import enabled, local_database
-from offline_api import Bearer, rpc
+from offline_api import read_json_body, Bearer, rpc
 from provider_contracts import Message
 from provider_runtime import prepare_gemini_payload
 from redis_coordination import signal_job
@@ -502,15 +502,8 @@ def install_hybrid(app, credentials, authenticated_user, client):
     @app.post("/v1/gemini/routes")
     async def routes(request: Request, response: Response, authorization: Bearer):
         response.headers["Cache-Control"] = "private, no-store"
-        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
-            raise HTTPException(400, "JSON required")
+        raw = await read_json_body(request, 65536)
         try:
-            raw = bytearray()
-            async with asyncio.timeout(5):
-                async for chunk in request.stream():
-                    if len(raw) + len(chunk) > 65536:
-                        raise HTTPException(413, "Request too large")
-                    raw.extend(chunk)
             body = RouteCommand.model_validate_json(checked_command(raw))
             if body.operation != "propose_revision" and len(raw) > 16384:
                 raise ValueError()

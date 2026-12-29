@@ -23,7 +23,7 @@ from objective_planning import (
 )
 from objective_usage import attach_usage
 from objective_tools import PermitTool, PublishToolResult, QueueTools, ReviewTools, SaveRemaining, SaveToolResult, StopTools, tool_controls
-from offline_api import Bearer, rpc
+from offline_api import read_json_body, Bearer, rpc
 from text_evidence import REVISION_SEPARATOR
 
 Key = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
@@ -1879,13 +1879,8 @@ def install_objective_intake(app, credentials, authenticated_user, client):
         origin, headers = credentials(authorization)
         if not local_database(origin):
             raise HTTPException(404, "Private objective intake unavailable")
+        raw = await read_json_body(request, 32768)
         try:
-            raw = bytearray()
-            async with asyncio.timeout(5):
-                async for chunk in request.stream():
-                    if len(raw) + len(chunk) > 32768:
-                        raise HTTPException(413, "Objective request too large")
-                    raw.extend(chunk)
             body = OBJECTIVE_COMMAND.validate_json(checked_command(raw))
             if isinstance(body, SaveToolDraft):
                 body = body.submission()

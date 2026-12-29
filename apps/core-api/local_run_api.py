@@ -21,7 +21,7 @@ from knowledge_context import authorize_workspace, confirm_context
 from provider_contracts import Message
 from semantic_embeddings import semantic_enabled
 from local_inference import enabled as inference_enabled
-from offline_api import Bearer, rpc
+from offline_api import read_json_body, Bearer, rpc
 from workflow_evidence import workflow_prompt
 from local_run_contracts import durable_grants_enabled, Command, ReleasedEvidence, WorkflowObjective, ListRuns, LocalRun, ReadCancel, RevokeTool, RevokeNodeTool, Submit, enabled, local_database
 from run_events import DurableRunEvents
@@ -40,15 +40,8 @@ def install_local_run_routes(app,credentials,authenticated_user,client,execute_d
     streams = DurableRunEvents()
     @app.post("/v1/local/runs",response_model=LocalRun | list[LocalRun] | dict)
     async def local_runs(request: Request,authorization: Bearer):
-        if request.headers.get("content-type","").split(";",1)[0].lower()!="application/json":
-            raise HTTPException(400,"JSON required")
-        raw=bytearray()
+        raw = await read_json_body(request, 16384)
         try:
-            async with asyncio.timeout(5):
-                async for chunk in request.stream():
-                    if len(raw)+len(chunk)>16384:
-                        raise HTTPException(413,"Request too large")
-                    raw.extend(chunk)
             body=COMMAND.validate_json(checked_command(raw))
         except (ValidationError,ValueError,TimeoutError):
             raise HTTPException(400,"Invalid local run command") from None
@@ -58,15 +51,8 @@ def install_local_run_routes(app,credentials,authenticated_user,client,execute_d
     async def local_command(request: Request, authorization: Bearer):
         if execute_direct is None or not inference_enabled():
             raise HTTPException(404, "Local execution unavailable")
-        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
-            raise HTTPException(400, "JSON required")
-        raw = bytearray()
+        raw = await read_json_body(request, 65536)
         try:
-            async with asyncio.timeout(5):
-                async for chunk in request.stream():
-                    if len(raw) + len(chunk) > 65536:
-                        raise HTTPException(413, "Request too large")
-                    raw.extend(chunk)
             body = CLIENT_COMMAND.validate_json(checked_command(raw))
         except (ValidationError, ValueError, TimeoutError):
             raise HTTPException(400, "Invalid local command") from None
