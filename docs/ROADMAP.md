@@ -1893,3 +1893,5 @@ AAI-06/08 · S5-07/S7-01/04 · In Progress — Desktop uses Core reservations an
 AAI-05 · S6-02 · In Progress — Core rejects duplicate fields, invalid Unicode, nonfinite numbers, partial responses, boolean choice indices and inconsistent token totals. Fourteen loopback checks passed across streaming and synchronous execution.
 
 AAI-07 · S7-03 · In Progress — Android validates private media receipts, lengths and expiry before release. Full Kotlin Compose source compilation passed against API 35 framework classes and six Kotlin wire checks passed. APK and device verification remain open.
+
+AAI-08 · S8-01 · In Progress — BuildKit verified all 30 module copies across five model image contexts including local import dependencies and read-only modes. Promotion modules imported offline under UID 65532. Full Torch builds remain unverified.

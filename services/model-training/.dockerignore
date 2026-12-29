@@ -25,3 +25,6 @@
 !Dockerfile.merge
 !merge_job.py
 !register_merge.py
+!managed_training.py
+!training_server.py
+!neural_receipts.py
