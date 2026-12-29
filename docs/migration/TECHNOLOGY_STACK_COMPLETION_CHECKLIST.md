@@ -3494,3 +3494,5 @@ Phase 20 · In Progress — Python Web exposes bounded table analysis, artifact 
 Phase 20 · In Progress — Transient read failures clear stale telemetry and retry visible read-only views. Permission failures and mutations are excluded. Owner validation pending.
 
 Phase 09 · In Progress — Native clients reuse authenticated bounded CSV profiling and existing column validators without initiating inference. Owner validation pending.
+
+AAI-08 · S2-05 · In Progress — Chat can open and resume objective intake without model consent transfer. Only completed chat replies and released synthesis enter the explicit artifact editor. Owner validation pending.

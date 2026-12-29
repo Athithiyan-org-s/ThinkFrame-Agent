@@ -1,5 +1,6 @@
 'use client';
 
+import AnswerArtifact from './answer-artifact';
 import { useEffect, useRef, useState } from 'react';
 
 export function SourceReferences({ lines }: { lines?: string[] }) {
@@ -126,14 +127,14 @@ function LocalTextDraft({ save, busy }: { save: (fields: Record<string, string>)
   </details>;
 }
 
-type PanelProps = { standalone?: boolean; workspace: string; origin?: string; draft?: string };
+type PanelProps = { visible?: boolean; initialText?: string; standalone?: boolean; workspace: string; origin?: string; draft?: string };
 
 export default function ObjectiveIntakePanel(props: PanelProps) {
   // Discard the previous workspace's drafts, reviews and outstanding reads together.
   return <WorkspaceIntake key={props.workspace} {...props} />;
 }
 
-function WorkspaceIntake({ workspace, origin, draft, standalone }: PanelProps) {
+function WorkspaceIntake({ workspace, origin, draft, standalone, initialText, visible = true }: PanelProps) {
   const [outputs, setOutputs] = useState<Output[]>([]);
   const outputIssue = outputs.length && !outputs.some(item => item.required)
     ? 'Choose at least one required output.'
@@ -147,7 +148,7 @@ function WorkspaceIntake({ workspace, origin, draft, standalone }: PanelProps) {
   function updateOutput(index: number, patch: Partial<Output>) {
     setOutputs(outputs.map((item, position) => position === index ? { ...item, ...patch } : item));
   }
-  const [instructions, setInstructions] = useState('');
+  const [instructions, setInstructions] = useState(initialText ?? '');
   const [contract, setContract] = useState<string>();
   const [revisionText, setRevisionText] = useState<string>();
   const [source, setSource] = useState<Omit<Source, 'ordinal'> & { ordinal: string }>({ kind: 'document', id: '', version: '', digest: '', ordinal: '' });
@@ -307,7 +308,7 @@ function WorkspaceIntake({ workspace, origin, draft, standalone }: PanelProps) {
   const actor = open?.actor_id;
   useEffect(() => setToolPause(undefined), [workspace, id, version, runId]);
   useEffect(() => {
-    if (!runId || !version || !expanded || busy || toolPause) return;
+    if (!visible || !runId || !version || !expanded || busy || toolPause) return;
     const controller = new AbortController();
     let timer: number;
     async function poll() {
@@ -337,7 +338,7 @@ function WorkspaceIntake({ workspace, origin, draft, standalone }: PanelProps) {
     }
     timer = window.setTimeout(poll, 3000);
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [workspace, actor, id, version, runId, expanded, busy, toolPause]);
+  }, [workspace, actor, id, version, runId, visible, expanded, busy, toolPause]);
   const [paused, setPaused] = useState(false);
   const [failed, setFailed] = useState(false);
   const job = open && (launch?.job ?? open.execution);
@@ -349,7 +350,7 @@ function WorkspaceIntake({ workspace, origin, draft, standalone }: PanelProps) {
     setPaused(false);
   }, [workspace, id, jobId]);
   useEffect(() => {
-    if (!expanded || !live || busy || paused || failed || !jobId) return;
+    if (!visible || !expanded || !live || busy || paused || failed || !jobId) return;
     const controller = new AbortController();
     let disposed = false;
     let timer: number;
@@ -386,11 +387,11 @@ function WorkspaceIntake({ workspace, origin, draft, standalone }: PanelProps) {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [expanded, live, busy, paused, failed, id, workspace, actor, jobId]);
+  }, [visible, expanded, live, busy, paused, failed, id, workspace, actor, jobId]);
 
   return <details open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary>Plan an objective</summary>
-    {expanded && workspace && <WorkerAvailability key={workspace} workspace={workspace} />}
+    {visible && expanded && workspace && <WorkerAvailability key={workspace} workspace={workspace} />}
     {!id && <LocalTextDraft key={workspace} busy={busy} save={fields => {
       const target = crypto.randomUUID();
       setId(target);
@@ -524,6 +525,10 @@ function WorkspaceIntake({ workspace, origin, draft, standalone }: PanelProps) {
         <p role="status">{open.synthesis_notice}</p>
         {open.synthesis_output && <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{open.synthesis_output}</div>}
         {open.synthesis_output && <SourceReferences lines={open.citation_review} />}
+        {open.synthesis_output && <details key={open.id + ':' + open.version}>
+          <summary>Copy released answer to a private artifact</summary>
+          <AnswerArtifact workspace={workspace} answer={open.synthesis_output}/>
+        </details>}
       </section>}
       {open.execution?.state === 'succeeded' && (open.sandbox_output
         ? <section><h4>Sandbox result</h4><pre>{open.sandbox_output}</pre></section>

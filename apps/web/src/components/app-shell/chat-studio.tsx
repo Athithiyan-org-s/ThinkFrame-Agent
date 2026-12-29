@@ -4,6 +4,9 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { streamLocalChat } from '@/lib/local-token-stream';
 import { decrypt, encrypt, transcript } from './conversation-archive';
+import ObjectiveIntakePanel from './objective-intake-panel';
+import AnswerArtifact from './answer-artifact';
+import workspaceStyles from '@/app/app/[module]/workspace.module.css';
 import styles from './chat-studio.module.css';
 
 type Model = {provider_key: string; model_id: string; maximum_cost_usd?: number};
@@ -33,6 +36,20 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
   const [passphrase,setPassphrase] = useState('');
   const [history,setHistory] = useState(false);
   const [refresh,setRefresh] = useState(0);
+  const [planner,setPlanner] = useState<{text:string;visible:boolean}>();
+  const [artifact,setArtifact] = useState<{answer:string;model:string;id:string}>();
+  function openPlanner() {
+    if (!planner && (image || draft.length>2400)) {
+      setNotice('Objective intake accepts up to 2,400 characters of draft text. Remove images before continuing.');
+      return;
+    }
+    setHistory(false);
+    setPlanner({text:planner?.text ?? draft,visible:true});
+  }
+  function editAnswer(reply:Reply) {
+    if (artifact && !window.confirm('Replace the previous artifact draft? Unsaved edits will be lost.')) return;
+    setArtifact({answer:reply.answer,model:reply.model,id:crypto.randomUUID()});
+  }
   const controller = useRef<AbortController | null>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const feed = useRef<HTMLDivElement>(null);
@@ -199,9 +216,21 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
       {models.map(m=><option key={key(m)} value={key(m)}>{m.maximum_cost_usd?'Paid · ':'Local · '}{m.model_id}{m.maximum_cost_usd?' / '+m.provider_key:''}</option>)}
     </select>;
   }
-  return <section className={styles.studio}>
+  return <>
+    {planner && <section className={workspaceStyles.workspace} hidden={!planner.visible}>
+      <button onClick={()=>setPlanner({...planner,visible:false})}>← Return to conversation</button>
+      <button onClick={()=>{
+        if (window.confirm('Close the planner and discard unsaved edits? Saved work continues. Keep the objective ID to reopen it.')) setPlanner(undefined);
+      }}>Close planner</button>
+      <h2>Autonomous objective</h2>
+      <p>Review the instructions and limits before submitting. Chat history, model selection and provider consent stay in Chat.</p>
+      <ObjectiveIntakePanel standalone visible={planner.visible} workspace={workspace} origin="chat" initialText={planner.text}/>
+    </section>}
+    <div hidden={planner?.visible || Boolean(artifact)}>
+    <section className={styles.studio}>
     <header><strong>{compare?'Compare models':'Chat'}</strong>
       {picker(selection,setSelection,'Select model')}{compare && picker(second,setSecond,'Second model')}
+      <button disabled={busy} onClick={openPlanner}>{planner?'Resume objective':'Plan objective'}</button>
       <button disabled={busy||loading} onClick={()=>setRefresh(refresh+1)}>Refresh models</button>
       <button disabled={busy} onClick={()=>setHistory(!history)} aria-expanded={history}>History</button>
       <button disabled={busy} onClick={()=>start()}>＋ New chat</button>
@@ -230,6 +259,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
           <div className={styles.answer}>{r.answer || (r.state==='waiting'?'Generating…':'')}</div>
           <small>{r.usage || r.state}</small>
           {r.answer && <button onClick={()=>void navigator.clipboard.writeText(r.answer).catch(()=>setNotice('Clipboard unavailable.'))}>Copy</button>}
+          {r.state==='complete' && r.answer && <button disabled={busy} onClick={()=>editAnswer(r)}>Edit as artifact</button>}
           {r.state==='complete' && turn.replies.length>1 && <button disabled={busy} aria-pressed={turn.preferred===j}
             onClick={()=>update({...current,turns:current.turns.map((t,k)=>k===i?{...t,preferred:j}:t)})}>
             {turn.preferred===j?'Selected for context':'Use for context'}</button>}
@@ -254,7 +284,16 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
           <button className={styles.send} disabled={!draft.trim()||!selection||(compare&&(!second||selection===second))} onClick={()=>void send()}>{compare?'Compare':'Send ↑'}</button>}
       </div>
     </footer>
-  </section>;
+  </section>
+  </div>
+  {artifact && <section className={workspaceStyles.workspace}>
+    <button onClick={()=>{
+      if(window.confirm('Close the artifact editor? Unsaved edits will be discarded.'))setArtifact(undefined);
+    }}>← Return to conversation</button>
+    <p>Copied from {artifact.model}</p>
+    <AnswerArtifact key={artifact.id} workspace={workspace} answer={artifact.answer}/>
+  </section>}
+  </>;
 }
 
 async function readGeneration(response:Response,update:(answer:string)=>void) {
