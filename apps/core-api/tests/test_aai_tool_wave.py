@@ -94,10 +94,12 @@ def run_wave(monkeypatch, scenario, *, live):
     async def discover(self):
         return [{"name": name, "source": "rust"} for name in ("text_stats", "line_diff", "sha256")]
 
-    original_connect = asyncio.open_unix_connection
+    original_connect = getattr(asyncio, "open_unix_connection", None)
 
     async def connect(path):
         if live:
+            if original_connect is None:
+                raise RuntimeError("Unix domain sockets unavailable on this platform")
             reader, writer = await original_connect(path)
             send = writer.write
 
@@ -150,7 +152,7 @@ def run_wave(monkeypatch, scenario, *, live):
     monkeypatch.setenv("THINKFRAME_RUST_TOOLS_ENABLED", "true")
     monkeypatch.setattr("aai_capacity.sample_capacity", sample)
     monkeypatch.setattr(CapabilityRegistry, "get_all_capabilities", discover)
-    monkeypatch.setattr(asyncio, "open_unix_connection", connect)
+    monkeypatch.setattr(asyncio, "open_unix_connection", connect, raising=False)
 
     def respond(request):
         name = request.url.path.split("/")[-1]

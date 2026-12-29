@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request, Security
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import APIKeyHeader
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -48,6 +49,7 @@ from runtime_metrics import install_metrics, observe_request
 from autonomous_executor import install_autonomous_executor_routes
 from hf_models import install_hf_model_routes
 from aai_execution import install_aai_execution_routes
+from admin_control_api import install_admin_routes
 from model_hub import ModelHubError, ModelQuery
 from model_hub_api import (HubDetail, HubPage, HubPreferences, PreferenceBody, PreferenceCommand,
     catalog_detail, catalog_page, hub_http_error, model_preferences)
@@ -672,6 +674,22 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     install_hf_model_routes(app, credentials, authenticated_user, client)
     install_autonomous_executor_routes(app, credentials, authenticated_user, client)
     install_aai_execution_routes(app, credentials, authenticated_user, client)
+    cors_origins = [
+        o.strip()
+        for o in os.getenv(
+            "ADMIN_CORS_ORIGINS",
+            "http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:3000,http://localhost:3000",
+        ).split(",")
+        if o.strip()
+    ]
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
+    install_admin_routes(app)
     return app
 
 

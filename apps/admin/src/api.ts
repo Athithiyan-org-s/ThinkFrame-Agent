@@ -1,0 +1,203 @@
+export interface AdminCapabilities {
+  user_id: string;
+  roles: string[];
+  permissions: string[];
+  capabilities: {
+    gpu_cuda: boolean;
+    llama_cpp_cli: boolean;
+    llama_cpp_server: boolean;
+    local_models_count: number;
+    ollama_disabled: boolean;
+    paid_fallback_disabled: boolean;
+  };
+}
+
+export interface GpuInfo {
+  name: string;
+  vram_total_mib: number;
+  vram_used_mib: number;
+  vram_free_mib: number;
+  utilization_pct: number;
+  temperature_c: number;
+}
+
+export interface HardwareTelemetry {
+  cpu_count: number;
+  ram: { total_mib: number | null; available_mib: number | null; used_pct: number | null };
+  gpu: { available: boolean; gpus: GpuInfo[]; error?: string };
+  disk: { total_gb: number; free_gb: number };
+}
+
+export interface ServiceStatus {
+  name: string;
+  status: string;
+  error?: string | null;
+  binary?: string | null;
+}
+
+export interface LocalModelFile {
+  filename: string;
+  relative_path: string;
+  directory: string;
+  size_gb: number;
+  size_mib: number;
+  is_mmproj: boolean;
+}
+
+export interface LocalModelInspectResponse {
+  action: 'scan' | 'check_vram';
+  context_length: number;
+  vram_available_mib: number;
+  files: LocalModelFile[];
+  size_gb?: number;
+  estimated_required_mib?: number;
+  fits_vram?: boolean;
+  reason?: string;
+}
+
+export class AdminApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(
+  baseUrl: string,
+  token: string,
+  path: string,
+  init?: RequestInit,
+): Promise<T> {
+  const res = await fetch(`${baseUrl.replace(/\/$/, '')}${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      ...(init?.headers ?? {}),
+    },
+  });
+  const text = await res.text();
+  let parsed: unknown = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = { detail: text };
+  }
+  if (!res.ok) {
+    const detail =
+      parsed && typeof parsed === 'object' && 'detail' in parsed
+        ? String((parsed as { detail: unknown }).detail)
+        : `HTTP ${res.status}`;
+    throw new AdminApiError(res.status, detail);
+  }
+  return parsed as T;
+}
+
+export const adminApi = {
+  capabilities: (base: string, token: string) =>
+    request<AdminCapabilities>(base, token, '/v1/admin/capabilities'),
+  hardware: (base: string, token: string) =>
+    request<HardwareTelemetry>(base, token, '/v1/admin/telemetry/hardware'),
+  services: (base: string, token: string) =>
+    request<{ services: ServiceStatus[] }>(base, token, '/v1/admin/infrastructure/services'),
+  overview: (base: string, token: string) =>
+    request<{
+      counts: Record<string, number>;
+      maintenance: { maintenance_mode: boolean; draining: boolean };
+    }>(base, token, '/v1/admin/overview'),
+  users: (base: string, token: string) =>
+    request<{ users: Array<Record<string, unknown>> }>(base, token, '/v1/admin/users'),
+  suspendUser: (base: string, token: string, userId: string, suspended: boolean, reason: string) =>
+    request<{ user_id: string; suspended: boolean }>(
+      base,
+      token,
+      `/v1/admin/users/${encodeURIComponent(userId)}/suspend`,
+      { method: 'POST', body: JSON.stringify({ suspended, reason }) },
+    ),
+  workspaces: (base: string, token: string) =>
+    request<{ workspaces: Array<Record<string, unknown>> }>(base, token, '/v1/admin/workspaces'),
+  objectives: (base: string, token: string) =>
+    request<{ objectives: Array<Record<string, unknown>> }>(base, token, '/v1/admin/objectives'),
+  agents: (base: string, token: string) =>
+    request<{ agents: Array<Record<string, unknown>>; teams: Array<Record<string, unknown>> }>(
+      base,
+      token,
+      '/v1/admin/agents',
+    ),
+  workflows: (base: string, token: string) =>
+    request<{ definitions: Array<Record<string, unknown>>; executions: Array<Record<string, unknown>> }>(
+      base,
+      token,
+      '/v1/admin/workflows',
+    ),
+  inspectLocalModels: (
+    base: string,
+    token: string,
+    payload: { action: 'scan' | 'check_vram'; filename?: string; context_length: number },
+  ) =>
+    request<LocalModelInspectResponse>(base, token, '/v1/admin/local-models/inspect', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  inferLocalModel: (
+    base: string,
+    token: string,
+    payload: { filename: string; prompt: string; context_length: number; max_tokens: number },
+  ) =>
+    request<{ model: string; output: string; elapsed_ms: number }>(
+      base,
+      token,
+      '/v1/admin/local-models/infer',
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  usage: (base: string, token: string) =>
+    request<{ free_accounts: Array<Record<string, unknown>>; provider_health: Array<Record<string, unknown>> }>(
+      base,
+      token,
+      '/v1/admin/usage',
+    ),
+  features: (base: string, token: string) =>
+    request<{ features: Array<Record<string, unknown>> }>(base, token, '/v1/admin/features'),
+  upsertFeature: (
+    base: string,
+    token: string,
+    payload: {
+      scope_type: string;
+      scope_id: string;
+      client_type: string;
+      role_key: string;
+      config_key: string;
+      config_value: Record<string, unknown>;
+      enabled: boolean;
+    },
+  ) =>
+    request<{ feature: Record<string, unknown> }>(base, token, '/v1/admin/features', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  apiKeys: (base: string, token: string) =>
+    request<{ api_keys: Array<Record<string, unknown>> }>(base, token, '/v1/admin/api-keys'),
+  rotateApiKey: (base: string, token: string, name: string) =>
+    request<{ id: string; key_prefix: string; secret: string }>(
+      base,
+      token,
+      '/v1/admin/api-keys/rotate',
+      { method: 'POST', body: JSON.stringify({ name, scopes: ['admin.read'] }) },
+    ),
+  auditEvents: (base: string, token: string) =>
+    request<{ events: Array<Record<string, unknown>> }>(base, token, '/v1/admin/audit-events'),
+  updateMaintenance: (
+    base: string,
+    token: string,
+    maintenance_mode: boolean,
+    draining: boolean,
+    reason: string,
+  ) =>
+    request<{ maintenance: { maintenance_mode: boolean; draining: boolean } }>(
+      base,
+      token,
+      '/v1/admin/maintenance',
+      { method: 'POST', body: JSON.stringify({ maintenance_mode, draining, reason }) },
+    ),
+};

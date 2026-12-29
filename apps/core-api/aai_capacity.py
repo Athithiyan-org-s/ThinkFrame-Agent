@@ -1,7 +1,7 @@
 """Worker-local AAI capacity evidence. Sampling never grants execution rights."""
 import asyncio
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
@@ -23,8 +23,8 @@ def _number(raw: str) -> int:
     return int(raw)
 
 
-def _mount_path(field: str) -> Path:
-    path = Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), field))
+def _mount_path(field: str) -> PurePosixPath:
+    path = PurePosixPath(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), field))
     if not path.is_absolute() or ".." in path.parts:
         raise ValueError("Invalid cgroup mount")
     return path
@@ -42,7 +42,7 @@ def _hierarchies(membership: str):
     groups = {}
     for line in membership.splitlines():
         hierarchy, controllers, name = line.split(":", 2)
-        path = Path(name)
+        path = PurePosixPath(name)
         if not path.is_absolute() or ".." in path.parts:
             raise ValueError("Invalid cgroup membership")
         if hierarchy == "0" and not controllers:
@@ -62,7 +62,7 @@ def _hierarchies(membership: str):
         root, mount = min(candidates, key=lambda item: len(item[0].parts))
         directory = mount / path.relative_to(root)
         while True:
-            yield key, directory
+            yield key, Path(directory.as_posix())
             if directory == mount:
                 break
             directory = directory.parent

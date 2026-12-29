@@ -28,9 +28,10 @@ def host(monkeypatch):
     }
 
     def read(path, **kwargs):
-        if str(path) not in files:
+        key = path.as_posix() if hasattr(path, "as_posix") else str(path)
+        if key not in files:
             raise FileNotFoundError
-        value = files[str(path)]
+        value = files[key]
         if isinstance(value, Exception):
             raise value
         return value
