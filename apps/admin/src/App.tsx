@@ -1,3 +1,4 @@
+import { WorkloadControls } from './WorkloadControls';
 import { Records } from './Records';
 import { Catalog } from './Catalog';
 import { Roles } from './Roles';
@@ -88,9 +89,6 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
   const [inferPrompt, setInferPrompt] = useState('Summarize ThinkFrame autonomous execution in one sentence.');
   const [inferOutput, setInferOutput] = useState<string | null>(null);
   const [rotatedSecret, setRotatedSecret] = useState<string | null>(null);
-  const [featureKey, setFeatureKey] = useState('');
-  const [featureClient, setFeatureClient] = useState('all');
-  const [featureEnabled, setFeatureEnabled] = useState(true);
   const [paidEnabled, setPaidEnabled] = useState(false);
   const [paidConsent, setPaidConsent] = useState(false);
   const [dailyLimit, setDailyLimit] = useState('0');
@@ -403,47 +401,9 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
 
           {caps && tab === 'features' && (
             <section className="card">
-              <h2>Cross-Client Feature Configuration</h2>
-              <div className="authbar">
-                <input
-                  value={featureKey}
-                  onChange={(e) => setFeatureKey(e.target.value)}
-                  placeholder="config_key (e.g. aai_enabled)"
-                  aria-label="Feature config key"
-                />
-                <select value={featureClient} onChange={(e) => setFeatureClient(e.target.value)} aria-label="Client type">
-                  {['all', 'web', 'desktop', 'android', 'ios', 'admin'].map((c) => (
-                    <option key={c} value={c}>{c}</option>
-                  ))}
-                </select>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={featureEnabled}
-                    onChange={(e) => setFeatureEnabled(e.target.checked)}
-                  />{' '}
-                  Enabled
-                </label>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await adminApi.upsertFeature(apiBase, token, {
-                      scope_type: 'global',
-                      scope_id: 'global',
-                      client_type: featureClient,
-                      role_key: 'all',
-                      config_key: featureKey.trim(),
-                      config_value: { enabled: featureEnabled },
-                      enabled: featureEnabled,
-                    });
-                    setFeatureKey('');
-                    await loadActiveTab();
-                  }}
-                  disabled={!featureKey.trim() || !caps.permissions.includes("features.manage")}
-                >
-                  Save Feature Config
-                </button>
-              </div>
+              <h2>Workload admission</h2>
+              {caps.permissions.includes('features.manage') && <WorkloadControls base={apiBase} token={token}
+                rows={rows} refresh={loadActiveTab}/>}
               <Records key={tab} rows={rows} loading={loading}/>
             </section>
           )}

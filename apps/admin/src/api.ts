@@ -231,6 +231,7 @@ export const adminApi = {
       scope_id: string;
       client_type: string;
       role_key: string;
+      expected_version: number;
       config_key: string;
       config_value: Record<string, unknown>;
       enabled: boolean;

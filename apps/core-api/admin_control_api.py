@@ -389,13 +389,14 @@ class RoleAssignRequest(BaseModel):
 
 
 class FeatureConfigRequest(BaseModel):
+    expected_version: int = Field(strict=True, ge=0, le=2147483646)
     scope_type: str = Field(default="global", pattern="^(global|organization|workspace|user|client|role)$")
     scope_id: str = "global"
     client_type: str = Field(default="all", pattern="^(all|web|desktop|android|ios|admin)$")
     role_key: str = "all"
     config_key: str = Field(min_length=1, max_length=128)
     config_value: dict[str, Any] = Field(default_factory=dict)
-    enabled: bool = True
+    enabled: StrictBool = True
 
 
 class ApiKeyRotateRequest(BaseModel):
@@ -1045,32 +1046,36 @@ def install_admin_routes(app: FastAPI, identity) -> None:
     @router.put("/features")
     async def upsert_feature(body: FeatureConfigRequest, actor: UUID = Depends(identity)):
         caller = await _require_admin(actor, "features.manage")
+        if body.scope_type in ("organization", "workspace", "user"):
+            try:
+                body.scope_id = str(UUID(body.scope_id))
+            except ValueError:
+                raise HTTPException(422, "Invalid feature scope") from None
+        if body.scope_type == "global" and body.scope_id != "global":
+            raise HTTPException(422, "Invalid global scope")
         conn = await _db_conn()
         try:
             async with conn.transaction():
-                row = await conn.fetchrow(
-                    """
-                    insert into private.admin_feature_configs
-                      (scope_type, scope_id, client_type, role_key, config_key, config_value, enabled, updated_by)
-                    values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
-                    on conflict (scope_type, scope_id, client_type, role_key, config_key)
-                    do update set
-                      config_value = excluded.config_value,
-                      enabled = excluded.enabled,
-                      version = private.admin_feature_configs.version + 1,
-                      updated_by = excluded.updated_by,
-                      updated_at = now()
-                    returning *
-                    """,
-                    body.scope_type,
-                    body.scope_id,
-                    body.client_type,
-                    body.role_key,
-                    body.config_key,
-                    json.dumps(body.config_value),
-                    body.enabled,
-                    caller.user_id,
-                )
+                key = (body.scope_type, body.scope_id, body.client_type, body.role_key, body.config_key)
+                if body.expected_version == 0:
+                    row = await conn.fetchrow("""
+                        insert into private.admin_feature_configs
+                          (scope_type,scope_id,client_type,role_key,config_key,config_value,enabled,updated_by)
+                        values ($1,$2,$3,$4,$5,$6::jsonb,$7,$8)
+                        on conflict (scope_type,scope_id,client_type,role_key,config_key) do nothing
+                        returning *
+                    """, *key, json.dumps(body.config_value), body.enabled, caller.user_id)
+                else:
+                    row = await conn.fetchrow("""
+                        update private.admin_feature_configs
+                        set config_value=config_value || $6::jsonb, enabled=$7, updated_by=$8,
+                            version=version+1, updated_at=now()
+                        where scope_type=$1 and scope_id=$2 and client_type=$3 and role_key=$4
+                          and config_key=$5 and version=$9
+                        returning *
+                    """, *key, json.dumps(body.config_value), body.enabled, caller.user_id, body.expected_version)
+                if not row:
+                    raise HTTPException(409, "Feature changed. Refresh and review the latest version.")
                 await conn.execute(
                     """insert into public.audit_events(actor_user_id,event_type,metadata)
                        values ($1,'admin.feature_updated',$2::jsonb)""",

@@ -3506,3 +3506,5 @@ Phase 06 · S2-05 · In Progress — Explicit encrypted history, deletion and sc
 Phase 20 · In Progress — GGUF startup and diagnostics enforce CPU allocation, free RAM threshold and estimated VRAM reserve under the server lock. GPU-only policy preserved. Owner validation pending.
 
 Phase 06 · In Progress — Personal policy, BYOK and usage use the authenticated gateway. Provider selection requires fresh consent. Atomic reservation checks credential revocation and settlement requires a matched receipt. Owner validation pending.
+
+Phase 20 · AAI-07 · In Progress — Admission controls present server-enforced job keys separately from client configuration and reject stale administrator changes. Owner validation pending.
