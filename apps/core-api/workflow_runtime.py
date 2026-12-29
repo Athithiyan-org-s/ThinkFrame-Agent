@@ -88,7 +88,7 @@ class Node(BaseModel):
         return self
 
 
-class WorkflowPlan(BaseModel):
+class ExecutionPlan(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     plan: list[Node] = Field(min_length=1,max_length=8,repr=False)
 
@@ -110,7 +110,17 @@ class WorkflowPlan(BaseModel):
         return self
 
 
-class WorkflowContext(WorkflowPlan):
+class WorkflowPlan(ExecutionPlan):
+    """Only caller-selectable tools may enter a draft, schedule or direct submission."""
+
+    @model_validator(mode="after")
+    def caller_tools(self):
+        if any(node.tool in {"graph_advance", "render_media"} for node in self.plan):
+            raise ValueError("Use the dedicated reviewed operation")
+        return self
+
+
+class WorkflowContext(ExecutionPlan):
     id: UUID
     workspace_id: UUID
     actor_id: UUID
@@ -143,7 +153,12 @@ def restore(context, snapshot):
                 raise JobFailure("INVALID_WORKFLOW_SKIP")
         else:
             try:
-                verify_tool_result(node.tool, output, node_input(node, accepted))
+                source = node_input(node, accepted)
+                verify_tool_result(node.tool, output, source)
+                if node.tool == "graph_advance":
+                    root = decode_execution_json(source)["root"]
+                    if any(item["job_id"] in {str(context.id), root} for item in output["admitted"]):
+                        raise ValueError("Invalid restored graph admission")
             except (ValueError, TypeError):
                 raise JobFailure("INVALID_WORKFLOW_OUTPUT") from None
         accepted[node.id] = output

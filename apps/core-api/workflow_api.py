@@ -1,6 +1,5 @@
 """Caller-scoped submission, read, and cancellation of durable pure-tool workflows."""
 import asyncio
-import json
 import os
 import re
 from local_run_contracts import local_database
@@ -13,6 +12,7 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from durable_worker import DurableJob
+from execution_json import decode_execution_json
 from knowledge_context import authorize_workspace
 from local_agent import SPECIALTIES
 from offline_api import Bearer, rpc
@@ -114,7 +114,9 @@ Command = Annotated[RootResourceCommand | ProgressRequest | CaptionCommand | Cap
 
 
 async def read_workflow_command(request: Request):
-    if (request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json"
+    if (len(request.headers.getlist("content-type")) != 1
+            or len(request.headers.getlist("content-encoding")) > 1
+            or request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json"
             or request.headers.get("content-encoding", "identity").lower() != "identity"):
         raise HTTPException(415, "Application JSON required")
     declared = request.headers.get("content-length")
@@ -133,20 +135,10 @@ async def read_workflow_command(request: Request):
         raise HTTPException(408, "Workflow request body timed out") from None
     if declared is not None and int(declared) != len(raw):
         raise HTTPException(400, "Workflow content length changed")
-    def pairs(items):
-        value = {}
-        for key, item in items:
-            if key in value:
-                raise ValueError("Duplicate JSON member")
-            value[key] = item
-        return value
-    def reject_constant(value):
-        raise ValueError("Nonfinite JSON value")
     try:
-        value = json.loads(raw, object_pairs_hook=pairs, parse_constant=reject_constant)
+        value = decode_execution_json(raw)
         if not isinstance(value, dict):
             raise ValueError("Workflow object required")
-        json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
         expanded = value.get("operation") == "caption_revisions" and value.get("action") == "append"
         if len(raw) > 65536 and not expanded:
             raise HTTPException(413, "Workflow request exceeds its ordinary byte ceiling")
@@ -274,8 +266,6 @@ def install_workflow_routes(app,credentials,authenticated_user,client):
                     return data
                 params["p_id"]=str(body.id)
                 if isinstance(body,Submit):
-                    if any(n.tool=="render_media" for n in body.plan):
-                        raise HTTPException(400,"Use the private media render operation")
                     data=await rpc(upstream,headers,"submit_tool_workflow",
                         {**params,"p_plan":[n.model_dump(exclude_none=True) for n in body.plan]},DurableJob)
                 else:

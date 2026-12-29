@@ -16166,6 +16166,7 @@
               "pdf",
               "png",
               "xlsx",
+              "xlsx_csv",
               "pptx",
               "ods",
               "odp"
@@ -22095,7 +22096,8 @@
         "required": [
           "plan"
         ],
-        "title": "WorkflowPlan"
+        "title": "WorkflowPlan",
+        "description": "Only caller-selectable tools may enter a draft, schedule or direct submission."
       },
       "WorkflowTemplate": {
         "properties": {

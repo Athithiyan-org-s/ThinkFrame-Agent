@@ -1917,3 +1917,5 @@ AAI-07 · S5-07 · In Progress — The chart sheet includes a read-only SQL exam
 AAI-07 · S7-04 · In Progress — Mobile and browser profiles verify counts and decimal receipts. Python Web recomputes the exact CSV profile and renders an accessible table. Web suite passed 402 with 16 skipped. Tauri and Android source builds, seven checks each for Swift and Kotlin, eight Python checks and a network-disabled Python Web image smoke passed.
 
 AAI-06 · S6-03 · In Progress — Neural and speech supervisors validate the entire hex key with an optional single line ending. 22 isolated file checks passed.
+
+AAI-05 · S5-06 · In Progress — Public draft, schedule and submit paths reject internal jobs. Next expands fixed text lines into reviewable nodes within the eight-step cap. Refreshed API contract including XLSX. Core 1546 passed plus 34 subtests, web 402 passed and 16 skipped, focused Chromium and 16 workflow checks passed.

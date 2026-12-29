@@ -660,6 +660,46 @@ function WorkflowEditor({
                 )}
               </>
             )}
+            {!mediaOnly &&
+              i === nodes.length - 1 &&
+              !node.source &&
+              ['sha256', 'text_stats', 'json_keys'].includes(node.tool) &&
+              node.input.includes('\n') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const items = node.input.split(/\r?\n/);
+                    if (items.at(-1) === '') items.pop();
+                    if (
+                      items.length < 2 ||
+                      items.some((item) => !item.trim()) ||
+                      i + items.length > 8
+                    ) {
+                      setNotice(
+                        'Use 2–' +
+                          (8 - i) +
+                          ' nonblank lines within the eight-step limit.',
+                      );
+                      return;
+                    }
+                    const expanded = items.map((input, index) => ({
+                      ...node,
+                      input,
+                      key: index ? nextStepKey() : node.key,
+                    }));
+                    setConsent(false);
+                    setNodes([...nodes.slice(0, i), ...expanded]);
+                    setNotice(
+                      'Review the ' +
+                        items.length +
+                        ' separate steps before running. Each uses the same condition. References to the original step still use the first result.',
+                    );
+                  }}
+                  disabled={nodes.length >= 8}
+                >
+                  Expand one step per line
+                </button>
+              )}
             {!mediaOnly && i > 0 && (
               <fieldset>
                 <legend>Run condition</legend>
