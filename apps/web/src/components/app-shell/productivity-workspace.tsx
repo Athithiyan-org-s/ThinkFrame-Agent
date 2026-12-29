@@ -31,12 +31,14 @@ export default function ProductivityWorkspace({
   workspaceId,
   task,
   semantic,
+  inference = true,
   orcid,
 }: {
   orcid?: boolean;
   workspaceId: string;
   task: Task;
   semantic: boolean;
+  inference?: boolean;
 }) {
   const [agent, setAgent] = useState<ToolAgent>('answer');
   const [tool, setTool] = useState<AnswerTool | ''>('');
@@ -137,7 +139,7 @@ export default function ProductivityWorkspace({
     }
   }
   async function submit() {
-    if (abort.current) return;
+    if (!inference || abort.current) return;
     if (
       !prompt.trim() ||
       new TextEncoder().encode(prompt).length > 4000 ||
@@ -241,7 +243,7 @@ export default function ProductivityWorkspace({
       />
       <p>{descriptions[task]}</p>
       <p>
-        This request uses only the explicitly configured local model. Inputs and
+        {inference ? "Requests use the configured local model." : "Local inference is disabled. You can edit and save artifacts in your project library."} Inputs and
         outputs are not saved as chat history.
       </p>
       <p role="status">{notice}</p>
@@ -392,7 +394,7 @@ export default function ProductivityWorkspace({
         />
         <button
           className="button-primary"
-          disabled={busy || !prompt.trim() || (task === 'data' && !csv.trim())}
+          disabled={!inference || busy || !prompt.trim() || (task === 'data' && !csv.trim())}
         >
           {busy ? 'Running…' : 'Run local task'}
         </button>

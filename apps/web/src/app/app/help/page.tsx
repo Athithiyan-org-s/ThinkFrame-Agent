@@ -51,10 +51,7 @@ export default function HelpPage() {
         <article className="dashboard-card">
           <h3>AI capabilities and limitations</h3>
           <p>
-            Features marked Planned are not available for use. Model discovery
-            does not establish free inference eligibility. Notifications, chat,
-            agents and workflows require their underlying services and
-            verification before execution can be enabled.
+            Chat, agents and workflow runs depend on workspace permissions and configured services. You can prepare artifacts and version plans independently. Model discovery alone does not grant inference access.
           </p>
         </article>
 

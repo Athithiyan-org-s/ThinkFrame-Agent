@@ -217,7 +217,7 @@ export default async function Dashboard() {
               <p>
                 {process.env.PYTHON_USAGE_READS_ENABLED === 'true'
                   ? 'Usage is reported separately below. Model availability remains unverified.'
-                  : 'Verified catalog and usage summaries are not available yet.'}
+                  : 'Usage reporting is disabled. Check current model routes in Chat.'}
               </p>
             </article>
           </div>
@@ -284,20 +284,13 @@ export default async function Dashboard() {
         className="dashboard-next"
       >
         <div>
-          <p className="page-eyebrow">In development</p>
-          <h2 id="dashboard-next-heading">
-            AI capabilities are planned—not active yet
-          </h2>
-          <p>
-            Chat, model selection, agent runtime, workflows, knowledge and
-            integrations will be enabled as their roadmap phases ship. These
-            links currently open informational placeholders, not working AI
-            tools.
-          </p>
+          <p className="page-eyebrow">AI workspace</p>
+          <h2 id="dashboard-next-heading">Start a conversation or plan a project</h2>
+          <p>Choose a model in Chat, create a reusable agent or save a workflow.
+            Execution depends on your workspace permissions and connected services.</p>
+          <Link href="/app/agents">Build an agent</Link> · <Link href="/app/workflows">Design a workflow</Link> · <Link href="/app/library">Open library</Link>
         </div>
-        <Link className="button-secondary" href="/app/agents">
-          View planned capabilities
-        </Link>
+        <Link className="button-secondary" href="/app/chat">Open Chat</Link>
       </section>
     </section>
   );

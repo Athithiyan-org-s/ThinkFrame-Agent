@@ -228,8 +228,7 @@ export default function ModelHubClient({
         </p>
       </header>
       <div className="feedback feedback-info" role="note">
-        AI execution is disabled. Provider availability and free access are
-        unverified.
+        This catalog is read-only. Open <a href="/app/chat">Chat</a> to see routes authorized for your current workspace.
       </div>
       <form className={styles.toolbar} onSubmit={submit}>
         <label className={styles.filter}>

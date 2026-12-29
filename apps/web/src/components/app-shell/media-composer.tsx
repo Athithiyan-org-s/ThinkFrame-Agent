@@ -117,9 +117,11 @@ function synthesize(data: unknown, signal: AbortSignal) {
 export default function MediaComposer({
   workspaceId,
   publish,
+  inference = true,
 }: {
   workspaceId: string;
   publish: (file: File) => void;
+  inference?: boolean;
 }) {
   const [medium, setMedium] = useState<Medium>('poster');
   const [brief, setBrief] = useState('');
@@ -138,6 +140,7 @@ export default function MediaComposer({
     setDrafts((old) => ({ ...old, [medium]: value }));
   }
   async function create(render: boolean) {
+    if (!render && !inference) return;
     if (current.current) return;
     const run = new AbortController();
     current.current = run;
@@ -239,7 +242,7 @@ export default function MediaComposer({
         </label>
         <button
           type="button"
-          disabled={!brief.trim()}
+          disabled={!inference || !brief.trim()}
           onClick={() => {
             if (
               !drafts[medium] ||
@@ -248,7 +251,7 @@ export default function MediaComposer({
               void create(false);
           }}
         >
-          Request local draft
+          {inference ? "Request local draft" : "Local drafting disabled"}
         </button>
         <p>{formats[medium]}</p>
         <label>

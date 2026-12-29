@@ -1975,3 +1975,5 @@ Phase 20 · S2-02 · In Progress — role and scope selection, assignment histor
 Phase 20 · S7-04 · In Progress — administrative inventory and audited publication, authorized model metadata for users. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — Model selection, local streaming, response comparison, explicit spend consent and conversation branches. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — Workspace editors reuse versioned library and objective APIs independently of inference, workflow execution and storage gates. Owner validation pending.

@@ -5,7 +5,7 @@ export type NavigationItem = {
   href: string;
   icon: ShellIconName;
   description?: string;
-  availability: 'available' | 'planned';
+  availability: 'available' | 'planned' | 'conditional';
   phaseOwner?: string;
 };
 export type NavigationGroup = { label: string; items: NavigationItem[] };
@@ -25,6 +25,15 @@ export const navigationGroups: NavigationGroup[] = [
   {
     label: 'AI workspace',
     items: [
+      {
+        label: 'Projects', href: '/app/projects', icon: 'building', availability: 'available',
+      },
+      {
+        label: 'Library', href: '/app/library', icon: 'book', availability: 'available',
+      },
+      {
+        label: 'Objectives', href: '/app/objectives', icon: 'workflow', availability: 'available',
+      },
       {
         label: 'Chat',
         phaseOwner: 'Phase 06',
@@ -55,7 +64,7 @@ export const navigationGroups: NavigationGroup[] = [
         href: '/app/agents',
         icon: 'bot',
         description: 'Agent builder',
-        availability: 'planned',
+        availability: 'available',
       },
       {
         label: 'Agent teams',
@@ -63,7 +72,7 @@ export const navigationGroups: NavigationGroup[] = [
         href: '/app/agent-teams',
         icon: 'users',
         description: 'Multi-agent teams',
-        availability: 'planned',
+        availability: 'available',
       },
       {
         label: 'Workflows',
@@ -71,7 +80,7 @@ export const navigationGroups: NavigationGroup[] = [
         href: '/app/workflows',
         icon: 'workflow',
         description: 'Workflow automation',
-        availability: 'planned',
+        availability: 'available',
       },
     ],
   },
@@ -90,21 +99,21 @@ export const navigationGroups: NavigationGroup[] = [
         phaseOwner: 'Phase 08',
         href: '/app/documents',
         icon: 'file',
-        availability: 'planned',
+        availability: 'available',
       },
       {
         label: 'Research',
         phaseOwner: 'Phase 08',
         href: '/app/research',
         icon: 'search',
-        availability: 'planned',
+        availability: 'available',
       },
       {
         label: 'Data analysis',
         phaseOwner: 'Phase 09',
         href: '/app/data',
         icon: 'scale',
-        availability: 'planned',
+        availability: 'available',
         description: 'Bounded local CSV analysis',
       },
       {
@@ -112,7 +121,7 @@ export const navigationGroups: NavigationGroup[] = [
         phaseOwner: 'Phase 15',
         href: '/app/coding',
         icon: 'code',
-        availability: 'planned',
+        availability: 'available',
       },
       {
         label: 'Creative',
@@ -120,7 +129,7 @@ export const navigationGroups: NavigationGroup[] = [
         href: '/app/creative',
         icon: 'file',
         description: 'Local text concepts, scripts and storyboards',
-        availability: 'planned',
+        availability: 'available',
       },
       {
         label: 'Media',
@@ -128,7 +137,7 @@ export const navigationGroups: NavigationGroup[] = [
         href: '/app/media',
         icon: 'file',
         description: 'Inspect bounded image, audio and video container samples',
-        availability: 'planned',
+        availability: 'available',
       },
     ],
   },
@@ -156,7 +165,7 @@ export const navigationGroups: NavigationGroup[] = [
         phaseOwner: 'Phase 10',
         href: '/app/approvals',
         icon: 'check',
-        availability: 'planned',
+        availability: 'conditional',
       },
       {
         label: 'Integrations',

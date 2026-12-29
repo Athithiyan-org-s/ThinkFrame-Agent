@@ -12,10 +12,12 @@ export default function MediaEditor({
   workspaceId,
   storage,
   transcription,
+  inference = true,
 }: {
   workspaceId: string;
   storage: boolean;
   transcription: boolean;
+  inference?: boolean;
 }) {
   const [source, setSource] = useState<{ url: string; video: boolean } | null>(
     null,
@@ -119,6 +121,7 @@ export default function MediaEditor({
         <MediaRenderPanel key={workspaceId} workspaceId={workspaceId} />
       )}
       <MediaComposer
+        inference={inference}
         key={workspaceId}
         workspaceId={workspaceId}
         publish={(file) => {
@@ -324,8 +327,10 @@ function MediaLibrary({
   movie,
   edit,
   transcription,
+  inference = true,
 }: {
   transcription: boolean;
+  inference?: boolean;
   workspaceId: string;
   movie: string;
   output: string;
