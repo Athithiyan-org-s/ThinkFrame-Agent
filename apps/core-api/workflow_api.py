@@ -15,7 +15,7 @@ from durable_worker import DurableJob
 from execution_json import decode_execution_json
 from knowledge_context import authorize_workspace
 from local_agent import SPECIALTIES
-from offline_api import Bearer, rpc
+from offline_api import Bearer, read_json_body, rpc
 from workflow_runtime import WorkflowPlan, enabled
 from neural_media import NeuralCommand, NeuralView, execute_neural
 from caption_revisions import CaptionCommand, CaptionView, execute_caption
@@ -114,27 +114,7 @@ Command = Annotated[RootResourceCommand | ProgressRequest | CaptionCommand | Cap
 
 
 async def read_workflow_command(request: Request):
-    if (len(request.headers.getlist("content-type")) != 1
-            or len(request.headers.getlist("content-encoding")) > 1
-            or request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json"
-            or request.headers.get("content-encoding", "identity").lower() != "identity"):
-        raise HTTPException(415, "Application JSON required")
-    declared = request.headers.get("content-length")
-    if len(request.headers.getlist("content-length")) > 1:
-        raise HTTPException(400, "Ambiguous workflow content length")
-    if declared is not None and (len(declared) > 10 or not declared.isdecimal() or int(declared) > 1048576):
-        raise HTTPException(413, "Workflow request exceeds its byte ceiling")
-    raw = bytearray()
-    try:
-        async with asyncio.timeout(10):
-            async for chunk in request.stream():
-                if len(raw) + len(chunk) > 1048576:
-                    raise HTTPException(413, "Workflow request exceeds its byte ceiling")
-                raw.extend(chunk)
-    except TimeoutError:
-        raise HTTPException(408, "Workflow request body timed out") from None
-    if declared is not None and int(declared) != len(raw):
-        raise HTTPException(400, "Workflow content length changed")
+    raw = await read_json_body(request, 1048576, timeout=10, media_status=415, timeout_status=408)
     try:
         value = decode_execution_json(raw)
         if not isinstance(value, dict):

@@ -10,7 +10,7 @@ from fastapi import HTTPException, Request
 from explicit_consent import ExplicitConsent
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 from durable_worker import DurableJob
-from offline_api import Bearer, rpc
+from offline_api import Bearer, read_json_body, rpc
 from local_run_contracts import enabled as local_enabled, local_database
 from workflow_runtime import WorkflowPlan, enabled
 from tool_registry import enabled as tools_enabled
@@ -195,15 +195,8 @@ def install_workflow_schedule_routes(app,credentials,authenticated_user,client):
     async def workflow_schedules(request: Request,authorization: Bearer):
         if not schedules_enabled():
             raise HTTPException(404,"NOT_FOUND")
-        if request.headers.get("content-type","").split(";",1)[0].strip().lower()!="application/json":
-            raise HTTPException(400,"JSON required")
-        data=bytearray()
+        data = await read_json_body(request, 65536)
         try:
-            async with asyncio.timeout(5):
-                async for chunk in request.stream():
-                    if len(data)+len(chunk)>65536:
-                        raise HTTPException(413,"Request too large")
-                    data.extend(chunk)
             body=COMMAND.validate_json(checked_command(data))
         except (TimeoutError,ValueError,ValidationError):
             raise HTTPException(400,"Invalid schedule command") from None
@@ -273,8 +266,9 @@ def install_workflow_schedule_routes(app,credentials,authenticated_user,client):
                         raise HTTPException(502,"Invalid triggered job")
                     return result
                 result=bind(await rpc(upstream,headers,"change_workflow_schedule",{**params,"p_revision":body.revision,"p_action":body.operation},Schedule))
-                if result.revision!=body.revision+1:
-                    raise HTTPException(502,"Invalid schedule revision")
+                target = {"pause": "paused", "resume": "active", "revoke": "revoked"}[body.operation]
+                if result.revision != body.revision + 1 or result.state != target:
+                    raise HTTPException(502,"Invalid schedule transition")
                 return result
         except (TimeoutError,httpx.HTTPError,ValueError,TypeError,KeyError):
             raise HTTPException(503,"Workflow schedules unavailable") from None

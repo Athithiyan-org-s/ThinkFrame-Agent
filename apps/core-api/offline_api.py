@@ -136,16 +136,34 @@ def bound_command_result(command, result):
     return result
 
 
-async def read_command(request: Request):
-    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
-        raise HTTPException(400, "JSON command required")
-    body = bytearray()
+async def read_json_body(request: Request, limit: int, *, timeout=5, media_status=400, timeout_status=400):
+    if (len(request.headers.getlist("content-type")) != 1
+            or len(request.headers.getlist("content-encoding")) > 1
+            or request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json"
+            or request.headers.get("content-encoding", "identity").lower() != "identity"):
+        raise HTTPException(media_status, "Application JSON required")
+    declared = request.headers.get("content-length")
+    if len(request.headers.getlist("content-length")) > 1:
+        raise HTTPException(400, "Ambiguous request content length")
+    if declared is not None and (len(declared) > 10 or not declared.isascii() or not declared.isdecimal() or int(declared) > limit):
+        raise HTTPException(413, "Request exceeds its byte ceiling")
+    raw = bytearray()
     try:
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(timeout):
             async for chunk in request.stream():
-                if len(body) + len(chunk) > MAX_COMMAND_BYTES:
-                    raise HTTPException(413, "Offline command too large")
-                body.extend(chunk)
+                if len(raw) + len(chunk) > limit:
+                    raise HTTPException(413, "Request exceeds its byte ceiling")
+                raw.extend(chunk)
+    except TimeoutError:
+        raise HTTPException(timeout_status, "Request body timed out") from None
+    if declared is not None and int(declared) != len(raw):
+        raise HTTPException(400, "Request content length changed")
+    return raw
+
+
+async def read_command(request: Request):
+    body = await read_json_body(request, MAX_COMMAND_BYTES)
+    try:
         return COMMAND.validate_json(checked_command(body))
     except (ValidationError, TimeoutError, UnicodeError, ValueError):
         # Do not reflect prompts or validation inputs.

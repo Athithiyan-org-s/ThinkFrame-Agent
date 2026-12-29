@@ -2294,14 +2294,55 @@ function schedules(){
   const minutes=field("Interval in minutes","60"),count=field("Maximum occurrences","1");
   const nodes=field("Workflow node array (JSON)","[]",true);
   const node=field("Optional local objective source node"),objective=field("Optional local objective","",true);
+  const answer=select("Process the local answer",["none","sha256","text_stats"]);
+  const branches=field("Optional ordered follow-up branches (JSON array)","",true);
+  text(page,"Use either an answer tool or up to six branches. Parent 0 is the local objective. Follow-ups count toward the eight-step limit.");
+  const workspace=space.value,owner=actor;
+  const current=()=>title.isConnected&&space.value===workspace&&owner===actor&&tab.value==="Schedules";
+  const draft=[title,kind,minutes,count,nodes,node,objective,answer,branches];
+  const snapshot=()=>JSON.stringify(draft.map(input=>input.value));
+  const review=document.createElement("section");
+  for(const input of draft)input.addEventListener("input",()=>review.replaceChildren());
   button(page,"Review local schedule",async()=>{
+    review.replaceChildren();
+    const original=snapshot();
+    const adaptive=!!objective.value.trim();
+    const answerTool=answer.value==="none"?undefined:answer.value;
+    let plan,extra;
+    try{
+      plan=JSON.parse(nodes.value);
+      if(branches.value.trim())extra=JSON.parse(branches.value);
+    }catch{
+      status.textContent="Enter valid JSON for the plan and any branches.";return;
+    }
+    if(!Array.isArray(plan)||plan.length<1||plan.length>8||!title.value.trim()||
+       !Number.isInteger(Number(count.value))||Number(count.value)<1||Number(count.value)>100||
+       (kind.value==="interval"&&(!Number.isInteger(Number(minutes.value))||Number(minutes.value)<15||Number(minutes.value)>1440))){
+      status.textContent="Enter a title, 1–8 tool steps, 1–100 occurrences and an interval of 15–1440 minutes if used.";return;
+    }
+    if((extra!==undefined&&(!Array.isArray(extra)||!extra.length||extra.length>6||answerTool||plan.length+1+extra.length>8))||
+       (answerTool&&plan.length>7)){
+      status.textContent="Choose one answer tool or a branch list within the eight-step limit.";return;
+    }
+    if(adaptive ? !plan.some(item=>item?.id===node.value&&node.value) : node.value||answerTool||extra||objective.value){
+      status.textContent="Select a source node in this plan and enter a local objective before adding follow-ups.";return;
+    }
     const request={operation:"create",id:uuid(),title:title.value,trigger_kind:kind.value,
       interval_minutes:kind.value==="interval"?Number(minutes.value):undefined,max_runs:Number(count.value),
-      plan:JSON.parse(nodes.value),objective_node:node.value||undefined,objective:objective.value||undefined,
-      objective_consent:!!objective.value,consent:true};
-    output.replaceChildren();
-    text(output,JSON.stringify(request,null,2),"pre");
-    button(output,"Authorize this local schedule",async()=>show(await call("schedules",request)));
+      plan,objective_node:node.value||undefined,objective:objective.value||undefined,
+      answer_tool:answerTool,branches:extra,objective_consent:adaptive,consent:true};
+    text(review,"Workspace "+workspace+" · "+owner);
+    text(review,JSON.stringify(request,null,2),"pre");
+    if(adaptive)text(review,"Each occurrence copies the selected output into a local objective and consumes local capacity. Follow-up jobs may keep copies.");
+    button(review,adaptive?"Authorize recurring tools and local objectives":"Authorize this local schedule",async()=>{
+      if(!current()||original!==snapshot()||!review.childElementCount)return;
+      const result=await call("schedules",request);
+      if(!current())return;
+      if(result.id!==request.id||result.workspace_id!==workspace||result.actor_id!==owner)throw Error();
+      review.replaceChildren();
+      show(result);
+    });
+    page.append(review);
   });
   async function events(id:string,before?:string){
     const result=await call("schedules",{operation:"history",id,before});

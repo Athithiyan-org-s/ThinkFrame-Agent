@@ -3422,3 +3422,5 @@ AAI-05 · S5-06 · In Progress — Public draft, schedule and submit paths rejec
 AAI-07 · S7-04 · In Progress — Prepare text statistics, SHA-256 or JSON keys for 2–8 lines before explicit submission or template save. Eight actual sandbox digests and simulated checkpoint replay matched. Python Web 42 tests and 8 ASGI checks, Chromium, TypeScript, desktop build, Android Kotlin compile, Swift parse and 5 extracted Swift cases passed.
 
 AAI-04 · S4-01 · In Progress — Bind resource receipts to worker, attempt, scope, fence and measured values. Both migration digest expressions matched isolated PostgreSQL. Eleven receipt cases, 12 worker and image checks, eight Rust operations and restored checkpoints passed.
+
+AAI-05 · S5-06 · In Progress — Desktop review binds scope, objective and optional answer tool or branches. Edits invalidate review. Core verifies action state and revision, rejects ambiguous schedule bodies. Chromium with isolated transport, desktop build, 11 ASGI cases and Core 1546 plus 34 subtests passed.
