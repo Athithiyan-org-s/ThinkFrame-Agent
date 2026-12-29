@@ -3360,3 +3360,5 @@ The private Gemini quota and health clients reject redirects, duplicate
 fields, invalid numbers and oversized replies without retrying writes.
 Graph dispatch checks the exact manifest before use. Local checks passed
 374 provider tests and 14 fixture transport cases. No live provider calls.
+
+AAI-01 · S2-02/03/05/08 · In Progress — Profile timeouts again return HTTP 502. All 23 main route tests and 15 isolated identity, membership and release checks passed.

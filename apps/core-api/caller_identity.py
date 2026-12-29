@@ -29,8 +29,6 @@ async def _read(upstream, headers, path, limit, params=None):
         if response.status_code != 200:
             raise HTTPException(503, "Authentication unavailable")
         return decode_execution_json(response.content)
-    except httpx.HTTPError:
-        raise HTTPException(503, "Authentication unavailable") from None
     except ValueError:
         raise HTTPException(502, "Invalid authentication response") from None
 
