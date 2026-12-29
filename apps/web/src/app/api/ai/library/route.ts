@@ -1,3 +1,4 @@
+import { dataProfile } from '@/lib/local-ai';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
@@ -44,6 +45,7 @@ export async function POST(request: Request) {
     return fail(400);
   try {
     const cmd = libraryCommand
+      .or(z.object({operation:z.literal('profile_csv'),workspace_id:z.string().uuid(),csv:z.string().min(1).max(16384)}).strict())
       .or(documentCommand)
       .or(boardAction)
       .or(deliveryCommand)
@@ -90,6 +92,8 @@ export async function POST(request: Request) {
           : 503,
       );
     }
+    if (cmd.operation === 'profile_csv')
+      return Response.json(dataProfile.parse(JSON.parse(await boundedText(response, 16384))), {headers});
     if (cmd.operation === 'export_document') {
       const receipt = documentCommand.extend({
         actor_id: z.string().uuid(), sha256: z.string().regex(/^[a-f0-9]{64}$/),

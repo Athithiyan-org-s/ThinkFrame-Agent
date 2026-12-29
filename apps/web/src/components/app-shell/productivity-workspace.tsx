@@ -6,7 +6,7 @@ import ProjectLibrary from './project-library';
 import type { ToolAgent, AnswerTool } from '@/lib/local-ai';
 import { AnswerGrant, ToolReceipt } from './answer-tool';
 import { useEffect, useRef, useState } from 'react';
-import { directResult, type DirectResult } from '@/lib/local-ai';
+import { dataProfile, directResult, type DirectResult } from '@/lib/local-ai';
 
 type Task = 'research' | 'coding' | 'documents' | 'data' | 'creative';
 const titles: Record<Task, string> = {
@@ -120,7 +120,7 @@ export default function ProductivityWorkspace({
       )
         throw Error();
       if (!controller.signal.aborted) {
-        setCsv(value);
+        setAnalysis(undefined); setCsv(value);
         setResult(null);
         setNotice(
           'Review the imported CSV before running the local task. No model has run.',
@@ -138,8 +138,43 @@ export default function ProductivityWorkspace({
       }
     }
   }
+  const [analysis,setAnalysis] = useState<DirectResult['data_profile']>();
+  const profile = analysis ?? result?.data_profile;
+  async function summarizeTable() {
+    if (abort.current || !csv.trim()) return;
+    const run = new AbortController();
+    abort.current = run;
+    setAnalysis(undefined);
+    setResult(null);
+    setBusy(true);
+    setNotice('Computing column statistics…');
+    try {
+      const response = await fetch('/api/ai/library', {
+        method:'POST', cache:'no-store', redirect:'error',
+        signal:AbortSignal.any([run.signal,AbortSignal.timeout(16000)]),
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({workspace_id:workspaceId,operation:'profile_csv',csv}),
+      });
+      if (response.status===422) {
+        setNotice('Check CSV quoting, unique column names, equal row widths and table limits.');
+        return;
+      }
+      if (!response.ok) throw Error();
+      const data = dataProfile.parse(await response.json());
+      if (!run.signal.aborted) {
+        setAnalysis(data);
+        setNotice('Profile computed by the private service without model inference.');
+      }
+    } catch {
+      if (!run.signal.aborted) setNotice('Column analysis unavailable. Your CSV is unchanged.');
+    } finally {
+      if (abort.current===run) {abort.current=null;setBusy(false);}
+    }
+  }
+
   async function submit() {
     if (!inference || abort.current) return;
+    setAnalysis(undefined);
     if (
       !prompt.trim() ||
       new TextEncoder().encode(prompt).length > 4000 ||
@@ -303,11 +338,14 @@ export default function ProductivityWorkspace({
                 value={csv}
                 disabled={busy}
                 onChange={(e) => {
-                  setCsv(e.target.value);
+                  setAnalysis(undefined); setCsv(e.target.value);
                   setResult(null);
                 }}
               />
             </label>
+            <button type="button" disabled={!csv.trim()} onClick={()=>void summarizeTable()}>
+              Compute statistics without a model
+            </button>
             <button
               type="button"
               disabled={!csv.trim() || Array.from(csv).length > 12000}
@@ -442,15 +480,12 @@ export default function ProductivityWorkspace({
       >
         Use artifact as task
       </button>
-      {result && (
-        <>
-          <ToolReceipt result={result} />
-          {result.data_profile && (
+          {profile && (
             <section>
               <h3>Computed CSV profile</h3>
               <p>
-                {result.data_profile.rows} rows ·{' '}
-                {result.data_profile.columns.length} columns. Numeric-only
+                {profile.rows} rows ·{' '}
+                {profile.columns.length} columns. Numeric-only
                 summaries, excluding missing and other cells.
               </p>
               <table>
@@ -472,7 +507,7 @@ export default function ProductivityWorkspace({
                   </tr>
                 </thead>
                 <tbody>
-                  {result.data_profile.columns.map((c) => (
+                  {profile.columns.map((c) => (
                     <tr key={c.name}>
                       <th scope="row">{c.name}</th>
                       <td>
@@ -480,7 +515,7 @@ export default function ProductivityWorkspace({
                         <meter
                           aria-label={`Missing cells in ${c.name}`}
                           value={c.missing}
-                          max={result.data_profile!.rows}
+                          max={profile!.rows}
                         />
                       </td>
                       <td>{c.numeric}</td>
@@ -494,6 +529,9 @@ export default function ProductivityWorkspace({
               </table>
             </section>
           )}
+      {result && (
+        <>
+          <ToolReceipt result={result} />
           <h3>Local model response</h3>
           <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
             {result.result.text}

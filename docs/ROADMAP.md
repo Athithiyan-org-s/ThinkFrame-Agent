@@ -1979,3 +1979,5 @@ Phase 20 · S2-05 · In Progress — Model selection, local streaming, response 
 Phase 20 · S2-05 · In Progress — Workspace editors reuse versioned library and objective APIs independently of inference, workflow execution and storage gates. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — Local provider streaming with admission, disconnect propagation and usage receipts on completion. Owner validation pending.
+
+Phase 09 · In Progress — Authenticated table summaries reuse the local decimal profiler and validated column contract. Owner validation pending.
