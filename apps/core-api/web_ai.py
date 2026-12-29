@@ -39,6 +39,7 @@ MODALITIES = ("text", "image", "audio", "video", "file", "embeddings", "rerank",
 FEATURES = {"media":"Private media", "creative": "Creative", "integrations": "Integrations", "research": "Research", "coding": "Coding", "documents": "Documents", "data": "Data analysis", "chat": "Chat", "compare": "Compare", "agents": "Agent Studio", "agent-teams": "Agent teams", "workflows": "Workflows", "approvals": "Approvals", "local-ai": "Local AI", "gemini-chat": "Gemini chat", "gemini-compare": "Gemini comparison", "gemini-agents": "Gemini Agent Studio", "gemini-context": "Gemini private context", "knowledge": "Knowledge and memory", "ai-settings": "Gemini connection", "activity": "Workspace activity", "usage": "Workspace usage", "team": "Workspace team", "settings": "Workspace settings"}
 FEATURES["marketplace"] = "Templates and marketplace"
 FEATURES["training"] = "Managed local training"
+FEATURES.update(projects="Projects", library="Workspace library")
 FEATURES["providers"] = "Personal providers"
 
 
@@ -583,6 +584,8 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         if not offline_available():
             if gemini_chat_enabled():
                 return redirect(workspace_path(workspace_id, 'gemini-agents'))
+            if row['role'] != 'viewer':
+                return redirect(workspace_path(workspace_id, 'library/agent'))
             return offline_notice(request, 'Agent Studio', row)
         workspace = str(workspace_id)
         path = workspace_path(workspace, 'agents')
@@ -1133,7 +1136,11 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
     async def workflows(request: Request, workspace_id: UUID):
         session, row = await access(request, workspace_id)
         if not workflows_enabled():
-            return ui(request, 'Workflows', '<p role="status">Local workflow execution is disabled.</p>', row=row)
+            content = '<p role="status">Local workflow execution is disabled.</p>'
+            if row['role'] != 'viewer':
+                content += link(workspace_path(workspace_id, 'library/workflow'), 'Edit and version workflow templates')
+                content += asset_editor(request, str(workspace_id), 'workflow')
+            return ui(request, 'Workflows', content, row=row)
         workspace = str(workspace_id)
         path = workspace_path(workspace, 'workflows')
         history = rows(await invoke(session, 'POST', '/v1/workflows',
@@ -1743,8 +1750,16 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         if task not in task_titles:
             raise HTTPException(404,'Task unavailable')
         _,row=await access(request,workspace_id)
-        if not enabled('THINKFRAME_LOCAL_INFERENCE_ENABLED') or row['role']=='viewer':
-            return ui(request,task_titles[task],'<p>Local model or writable workspace unavailable.</p>',row=row)
+        if row['role']=='viewer':
+            return ui(request,task_titles[task],'<p>A writable workspace is required.</p>',row=row)
+        library=link(workspace_path(workspace_id,'library/artifact'),'Artifacts and projects')
+        if task=='data':
+            library+=action(request, workspace_path(workspace_id,'tasks/data/profile'),
+                importer(workspace_id,'data_csv')+area('CSV with headers (250 rows, 12 columns, 16 KiB)','data_csv',16384),
+                'Compute column statistics without inference')
+        if not enabled('THINKFRAME_LOCAL_INFERENCE_ENABLED'):
+            return ui(request,task_titles[task],library+'<p>Local inference is disabled. Edit and save a private artifact below.</p>'
+                      +asset_editor(request,str(workspace_id),'artifact',studio=task),row=row)
         fields=importer(workspace_id)+area('Task or question','prompt',4000)+input_box('Maximum output tokens','max_tokens',512,kind='number',min_value=1,max_value=512)
         if task=='coding':
             fields+=('<details data-code-excerpt><summary>Repository excerpt</summary>'
@@ -1763,8 +1778,23 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
                 +'<label>Public DOI<input name="doi" maxlength="173"></label>'
                 '<label><input type="checkbox" name="lookup" value="yes">Authorize the answer agent to send only this DOI once to the selected provider. Local collaborators may read the metadata.</label>'
                 '<p>Requires operator activation. Clear private document and memory selections for public lookups.</p></fieldset>')
-        library=link(workspace_path(workspace_id,'library/artifact'),'Artifacts and projects')
         return ui(request,task_titles[task],library+'<p>Local model. No code execution, automatic publishing or stored chat history.</p>' +action(request,workspace_path(workspace_id,'tasks/'+task),fields,'Run local task'),row=row)
+
+    @app.post('/app/workspaces/{workspace_id}/tasks/data/profile')
+    async def table_summary(request: Request, workspace_id: UUID):
+        values=await read_form(request,max_bytes=96*1024)
+        if set(values)!={'data_csv'}:
+            invalid()
+        session,row=await access(request,workspace_id)
+        if row['role']=='viewer':
+            raise HTTPException(403,'Writable workspace required')
+        source=text(values['data_csv'],16384)
+        profile=record(await invoke(session,'POST','/v1/library',{
+            'workspace_id':str(workspace_id),'operation':'profile_csv','csv':source}))
+        content=table_profile_view(source,profile)
+        if len(source)<=12000:
+            content+=asset_editor(request,str(workspace_id),'artifact',studio='data',draft=source)
+        return ui(request,'Data analysis',content+link(workspace_path(workspace_id,'tasks/data'),'Analyze another table'),row=row)
 
     @app.post('/app/workspaces/{workspace_id}/tasks/{task}')
     async def productivity_submit(request: Request,workspace_id: UUID,task: str):
@@ -1882,6 +1912,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         content='<p>Choose an explicitly configured execution mode. Local and Gemini plans are separate; neither is an automatic fallback.</p>'
         if row['role']=='viewer':
             return ui(request,'Agent teams',content+'<p>A writable workspace is required to start a team.</p>',row=row)
+        content+=link(workspace_path(workspace_id,'library/agent'),'Edit team presets')
         if gemini_chat_enabled():
             content+='<h2>Gemini teams</h2><p>Each draft, review and finalization stage requires its own consent and verified-cost prerequisite.</p>'
             content+=link(workspace_path(workspace_id,'gemini-agents'),'Open saved Gemini plans')
@@ -4375,5 +4406,6 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             await auth.select_workspace_async(session, next(iter(memberships), None))
         if session.active_workspace is None:
             return ui(request, FEATURES[module], '<p>No accessible workspace.</p>' + link('/app/workspaces', 'Manage workspaces'))
-        return redirect(workspace_path(session.active_workspace, 'tasks/'+module if module in task_titles else module))
+        destination = {'projects':'library/artifact/boards','library':'library/artifact'}.get(module,module)
+        return redirect(workspace_path(session.active_workspace, 'tasks/'+module if module in task_titles else destination))
 

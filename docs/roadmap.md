@@ -1989,3 +1989,5 @@ Phase 20 · In Progress — Server-derived workspace labels distinguish editing,
 Phase 20 · In Progress — Loopback development only session recovery rechecks Supabase AAL2, verified identity and platform permissions. Production persistence unchanged. Owner validation pending.
 
 Phase 20 · In Progress — Dedicated objective and project pages expose their primary controls, with correct Agent Studio intake attribution. Owner validation pending.
+
+Phase 20 · In Progress — Python Web exposes bounded table analysis, artifact editing and versioned workflow and team presets without requiring an inference worker. Owner validation pending.
