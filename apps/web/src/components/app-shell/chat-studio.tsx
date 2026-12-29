@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { streamLocalChat } from '@/lib/local-token-stream';
 import { decrypt, encrypt, transcript } from './conversation-archive';
 import ObjectiveIntakePanel from './objective-intake-panel';
+import SavedConversations from './saved-conversations';
 import AnswerArtifact from './answer-artifact';
 import workspaceStyles from '@/app/app/[module]/workspace.module.css';
 import styles from './chat-studio.module.css';
@@ -43,7 +44,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
       setNotice('Objective intake accepts up to 2,400 characters of draft text. Remove images before continuing.');
       return;
     }
-    setHistory(false);
+    setHistory(false);setPassphrase('');
     setPlanner({text:planner?.text ?? draft,visible:true});
   }
   function editAnswer(reply:Reply) {
@@ -88,7 +89,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
   },[busy,current]);
 
   function selectThread(which:number) {
-    setIndex(which);setDraft('');setImage(undefined);setNotice('');setHistory(false);
+    setIndex(which);setPassphrase('');setDraft('');setImage(undefined);setNotice('');setHistory(false);
   }
   function start(thread:Thread = blank()) {
     setThreads(old => [...old,thread]);selectThread(threads.length);
@@ -188,6 +189,23 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
     if(controller.current===abort){controller.current=null;setBusy(false);setImage(undefined);}
   }
 
+  async function seal() {
+    if(passphrase.trim().length<16 || !current.turns.length) throw Error();
+    setBusy(true);
+    try {
+        const turns=current.turns.map(t=>({id:crypto.randomUUID(),model:t.replies[t.preferred].model,
+          prompt:t.prompt,answer:t.replies[t.preferred].answer||null}));
+        return await encrypt(transcript.parse({actor,workspace,title:current.title,turns}),passphrase);
+    } finally {setBusy(false);setPassphrase('');}
+  }
+
+  function removeThread() {
+    if(busy || !window.confirm('Remove this conversation from this page? Encrypted copies are separate.'))return;
+    const remaining=threads.filter((_,i)=>i!==index);
+    setThreads(remaining.length?remaining:[blank()]);
+    selectThread(Math.max(0,index-1));
+  }
+
   async function archive(file?:File) {
     if(passphrase.trim().length<16 || busy) return;
     setBusy(true);
@@ -197,11 +215,9 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
         if(data.workspace!==workspace || data.actor!==actor)throw Error();
         start({title:data.title||'Imported conversation',turns:data.turns.map(t=>({prompt:t.prompt,preferred:0,
           replies:[{model:t.model,answer:t.answer||'',state:'imported'}]}))});
-        setNotice('Imported text is read-only context. Copy a prompt to continue.');
+        setNotice('Opened a text copy. Previous messages are excluded from new requests.');
       } else {
-        const turns=current.turns.map(t=>({id:crypto.randomUUID(),model:t.replies[t.preferred].model,
-          prompt:t.prompt,answer:t.replies[t.preferred].answer||null}));
-        const blob=await encrypt(transcript.parse({actor,workspace,title:current.title,turns}),passphrase);
+        const blob=await seal();
         const link=document.createElement('a');link.href=URL.createObjectURL(blob);
         link.download='thinkframe-conversation.tfc';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);
         setNotice('Encrypted text archive requested. Keep the passphrase separately.');
@@ -232,18 +248,22 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
       {picker(selection,setSelection,'Select model')}{compare && picker(second,setSecond,'Second model')}
       <button disabled={busy} onClick={openPlanner}>{planner?'Resume objective':'Plan objective'}</button>
       <button disabled={busy||loading} onClick={()=>setRefresh(refresh+1)}>Refresh models</button>
-      <button disabled={busy} onClick={()=>setHistory(!history)} aria-expanded={history}>History</button>
+      <button disabled={busy} onClick={()=>{setHistory(!history);setPassphrase('');}} aria-expanded={history}>History</button>
       <button disabled={busy} onClick={()=>start()}>＋ New chat</button>
     </header>
     {history && <aside>
       <input type="search" placeholder="Search conversations" aria-label="Search conversations" value={filter} onChange={e=>setFilter(e.target.value)}/>
       {threads.map((thread,i)=>[thread.title,...thread.turns.map(t=>t.prompt)].join(' ').toLowerCase().includes(filter.toLowerCase()) &&
         <button key={i} disabled={busy} onClick={()=>selectThread(i)}>{thread.title}</button>)}
-      <p>History stays on this page. Save selected answers and prompts in an encrypted archive before leaving.</p>
+      <button disabled={busy} onClick={removeThread}>Remove current conversation</button>
+      <p>Conversations stay in this page until you leave. Save selected answers and prompts explicitly to reopen them. Attachments are included as text only. Archives support up to 100 turns, 4,000 characters per prompt and 12,000 per answer. Model usage records are retained separately.</p>
       <input type="password" placeholder="Passphrase · 16+ characters" aria-label="Archive passphrase" autoComplete="off" value={passphrase} onChange={e=>setPassphrase(e.target.value)}/>
       <button disabled={busy||passphrase.trim().length<16||!current.turns.length} onClick={()=>void archive()}>Export encrypted text</button>
       <label>Open archive <input type="file" accept=".tfc" disabled={busy||passphrase.trim().length<16}
         onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void archive(f);}}/></label>
+      <SavedConversations scope={workspace+':'+actor} busy={busy}
+        canSave={Boolean(current.turns.length)} unlocked={passphrase.trim().length>=16}
+        seal={seal} restore={archive}/>
     </aside>}
     <div className={styles.feed} ref={feed}>
       {!current.turns.length && <div className={styles.welcome}>

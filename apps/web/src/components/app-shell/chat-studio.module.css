@@ -26,3 +26,6 @@
 .tools label:focus-within{outline:2px solid currentColor}
 .tools .send,.studio button[aria-pressed=true]{background:hsl(var(--primary));color:hsl(var(--primary-foreground));margin-left:auto}
 @media(max-width:650px){.studio{height:auto;min-height:75dvh}.feed{padding:.3rem;max-height:65dvh}.tools span{display:none}.studio footer{position:sticky;bottom:0}}
+.studio aside fieldset{width:100%;min-width:0;border:1px solid hsl(var(--border));padding:.8rem;border-radius:14px}
+.studio aside fieldset div{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin-top:.5rem}
+.studio aside time{margin-right:auto}
