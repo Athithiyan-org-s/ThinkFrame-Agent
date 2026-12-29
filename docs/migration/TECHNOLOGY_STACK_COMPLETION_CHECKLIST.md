@@ -3438,3 +3438,5 @@ AAI-07 · S7-04 · In Progress — Compare 2–3 released excerpts locally with 
 Phase 20 · S7-02/S7-03 · In Progress — Android system camera thumbnail and iOS camera permission flow prepare resized PNG pixels locally. Require separate upload confirmation under the active workspace and actor. Keep file selection available on denial. Owner validation pending.
 
 Phase 20 · S2-02 · In Progress — authenticated control APIs, platform scope enforcement and packaged routes. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — authenticated BYOK envelopes, explicit routes and server-controlled destinations. Owner validation pending.

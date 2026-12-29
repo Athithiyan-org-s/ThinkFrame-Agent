@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
-import hashlib
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from worker_secret import worker_secret
 import json
 import os
 import time
@@ -41,11 +43,38 @@ def mark_provider_cooldown(provider_key: str, seconds: float = 30.0) -> None:
     _PROVIDER_COOLDOWNS[provider_key] = time.monotonic() + max(1.0, seconds)
 
 
-def unseal_secret(ciphertext: str) -> str:
-    """Decrypt a sealed BYOK credential using the configured master key."""
-    key = hashlib.sha256((os.getenv("THINKFRAME_BYOK_MASTER_KEY") or "thinkframe-local-byok-key").encode("utf-8")).digest()
-    raw = base64.urlsafe_b64decode(ciphertext.encode("ascii"))
-    return bytes(b ^ key[i % len(key)] for i, b in enumerate(raw)).decode("utf-8")
+def _cipher() -> AESGCM:
+    try:
+        value = worker_secret("THINKFRAME_BYOK_MASTER_KEY")
+        key = (bytes.fromhex(value) if len(value) == 64 else
+               base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True))
+        if len(key) != 32:
+            raise ValueError
+        return AESGCM(key)
+    except ValueError:
+        raise HTTPException(503, "BYOK encryption unavailable") from None
+
+
+def _context(owner: UUID, provider: str, credential: UUID, paid: bool) -> bytes:
+    return f"thinkframe:byok:v1:user:{owner}:{provider}:{credential}:{int(paid)}".encode()
+
+
+def seal_secret(raw: str, owner: UUID, provider: str, credential: UUID, paid: bool) -> str:
+    if not raw.isascii() or not raw.isprintable() or raw.strip() != raw:
+        raise HTTPException(422, "Invalid provider credential")
+    nonce = os.urandom(12)
+    sealed = _cipher().encrypt(nonce, raw.encode(), _context(owner, provider, credential, paid))
+    return "v1." + base64.urlsafe_b64encode(nonce + sealed).decode()
+
+
+def unseal_secret(ciphertext: str, owner: UUID, provider: str, credential: UUID, paid: bool) -> str:
+    if not ciphertext.startswith("v1."):
+        raise HTTPException(409, "Re-enter the provider credential to enable secure storage")
+    try:
+        data = base64.b64decode(ciphertext[3:], altchars=b"-_", validate=True)
+        return _cipher().decrypt(data[:12], data[12:], _context(owner, provider, credential, paid)).decode()
+    except (ValueError, InvalidTag):
+        raise HTTPException(503, "Provider credential unavailable") from None
 
 
 def estimate_request_cost_usd(provider_key: str, prompt_chars: int, max_tokens: int) -> float:
@@ -64,12 +93,12 @@ async def _load_user_byok_key(user_id: UUID, provider_key: str) -> tuple[str | N
     try:
         row = await conn.fetchrow(
             """
-            select secret_ciphertext, is_paid
+            select id, secret_ciphertext, is_paid
             from private.provider_byok_credentials
-            where owner_user_id = $1
+            where scope_type = 'user' and owner_user_id = $1
               and provider_key = $2
               and revoked_at is null
-            order by created_at desc
+            order by created_at desc, id desc
             limit 1
             """,
             user_id,
@@ -79,7 +108,7 @@ async def _load_user_byok_key(user_id: UUID, provider_key: str) -> tuple[str | N
         await conn.close()
     if not row:
         return None, False
-    return unseal_secret(str(row["secret_ciphertext"])), bool(row["is_paid"])
+    return unseal_secret(row["secret_ciphertext"], user_id, provider_key, row["id"], row["is_paid"]), bool(row["is_paid"])
 
 
 async def _authorize_if_paid(user_id: UUID, provider_key: str, is_paid: bool, est_cost: float) -> None:
@@ -157,7 +186,7 @@ async def discover_available_models(user_id: UUID) -> list[dict[str, Any]]:
     conn = await _db_conn()
     try:
         byok = await conn.fetch(
-            "select distinct provider_key, is_paid from private.provider_byok_credentials where owner_user_id = $1 and revoked_at is null",
+            "select distinct provider_key, is_paid from private.provider_byok_credentials where scope_type = 'user' and owner_user_id = $1 and revoked_at is null",
             user_id,
         )
     finally:
@@ -197,6 +226,8 @@ async def execute_provider_chat(
     tools: list[dict[str, Any]] | None = None,
     attachments: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
+    if custom_base_url:
+        raise HTTPException(400, "Credential destinations cannot be overridden")
     if is_provider_in_cooldown(provider_key):
         raise HTTPException(429, f"Provider {provider_key} is in cooldown")
     prompt_chars = sum(len(str(m.get("content", ""))) for m in messages)
@@ -239,7 +270,10 @@ async def execute_provider_chat(
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(60.0), follow_redirects=False, trust_env=False) as client:
         if provider_key in {"openai", "openrouter", "compatible"}:
-            base = (custom_base_url or ("https://openrouter.ai/api/v1" if provider_key == "openrouter" else "https://api.openai.com/v1")).rstrip("/")
+            base = {"openrouter": "https://openrouter.ai/api/v1", "openai": "https://api.openai.com/v1",
+                    "compatible": os.getenv("THINKFRAME_COMPATIBLE_BASE_URL", "")}[provider_key].rstrip("/")
+            if not base.startswith("https://"):
+                raise HTTPException(503, "Provider destination unavailable")
             try:
                 resolve_and_pin_url(base)
             except SSRFBlockedError as exc:
@@ -342,57 +376,13 @@ async def execute_with_policy_routing(
     tools: list[dict[str, Any]] | None = None,
     attachments: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Route chat through free/local defaults first, with optional explicitly authorized paid fallback."""
-    conn = await _db_conn()
-    try:
-        pol = await conn.fetchrow(
-            "select * from private.provider_routing_policies where scope_type = 'user' and scope_id = $1",
-            str(user_id),
-        )
-        if not pol:
-            pol = await conn.fetchrow(
-                "select * from private.provider_routing_policies where scope_type = 'platform' and scope_id = 'global'"
-            )
-    finally:
-        await conn.close()
-
-    candidates: list[tuple[str, str]] = []
-    if preferred_provider and preferred_model:
-        candidates.append((preferred_provider, preferred_model))
-    local_models = [f["filename"] for f in _scan_gguf_files() if not f["is_mmproj"]]
-    if local_models:
-        candidates.append(("local_llama_cpp", local_models[0]))
-    candidates.append(("gemini_free", "gemini-2.5-flash"))
-
-    if pol and pol["allow_fallback_to_paid"] and pol["paid_enabled"] and pol["explicit_consent_at"] is not None:
-        for pk, mid in (("openai", "gpt-4o-mini"), ("anthropic", "claude-3-5-haiku-latest"), ("gemini", "gemini-2.5-pro")):
-            if pk in (pol["allowed_providers"] or []):
-                candidates.append((pk, mid))
-
-    last_err: Exception | None = None
-    seen: set[tuple[str, str]] = set()
-    for pk, mid in candidates:
-        if (pk, mid) in seen or is_provider_in_cooldown(pk):
-            continue
-        seen.add((pk, mid))
-        try:
-            return await execute_provider_chat(
-                user_id=user_id,
-                workspace_id=workspace_id,
-                provider_key=pk,
-                model_id=mid,
-                messages=messages,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                tools=tools,
-                attachments=attachments,
-            )
-        except HTTPException as exc:
-            last_err = exc
-            continue
-    if isinstance(last_err, HTTPException):
-        raise last_err
-    raise HTTPException(503, "No available provider succeeded under current routing policy")
+    if preferred_provider and preferred_provider != "local_llama_cpp" and not preferred_model:
+        raise HTTPException(422, "Select an explicit provider model")
+    return await execute_provider_chat(
+        user_id=user_id, workspace_id=workspace_id, messages=messages,
+        provider_key=preferred_provider or "local_llama_cpp", model_id=preferred_model or "local",
+        max_tokens=max_tokens, temperature=temperature, tools=tools, attachments=attachments,
+    )
 
 
 async def stream_provider_chat(

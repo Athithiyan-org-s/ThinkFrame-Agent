@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
 import os
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import asyncpg
 from fastapi import APIRouter, FastAPI, Depends, HTTPException
@@ -15,14 +13,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from admin_control_api import _db_conn
-from provider_execution import discover_available_models, execute_provider_chat, execute_with_policy_routing, stream_provider_chat
-
-
-def _seal_secret(raw: str) -> tuple[str, str]:
-    key = hashlib.sha256((os.getenv("THINKFRAME_BYOK_MASTER_KEY") or "thinkframe-local-byok-key").encode("utf-8")).digest()
-    data = raw.encode("utf-8")
-    xored = bytes(b ^ key[i % len(key)] for i, b in enumerate(data))
-    return base64.urlsafe_b64encode(xored).decode("ascii"), raw[-4:] if len(raw) >= 4 else "****"
+from provider_execution import seal_secret, discover_available_models, execute_provider_chat, execute_with_policy_routing, stream_provider_chat
 
 
 class UserProviderPolicyRequest(BaseModel):
@@ -137,7 +128,8 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
         try:
             rows = await conn.fetch(
                 """
-                select id, provider_key, label, secret_last4, is_paid, revoked_at, created_at
+                select id, provider_key, label, secret_last4, is_paid, revoked_at, created_at,
+                       secret_ciphertext not like 'v1.%' as requires_reentry
                 from private.provider_byok_credentials
                 where scope_type = 'user' and owner_user_id = $1 and revoked_at is null
                 order by created_at desc
@@ -150,22 +142,24 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
 
     @router.post("/byok")
     async def create_user_byok(body: UserByokCreateRequest, uid: UUID = Depends(identity)):
-        ciphertext, last4 = _seal_secret(body.api_key)
+        credential_id = uuid4()
+        ciphertext = seal_secret(body.api_key, uid, body.provider_key, credential_id, body.is_paid)
         conn = await _db_conn()
         try:
             row = await conn.fetchrow(
                 """
                 insert into private.provider_byok_credentials
-                  (scope_type, owner_user_id, provider_key, label, secret_ciphertext, secret_last4, is_paid)
-                values ('user', $1, $2, $3, $4, $5, $6)
+                  (scope_type, owner_user_id, provider_key, label, secret_ciphertext, secret_last4, is_paid, id)
+                values ('user', $1, $2, $3, $4, $5, $6, $7)
                 returning id, provider_key, label, secret_last4, is_paid, created_at
                 """,
                 uid,
                 body.provider_key,
                 body.label,
                 ciphertext,
-                last4,
+                body.api_key[-4:],
                 body.is_paid,
+                credential_id,
             )
         finally:
             await conn.close()
