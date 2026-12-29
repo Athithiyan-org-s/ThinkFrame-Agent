@@ -27,7 +27,10 @@ services:
     image: redis:7.4.7-alpine
     user: "65532:65532"
     network_mode: none
-    command: ["redis-server", "--port", "0", "--unixsocket", "/run/thinkframe/redis/redis.sock", "--unixsocketperm", "600", "--save", "", "--appendonly", "no", "--maxmemory", "16mb", "--maxmemory-policy", "allkeys-lru"]
+    command: ["redis-server", "--port", "0", "--unixsocket", "/run/thinkframe/redis/redis.sock", "--unixsocketperm", "600", "--save", "", "--appendonly", "no", "--maxmemory", "16mb", "--maxmemory-policy", "allkeys-lru",
+      "--user", "default", "reset", "on", "nopass", "+ping", "+client|setinfo", "+multi", "+exec", "+discard",
+      "(~thinkframe:${THINKFRAME_REDIS_NAMESPACE:-local}:job-wakeup:v1 +lpush +ltrim +expire +blpop)",
+      "(~thinkframe:${THINKFRAME_REDIS_NAMESPACE:-local}:display-health:v1:* +getrange +set)"]
     volumes:
       - ${THINKFRAME_REDIS_SOCKET_DIR:-./.local-runtime/redis}:/run/thinkframe/redis
     read_only: true

@@ -1865,3 +1865,5 @@ Graph dispatch checks the exact manifest before use. Local checks passed
 AAI-01 · S2-02/03/05/08 · In Progress — Profile timeouts again return HTTP 502. All 23 main route tests and 15 isolated identity, membership and release checks passed.
 
 AAI-01 · S3-02/04 · In Progress — 1,546 Core tests and 34 subtests passed. Local gateway checks passed 11 JSON cases, five pre-dispatch denials and five mTLS exchanges. The Go race suite still has one conflicting expectation for duplicate objective operations (403 instead of 200).
+
+AAI-05 · S4-04/06 · In Progress — Redis 7.4.7 socket checks passed scoped command denials, transactional wake and consume, workspace separation, refresh, expiry and malformed entry fallback. GETRANGE limits display reads to 49 bytes. Compose config and local HCL parsing passed.

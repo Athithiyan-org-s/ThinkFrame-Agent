@@ -149,7 +149,8 @@ async def display_health(origin, workspace, probe, *, fresh=False):
     if key and not fresh:
         try:
             async with asyncio.timeout(0.15), _connection() as client:
-                value = await client.get(key)
+                # Read one extra byte to detect oversized entries without fetching them.
+                value = await client.getrange(key, 0, 48)
                 if isinstance(value,bytes) and len(value)<=48:
                     status,stamp = value.decode("ascii").split(":")
                     if status in ("ready","unavailable") and re.fullmatch(r"[0-9]{13}",stamp):

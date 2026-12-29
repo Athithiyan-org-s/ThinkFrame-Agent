@@ -132,7 +132,10 @@ locals {
     for name, service in {
       redis = {
         network = "none"
-        command = ["redis-server", "--port", "0", "--unixsocket", "/run/thinkframe/redis/redis.sock", "--unixsocketperm", "600", "--save", "", "--appendonly", "no", "--maxmemory", "16mb", "--maxmemory-policy", "allkeys-lru"]
+        command = ["redis-server", "--port", "0", "--unixsocket", "/run/thinkframe/redis/redis.sock", "--unixsocketperm", "600", "--save", "", "--appendonly", "no", "--maxmemory", "16mb", "--maxmemory-policy", "allkeys-lru",
+          "--user", "default", "reset", "on", "nopass", "+ping", "+client|setinfo", "+multi", "+exec", "+discard",
+          "(~thinkframe:${var.environment}:job-wakeup:v1 +lpush +ltrim +expire +blpop)",
+          "(~thinkframe:${var.environment}:display-health:v1:* +getrange +set)"]
         env     = {}
         mounts  = [{ source = var.redis_socket_dir, target = "/run/thinkframe/redis", ro = false }]
         memory  = 64
