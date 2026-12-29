@@ -3390,3 +3390,5 @@ AAI-06/08 · S5-07 · In Progress — Python Web forwards confirmed erasure cons
 AAI-06/08 · S5-07/S7-01/04 · In Progress — Desktop uses Core reservations and caller-authorized Storage paths for bounded private transfers. Added explicit upload, deletion, local speech and transcript controls. Windows-target Cargo check, TypeScript/Vite, eight loopback Rust cases and isolated Chromium UI checks passed. Live service and OS execution remain pending.
 
 AAI-05 · S6-02 · In Progress — Core rejects duplicate fields, invalid Unicode, nonfinite numbers, partial responses, boolean choice indices and inconsistent token totals. Fourteen loopback checks passed across streaming and synchronous execution.
+
+AAI-07 · S7-03 · In Progress — Android validates private media receipts, lengths and expiry before release. Full Kotlin Compose source compilation passed against API 35 framework classes and six Kotlin wire checks passed. APK and device verification remain open.

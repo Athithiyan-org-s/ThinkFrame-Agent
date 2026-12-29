@@ -24,7 +24,7 @@ import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
 
 // Check before JSONObject can overwrite duplicate fields or coerce invalid input.
-private fun checkedJson(text: String): String {
+internal fun checkedJson(text: String): String {
     fun string(value: String): String {
         value.encodeToByteArray(throwOnInvalidSequence = true)
         return value
@@ -1468,7 +1468,8 @@ class NativeApi(context: Context) {
             if(action=="delete"){
                 val reply=request(endpoint(BuildConfig.SUPABASE_ORIGIN,base+"thinkframe-media"),"DELETE",bearer,publicKey(),
                     JSONObject().put("prefixes",JSONArray().put(path)))
-                require(JSONArray(reply).length()==1)
+                val removed=JSONArray(reply)
+                require(removed.length()==1 && removed.getJSONObject(0).opt("name")==path)
                 return@withLock ByteArray(0)
             }
             val reading=action=="download"
@@ -1488,8 +1489,17 @@ class NativeApi(context: Context) {
                     conn.setFixedLengthStreamingMode(upload.size)
                     conn.outputStream.use{it.write(upload)}
                 }
-                require(conn.responseCode in 200..299&&(!reading||conn.contentType?.substringBefore(';')==mime))
-                conn.inputStream.use{readMedia(it,if(reading)33554432 else 8192)}
+                require(conn.responseCode in 200..299 && (!reading || conn.responseCode==200))
+                require(conn.contentType?.substringBefore(';')==(if(reading)mime else "application/json"))
+                require(conn.contentEncoding==null || conn.contentEncoding.equals("identity",ignoreCase=true))
+                require(conn.getHeaderField("Content-Range")==null)
+                val bytes=conn.inputStream.use{readMedia(it,if(reading)33554432 else 8192)}
+                require(conn.contentLengthLong<0 || conn.contentLengthLong==bytes.size.toLong())
+                if(!reading){
+                    val receipt=JSONObject(checkedJson(bytes.decodeToString(throwOnInvalidSequence=true)))
+                    require(receipt.opt("Key")=="thinkframe-media/"+path)
+                }
+                bytes
             }finally{conn.disconnect()}
         }
     }

@@ -89,7 +89,7 @@ fun PrivateMedia(api:NativeApi,workspace:String,back:()->Unit){
                 var target=id
                 if(action=="submit"){
                     require(pendingRender==null&&reviewed!=null&&reviewed.toByteArray().size<=8192)
-                    val parsed=JSONObject(reviewed)
+                    val parsed=JSONObject(checkedJson(reviewed))
                     target=UUID.randomUUID().toString();pendingRender=target
                     cmd.put("design",parsed)
                 }
@@ -103,13 +103,14 @@ fun PrivateMedia(api:NativeApi,workspace:String,back:()->Unit){
                     require(seen.add(key)&&row.getString("workspace_id")==workspace&&row.getString("actor_id")==user)
                     require(row.getString("mime") in listOf("image/bmp","audio/wav")&&row.getString("state") in listOf("queued","running","succeeded","failed","cancelled","reconciliation_required"))
                     require(row.isNull("artifact")||(action=="read"&&row.getString("state")=="succeeded"))
-                    row.getString("expires_at");row
+                    require(java.time.Instant.parse(row.getString("expires_at")).isAfter(java.time.Instant.now()));row
                 }
                 if(action=="submit"||action=="read")require(list.size==1&&list.single().getString("id")==target)
+                if(action=="erase")require(list.none{it.getString("id")==target})
                 if(action=="read"){
                     val row=list.single()
                     val artifact=row.getJSONObject("artifact")
-                    val hex=artifact.getString("hex");val size=artifact.getInt("bytes")
+                    val hex=artifact.get("hex") as String;val size=artifact.get("bytes") as Int
                     require(size in 44..16502&&hex.length==size*2&&hex.matches(Regex("[a-f0-9]+"))&&artifact.getString("mime")==row.getString("mime"))
                     val bytes=hex.chunked(2).map{it.toInt(16).toByte()}.toByteArray()
                     val digest=MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){"%02x".format(it.toInt() and 255)}
