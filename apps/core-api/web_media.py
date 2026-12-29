@@ -807,6 +807,8 @@ def install_media(app, *, invoke, access, ui, action, hidden, read_form, redirec
             raise HTTPException(429,"Transfer capacity reached")
         async with transfers, asyncio.timeout(55):
             data = await get_file(storage, session, key)
+            if not any(item["path"] == key for item in await call(session, workspace, "media_list")):
+                raise HTTPException(404, "Private file not found")
         return Response(data,media_type="application/octet-stream",headers={
             "X-Content-Type-Options":"nosniff","Cache-Control":"private, no-store",
             "Content-Security-Policy":"default-src 'none'; sandbox",

@@ -3378,3 +3378,5 @@ AAI-07 · S5-07/S7-01 · In Progress — Desktop now supports reviewed submissio
 AAI-07 · S4-01/02/S5-07/S8-01 · In Progress — Rust release image started offline as UID 65532 with a mode 0600 socket. Four Rust tests and Clippy passed. Sixteen real renders matched, sixteen altered receipts and a missing input digest were refused. All 18 evidence tests passed after allowing omitted BI_RGB size. Local replay reconciled 396 migrations and passed eight render lifecycle cases.
 
 AAI-07 · S5-07/S7-01 · In Progress — Next.js rejects ambiguous designs, stale or mismatched responses and altered download bytes. Desktop accepts the standard optional BI_RGB size. Web TypeScript and desktop production frontend builds passed. Web tests passed 402 with 16 skipped. Chromium desktop fixture checks passed.
+
+AAI-07 · S2-02/S5-04/S7-04 · In Progress — Core and Python Web recheck private file availability after download. Ambiguous Storage receipts and partial binary responses fail closed. Passed 17 account and invitation tests, 12 transport checks and four ASGI cases including revoked membership and removed files.

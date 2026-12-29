@@ -5,7 +5,6 @@ paths and RPC names are selected by server code; Supabase RLS and the
 avatar lifecycle ledger remain the authorization boundary.
 """
 
-import json
 import re
 from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, urlsplit
@@ -13,6 +12,8 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import HTTPException, Request
+
+from execution_json import decode_execution_json
 
 INVITE_ROLES = ("admin", "manager", "member", "viewer")
 MAX_IMAGE = 2 * 1024 * 1024
@@ -69,7 +70,7 @@ class AccountData:
 
     async def call(self, session, method, path, *, params=None, body=None, content=None, extra_headers=None, binary=False, limit=256*1024):
         origin, key = self.connection()
-        headers = {'apikey': key, 'Authorization': 'Bearer ' + session.access, **(extra_headers or {})}
+        headers = {'apikey': key, 'Accept-Encoding': 'identity', 'Authorization': 'Bearer ' + session.access, **(extra_headers or {})}
         try:
             async with httpx.AsyncClient(base_url=origin, transport=self.transport, timeout=10, follow_redirects=False, trust_env=False) as client:
                 async with client.stream(method, path, params=params, headers=headers, json=body, content=content) as response:
@@ -84,7 +85,7 @@ class AccountData:
                                     raw_error.extend(chunk)
                                 else:
                                     try:
-                                        parsed = json.loads(raw_error)
+                                        parsed = decode_execution_json(raw_error)
                                         if isinstance(parsed, dict):
                                             code = parsed.get('code') if parsed.get('code') == 'PT409' else None
                                             message = parsed.get('message')
@@ -93,12 +94,17 @@ class AccountData:
                                         pass
                             raise AccountRejected(response.status_code, code, cooldown)
                         error(503, 'Account request could not be confirmed. Reload before retrying.')
+                    if binary and (response.status_code != 200 or "content-range" in response.headers
+                                   or response.headers.get("content-encoding", "identity").lower() != "identity"):
+                        error(502, "Incomplete private file")
                     raw = bytearray()
                     async for chunk in response.aiter_bytes():
-                        raw.extend(chunk)
-                        if len(raw) > limit:
+                        if len(raw) + len(chunk) > limit:
                             error(502, 'Account response too large')
-            return bytes(raw) if binary else json.loads(raw) if raw else None
+                        raw.extend(chunk)
+                    if binary and (not raw or response.headers.get("content-length", str(len(raw))) != str(len(raw))):
+                        error(502, "Incomplete private file")
+            return bytes(raw) if binary else decode_execution_json(raw) if raw else None
         except (httpx.HTTPError, ValueError, UnicodeError, RecursionError):
             error(503, 'Account request could not be confirmed. Reload before retrying.')
 

@@ -35,5 +35,5 @@ async def get_file(storage, session, path):
 
 async def remove_file(storage, session, path):
     rows = await storage.call(session, "DELETE", "/storage/v1/object/" + BUCKET, body={"prefixes": [path]})
-    if not isinstance(rows, list) or len(rows) != 1 or rows[0].get("name") != path:
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict) or rows[0].get("name") != path:
         raise HTTPException(502, "Deletion could not be confirmed")

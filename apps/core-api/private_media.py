@@ -100,9 +100,13 @@ def install_private_media(app, credentials, authenticated_user, client, transpor
                     await remove_file(storage, caller, path)
                     return Response(status_code=204)
                 data = await get_file(storage, caller, path)
+                # Recheck membership and retention after the potentially long transfer.
+                current = await media_library(MediaList(operation="media_list", workspace_id=workspace_id), upstream, headers, actor)
+                if not any(item.path == path for item in current):
+                    raise HTTPException(404, "File unavailable")
                 extension = path.rsplit(".", 1)[1]
                 mime = next(mime for mime, ext in TYPES.items() if ext == extension)
-                return Response(data, media_type=mime, headers={"Content-Disposition": "attachment",
+                return Response(data, media_type=mime, headers={"Content-Disposition": "attachment", "Cache-Control": "private, no-store",
                                 "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox"})
         except (binascii.Error, UnicodeError, ValidationError):
             raise HTTPException(400, "Invalid media request") from None
