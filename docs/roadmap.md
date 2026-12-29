@@ -1853,3 +1853,11 @@ Knowledge and administration verify the exact active caller, workspace
 and allowed role. All shared RPC results reject ambiguous JSON fields.
 Local checks passed 87 cases, five subtests and 15 identity, membership
 and release probes using isolated fixtures.
+
+### PR #90 · Keep uncertain provider decisions closed
+
+In Progress · S2-04–06, S8-06 · AAI-06/07/09.
+The private Gemini quota and health clients reject redirects, duplicate
+fields, invalid numbers and oversized replies without retrying writes.
+Graph dispatch checks the exact manifest before use. Local checks passed
+374 provider tests and 14 fixture transport cases. No live provider calls.

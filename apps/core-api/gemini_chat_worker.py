@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from durable_worker import WorkerUnavailable, SourceRevoked, DurableWorker, JobCommitted, JobFailure, JobOutcomeUnknown, WorkerRPC, WorkerStore
 from gemini_chat_contracts import Context, caller_allowed, enabled, read_profile, profile_for
 from gemini_live_worker import _configuration, dispatch
+from execution_json import decode_execution_json
 from gemini_runtime import _live_scope
 from gemini_objective import GRAPH_CALL, root_request
 from graph_model_contracts import GeminiGraphAuthorization, read_graph_model_contract
@@ -98,7 +99,7 @@ def make_handler(rpc,store,worker_id):
         if graph_authorization is not None:
             try:
                 graph_authorization.require_request(request,token_ceiling)
-                manifest=json.loads(context.prompt)
+                manifest=decode_execution_json(context.prompt)
                 if (not isinstance(manifest,dict) or manifest.get("intake")!=GRAPH_CALL
                         or (context.prompt,context.max_output)!=root_request(
                             job.id,manifest["task"],manifest["maximum"],adaptive=GRAPH_CALL,

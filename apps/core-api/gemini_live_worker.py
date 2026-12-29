@@ -1,6 +1,6 @@
 """Concrete, private quota RPC adapter for the Gemini dispatch worker."""
 import base64
-import json
+from execution_json import decode_execution_json
 import os
 from worker_secret import worker_secret
 import re
@@ -31,7 +31,7 @@ def _configuration():
                 or not re.fullmatch(r"[A-Za-z0-9_.-]{1,8192}", key)):
             raise ValueError
         _, payload, _ = key.split(".")
-        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        claims = decode_execution_json(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
         if not isinstance(claims, dict) or claims.get("role") != "service_role":
             raise ValueError
     except Exception:
@@ -46,15 +46,10 @@ class GeminiQuotaRPC:
     async def call(self, name: str, parameters: dict[str, object]) -> str:
         if name not in _NAMES:
             raise RuntimeErrorCode("INVALID_REQUEST")
-        async with self._client.stream("POST", "/rest/v1/rpc/" + name, json=parameters) as response:
-            if response.status_code != 200:
-                raise RuntimeErrorCode("QUOTA_OUTCOME_UNKNOWN")
-            raw = bytearray()
-            async for chunk in response.aiter_bytes():
-                if len(raw) + len(chunk) > 1024:
-                    raise RuntimeErrorCode("QUOTA_OUTCOME_UNKNOWN")
-                raw.extend(chunk)
-        result = json.loads(raw)
+        try:
+            result = await _receipt(self._client, name, parameters, 1024)
+        except (ValueError, httpx.HTTPError, TimeoutError):
+            raise RuntimeErrorCode("QUOTA_OUTCOME_UNKNOWN") from None
         if type(result) is not str or not re.fullmatch(r"[A-Z_]{1,80}", result):
             raise RuntimeErrorCode("QUOTA_OUTCOME_UNKNOWN")
         return result
@@ -70,18 +65,23 @@ class GeminiHealthRPC:
     async def call(self, name: str, parameters: dict[str, object]) -> object:
         if name not in self._names:
             raise RuntimeErrorCode("INVALID_REQUEST")
-        async with self._client.stream("POST", "/rest/v1/rpc/" + name, json=parameters) as response:
-            if response.status_code != 200:
-                raise RuntimeErrorCode("HEALTH_UNAVAILABLE")
-            raw = bytearray()
-            async for chunk in response.aiter_bytes():
-                if len(raw) + len(chunk) > 16 * 1024:
-                    raise RuntimeErrorCode("HEALTH_UNAVAILABLE")
-                raw.extend(chunk)
         try:
-            return json.loads(raw)
-        except (ValueError, UnicodeError, RecursionError):
+            return await _receipt(self._client, name, parameters, 16 * 1024)
+        except (ValueError, httpx.HTTPError, TimeoutError):
             raise RuntimeErrorCode("HEALTH_UNAVAILABLE") from None
+
+
+async def _receipt(client, name, parameters, limit):
+    """One service-only request. An uncertain write is never automatically replayed."""
+    async with client.stream("POST", "/rest/v1/rpc/" + name, json=parameters, follow_redirects=False) as response:
+        if response.status_code != 200:
+            raise ValueError
+        raw = bytearray()
+        async for chunk in response.aiter_bytes():
+            if len(raw) + len(chunk) > limit:
+                raise ValueError
+            raw.extend(chunk)
+    return decode_execution_json(raw)
 
 
 def _health_event(result):
