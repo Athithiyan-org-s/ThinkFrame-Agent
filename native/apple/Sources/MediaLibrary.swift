@@ -202,15 +202,21 @@ struct MediaLibrary:View {
                 var target=job
                 if action=="submit"{
                     guard pendingRender==nil,let reviewed,reviewed.utf8.count<=8192,
-                          let parsed=try JSONSerialization.jsonObject(with:Data(reviewed.utf8)) as? [String:Any] else{throw APIError.invalidResponse}
+                          let parsed=try JSONSerialization.jsonObject(with:checkedJSON(Data(reviewed.utf8))) as? [String:Any] else{throw APIError.invalidResponse}
                     target=UUID();pendingRender=target;command["design"]=parsed
                 }
                 if let target{command["id"]=target.uuidString.lowercased()}
                 let data=try await api.templateCommand(workspace,user,"workflow",command)
                 let list=try JSONDecoder().decode([Render].self,from:data)
+                let precise=ISO8601DateFormatter()
+                precise.formatOptions=[.withInternetDateTime,.withFractionalSeconds]
+                let seconds=ISO8601DateFormatter()
+                let now=Date()
+                guard action != "erase" || !list.contains(where:{$0.id==target}) else{throw APIError.invalidResponse}
                 guard list.count<=20,Set(list.map{$0.id}).count==list.count,list.allSatisfy({row in
                     row.workspace_id==workspace && row.actor_id==user &&
                     ["queued","running","succeeded","failed","cancelled","reconciliation_required"].contains(row.state) &&
+                    (precise.date(from:row.expires_at) ?? seconds.date(from:row.expires_at) ?? .distantPast)>now &&
                     ["image/bmp","audio/wav"].contains(row.mime) &&
                     (row.artifact==nil || (action=="read" && row.state=="succeeded" && row.artifact?.mime==row.mime))
                 }) else{throw APIError.invalidResponse}

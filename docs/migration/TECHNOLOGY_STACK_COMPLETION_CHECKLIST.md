@@ -3380,3 +3380,5 @@ AAI-07 · S4-01/02/S5-07/S8-01 · In Progress — Rust release image started off
 AAI-07 · S5-07/S7-01 · In Progress — Next.js rejects ambiguous designs, stale or mismatched responses and altered download bytes. Desktop accepts the standard optional BI_RGB size. Web TypeScript and desktop production frontend builds passed. Web tests passed 402 with 16 skipped. Chromium desktop fixture checks passed.
 
 AAI-07 · S2-02/S5-04/S7-04 · In Progress — Core and Python Web recheck private file availability after download. Ambiguous Storage receipts and partial binary responses fail closed. Passed 17 account and invitation tests, 12 transport checks and four ASGI cases including revoked membership and removed files.
+
+AAI-06/07 · S7-02/04 · In Progress — Apple transfers reject mismatched object keys, session changes and incomplete files. Render review rejects duplicate fields and expired artifacts. Swift parsed all sources, type-checked the transfer method with an isolated transport shim and passed five JSON checks. Apple SDK execution is pending.
