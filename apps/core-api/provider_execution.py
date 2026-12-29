@@ -15,19 +15,13 @@ from uuid import UUID
 import httpx
 from fastapi import HTTPException
 
-from admin_control_api import _db_conn, _scan_gguf_files
+from admin_control_api import _db_conn
 from admin_ssrf import SSRFBlockedError, resolve_and_pin_url
 
 
-_COST_PER_1K_TOKENS_USD: dict[str, tuple[float, float]] = {
-    "local_llama_cpp": (0.0, 0.0),
-    "gemini_free": (0.0, 0.0),
-    "openai": (0.0015, 0.0060),
-    "anthropic": (0.0030, 0.0150),
-    "gemini": (0.00035, 0.00105),
-    "openrouter": (0.0010, 0.0030),
-    "compatible": (0.0010, 0.0030),
-}
+import re
+from provider_budget import reserve, settle, tariff, workspace_org
+
 _PROVIDER_COOLDOWNS: dict[str, float] = {}
 
 
@@ -77,17 +71,6 @@ def unseal_secret(ciphertext: str, owner: UUID, provider: str, credential: UUID,
         raise HTTPException(503, "Provider credential unavailable") from None
 
 
-def estimate_request_cost_usd(provider_key: str, prompt_chars: int, max_tokens: int) -> float:
-    in_rate, out_rate = _COST_PER_1K_TOKENS_USD.get(provider_key, (0.002, 0.006))
-    est_in_tokens = max(1, prompt_chars // 4)
-    return round((est_in_tokens / 1000.0) * in_rate + (max_tokens / 1000.0) * out_rate, 6)
-
-
-def compute_actual_cost_usd(provider_key: str, input_tokens: int, output_tokens: int) -> float:
-    in_rate, out_rate = _COST_PER_1K_TOKENS_USD.get(provider_key, (0.002, 0.006))
-    return round((input_tokens / 1000.0) * in_rate + (output_tokens / 1000.0) * out_rate, 6)
-
-
 async def _load_user_byok_key(user_id: UUID, provider_key: str) -> tuple[str | None, bool]:
     conn = await _db_conn()
     try:
@@ -111,24 +94,6 @@ async def _load_user_byok_key(user_id: UUID, provider_key: str) -> tuple[str | N
     return unseal_secret(row["secret_ciphertext"], user_id, provider_key, row["id"], row["is_paid"]), bool(row["is_paid"])
 
 
-async def _authorize_if_paid(user_id: UUID, provider_key: str, is_paid: bool, est_cost: float) -> None:
-    if not is_paid and provider_key in {"local_llama_cpp", "gemini_free"}:
-        return
-    conn = await _db_conn()
-    try:
-        raw = await conn.fetchval(
-            "select public.authorize_paid_provider_execution($1, $2, $3)",
-            user_id,
-            provider_key,
-            est_cost,
-        )
-    finally:
-        await conn.close()
-    result = json.loads(raw) if isinstance(raw, str) else (raw or {})
-    if not result.get("authorized"):
-        raise HTTPException(402, result.get("reason") or "Paid provider execution not authorized")
-
-
 async def _record_usage_receipt(
     *,
     user_id: UUID,
@@ -139,7 +104,7 @@ async def _record_usage_receipt(
     input_tokens: int,
     output_tokens: int,
 ) -> float:
-    actual_cost = compute_actual_cost_usd(provider_key, input_tokens, output_tokens) if is_paid else 0.0
+    actual_cost = 0.0
     conn = await _db_conn()
     try:
         await conn.execute(
@@ -163,26 +128,15 @@ async def _record_usage_receipt(
 
 
 async def discover_available_models(user_id: UUID) -> list[dict[str, Any]]:
-    models: list[dict[str, Any]] = []
-    for f in _scan_gguf_files():
-        if not f["is_mmproj"]:
-            models.append(
-                {
-                    "provider_key": "local_llama_cpp",
-                    "model_id": f["filename"],
-                    "tier": "free_local",
-                    "capabilities": ["chat", "reasoning", "streaming"],
-                    "size_gb": f["size_gb"],
-                }
-            )
-    models.append(
-        {
-            "provider_key": "gemini_free",
-            "model_id": "gemini-2.5-flash",
-            "tier": "free_cloud",
-            "capabilities": ["chat", "reasoning", "multimodal", "tools"],
-        }
-    )
+    models = []
+    try:
+        async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
+            response = await client.get(f"http://127.0.0.1:{int(os.getenv('LLAMA_SERVER_PORT', '18088'))}/health")
+            if response.status_code == 200:
+                models.append({"provider_key": "local_llama_cpp", "model_id": "local",
+                               "tier": "free_local", "capabilities": ["chat"]})
+    except (httpx.HTTPError, ValueError):
+        pass
     conn = await _db_conn()
     try:
         byok = await conn.fetch(
@@ -192,24 +146,22 @@ async def discover_available_models(user_id: UUID) -> list[dict[str, Any]]:
     finally:
         await conn.close()
 
-    catalog = {
-        "openai": ("gpt-4o-mini", ["chat", "tools", "streaming", "multimodal"]),
-        "anthropic": ("claude-3-5-haiku-latest", ["chat", "reasoning", "tools", "streaming"]),
-        "gemini": ("gemini-2.5-pro", ["chat", "reasoning", "multimodal", "tools"]),
-        "openrouter": ("mistralai/mistral-small-3.1-24b-instruct:free", ["chat", "tools"]),
-    }
+    try:
+        catalog = json.loads(os.getenv("THINKFRAME_PROVIDER_USD_TARIFFS", "{}"))
+    except ValueError:
+        return models
     for row in byok:
-        pk = str(row["provider_key"])
-        if pk in catalog:
-            mid, caps = catalog[pk]
-            models.append(
-                {
-                    "provider_key": pk,
-                    "model_id": mid,
-                    "tier": "paid_authorized" if row["is_paid"] else "free_cloud",
-                    "capabilities": caps,
-                }
-            )
+        pk = row["provider_key"]
+        if not row["is_paid"] or not isinstance(catalog, dict) or not isinstance(catalog.get(pk), dict):
+            continue
+        for model in catalog[pk]:
+            try:
+                price = tariff(pk, model)
+            except HTTPException:
+                continue
+            models.append({"provider_key": pk, "model_id": model, "tier": "paid_authorized",
+                           "capabilities": ["chat"], "maximum_cost_usd": float(price.cost(
+                               price.max_input_tokens, price.max_output_tokens))})
     return models
 
 
@@ -225,14 +177,32 @@ async def execute_provider_chat(
     custom_base_url: str | None = None,
     tools: list[dict[str, Any]] | None = None,
     attachments: list[dict[str, str]] | None = None,
+    paid_consent: bool = False,
+    request_id: UUID | None = None,
 ) -> dict[str, Any]:
     if custom_base_url:
         raise HTTPException(400, "Credential destinations cannot be overridden")
     if is_provider_in_cooldown(provider_key):
         raise HTTPException(429, f"Provider {provider_key} is in cooldown")
-    prompt_chars = sum(len(str(m.get("content", ""))) for m in messages)
+    if provider_key == "gemini_free":
+        raise HTTPException(403, "Use the verified free Gemini workflow")
+    if provider_key not in {"local_llama_cpp", "anthropic", "openai", "openrouter", "compatible", "gemini"}:
+        raise HTTPException(400, "Unsupported provider")
+    if attachments and provider_key != "gemini" or tools and provider_key not in {"openai", "openrouter", "compatible"}:
+        raise HTTPException(422, "Unsupported provider input")
+    if tools and any(tool.get("type") != "function" for tool in tools):
+        raise HTTPException(422, "Only function definitions are allowed")
+    if any(not isinstance(m.get("content"), str) or set(m) != {"role", "content"}
+           or m.get("role") not in ("user", "assistant", "system") for m in messages):
+        raise HTTPException(422, "Expected text messages")
 
     if provider_key == "local_llama_cpp":
+        if workspace_id:
+            conn = await _db_conn()
+            try:
+                await workspace_org(conn, user_id, workspace_id)
+            finally:
+                await conn.close()
         port = int(os.getenv("LLAMA_SERVER_PORT", "18088"))
         url = f"http://127.0.0.1:{port}/v1/chat/completions"
         async with httpx.AsyncClient(timeout=httpx.Timeout(60.0), trust_env=False) as client:
@@ -241,12 +211,14 @@ async def execute_provider_chat(
                 json={"model": model_id, "messages": messages, "max_tokens": max_tokens, "temperature": temperature},
             )
         if resp.status_code != 200:
-            raise HTTPException(502, f"Local llama-server error {resp.status_code}: {resp.text[:300]}")
+            raise HTTPException(502, f"Local llama-server error {resp.status_code}")
         data = resp.json()
         text = data["choices"][0]["message"]["content"]
         usage = data.get("usage", {})
-        in_tok = int(usage.get("prompt_tokens", max(1, prompt_chars // 4)))
-        out_tok = int(usage.get("completion_tokens", max(1, len(text) // 4)))
+        in_tok = usage.get("prompt_tokens")
+        out_tok = usage.get("completion_tokens")
+        if any(type(v) is not int or v < 0 for v in (in_tok, out_tok)):
+            raise HTTPException(502, "Local token usage missing")
         await _record_usage_receipt(
             user_id=user_id,
             workspace_id=workspace_id,
@@ -258,15 +230,17 @@ async def execute_provider_chat(
         )
         return {"provider_key": "local_llama_cpp", "model_id": model_id, "content": text, "input_tokens": in_tok, "output_tokens": out_tok, "cost_usd": 0.0}
 
+    if paid_consent is not True or request_id is None:
+        raise HTTPException(403, "Explicit paid consent and a unique request ID are required")
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,159}", model_id) or ".." in model_id:
+        raise HTTPException(422, "Invalid model")
     api_key, key_is_paid = await _load_user_byok_key(user_id, provider_key)
-    if not api_key and provider_key == "gemini_free":
-        api_key = os.getenv("GEMINI_FREE_API_KEY", "").strip() or None
-    if not api_key:
-        raise HTTPException(400, f"No active credential configured for provider: {provider_key}")
-
-    is_paid = key_is_paid or provider_key not in {"local_llama_cpp", "gemini_free"}
-    est_cost = estimate_request_cost_usd(provider_key, prompt_chars, max_tokens) if is_paid else 0.0
-    await _authorize_if_paid(user_id, provider_key, is_paid, est_cost)
+    if not api_key or not key_is_paid:
+        raise HTTPException(403, "Active paid personal credential required")
+    price = tariff(provider_key, model_id)
+    if max_tokens > price.max_output_tokens:
+        raise HTTPException(422, "Output exceeds model limit")
+    ceiling = price.cost(price.max_input_tokens, price.max_output_tokens)
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(60.0), follow_redirects=False, trust_env=False) as client:
         if provider_key in {"openai", "openrouter", "compatible"}:
@@ -281,6 +255,7 @@ async def execute_provider_chat(
             payload: dict[str, Any] = {"model": model_id, "messages": messages, "max_tokens": max_tokens, "temperature": temperature}
             if tools:
                 payload["tools"] = tools
+            receipt = await reserve(user_id, workspace_id, provider_key, model_id, ceiling, request_id)
             resp = await client.post(
                 f"{base}/chat/completions",
                 headers={"Authorization": f"Bearer {api_key}"},
@@ -296,9 +271,10 @@ async def execute_provider_chat(
             text = msg.get("content") or ""
             tool_calls = msg.get("tool_calls") or []
             usage = data.get("usage", {})
-            in_tok = int(usage.get("prompt_tokens", max(1, prompt_chars // 4)))
-            out_tok = int(usage.get("completion_tokens", max(1, len(text) // 4)))
+            in_tok = usage.get("prompt_tokens")
+            out_tok = usage.get("completion_tokens")
         elif provider_key == "anthropic":
+            receipt = await reserve(user_id, workspace_id, provider_key, model_id, ceiling, request_id)
             resp = await client.post(
                 "https://api.anthropic.com/v1/messages",
                 headers={"x-api-key": api_key, "anthropic-version": "2023-06-01"},
@@ -313,8 +289,8 @@ async def execute_provider_chat(
             text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
             tool_calls = [b for b in data.get("content", []) if b.get("type") == "tool_use"]
             usage = data.get("usage", {})
-            in_tok = int(usage.get("input_tokens", max(1, prompt_chars // 4)))
-            out_tok = int(usage.get("output_tokens", max(1, len(text) // 4)))
+            in_tok = usage.get("input_tokens")
+            out_tok = usage.get("output_tokens")
         elif provider_key in {"gemini_free", "gemini"}:
             contents: list[dict[str, Any]] = []
             for idx, m in enumerate(messages):
@@ -324,6 +300,7 @@ async def execute_provider_chat(
                         if att.get("mime_type") and att.get("data_base64"):
                             parts.append({"inlineData": {"mimeType": att["mime_type"], "data": att["data_base64"]}})
                 contents.append({"role": "user" if m.get("role") != "assistant" else "model", "parts": parts})
+            receipt = await reserve(user_id, workspace_id, provider_key, model_id, ceiling, request_id)
             resp = await client.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent",
                 headers={"x-goog-api-key": api_key},
@@ -339,21 +316,15 @@ async def execute_provider_chat(
             text = "".join(p.get("text", "") for p in parts)
             tool_calls = [p["functionCall"] for p in parts if "functionCall" in p]
             meta = data.get("usageMetadata", {})
-            in_tok = int(meta.get("promptTokenCount", max(1, prompt_chars // 4)))
-            out_tok = int(meta.get("candidatesTokenCount", max(1, len(text) // 4)))
+            in_tok = meta.get("promptTokenCount")
+            total = meta.get("totalTokenCount")
+            out_tok = total - in_tok if type(total) is int and type(in_tok) is int else None
         else:
             raise HTTPException(400, f"Unsupported provider: {provider_key}")
 
-    actual_cost = await _record_usage_receipt(
-        user_id=user_id,
-        workspace_id=workspace_id,
-        provider_key=provider_key,
-        model_id=model_id,
-        is_paid=is_paid,
-        input_tokens=in_tok,
-        output_tokens=out_tok,
-    )
+    actual_cost = await settle(receipt, price, in_tok, out_tok)
     return {
+        "receipt_id": str(receipt),
         "provider_key": provider_key,
         "model_id": model_id,
         "content": text,
@@ -375,6 +346,8 @@ async def execute_with_policy_routing(
     temperature: float = 0.2,
     tools: list[dict[str, Any]] | None = None,
     attachments: list[dict[str, str]] | None = None,
+    paid_consent: bool = False,
+    request_id: UUID | None = None,
 ) -> dict[str, Any]:
     if preferred_provider and preferred_provider != "local_llama_cpp" and not preferred_model:
         raise HTTPException(422, "Select an explicit provider model")
@@ -382,6 +355,7 @@ async def execute_with_policy_routing(
         user_id=user_id, workspace_id=workspace_id, messages=messages,
         provider_key=preferred_provider or "local_llama_cpp", model_id=preferred_model or "local",
         max_tokens=max_tokens, temperature=temperature, tools=tools, attachments=attachments,
+        paid_consent=paid_consent, request_id=request_id,
     )
 
 

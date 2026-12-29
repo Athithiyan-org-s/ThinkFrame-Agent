@@ -10,7 +10,9 @@ from uuid import UUID, uuid4
 import asyncpg
 from fastapi import APIRouter, FastAPI, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
+from provider_budget import reserve
+from decimal import Decimal
 
 from admin_control_api import _db_conn
 from provider_execution import seal_secret, discover_available_models, execute_provider_chat, execute_with_policy_routing, stream_provider_chat
@@ -18,8 +20,8 @@ from provider_execution import seal_secret, discover_available_models, execute_p
 
 class UserProviderPolicyRequest(BaseModel):
     default_mode: str = Field(default="free_local", pattern="^(free_local|free_cloud|hybrid|paid_authorized)$")
-    paid_enabled: bool = False
-    explicit_consent: bool = False
+    paid_enabled: StrictBool = False
+    explicit_consent: StrictBool = False
     allow_fallback_to_paid: bool = False
     daily_spend_limit_usd: float = Field(default=0.0, ge=0.0, le=10000.0)
     monthly_spend_limit_usd: float = Field(default=0.0, ge=0.0, le=100000.0)
@@ -42,6 +44,8 @@ class ProviderChatRequest(BaseModel):
     provider_key: str = Field(default="local_llama_cpp", min_length=1, max_length=64)
     model_id: str = Field(min_length=1, max_length=160)
     workspace_id: UUID | None = None
+    paid_consent: StrictBool = False
+    request_id: UUID | None = None
     messages: list[dict[str, Any]] = Field(min_length=1)
     max_tokens: int = Field(default=256, ge=1, le=4096)
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
@@ -53,6 +57,8 @@ class ProviderChatRequest(BaseModel):
 
 class RouteChatRequest(BaseModel):
     workspace_id: UUID | None = None
+    paid_consent: StrictBool = False
+    request_id: UUID | None = None
     preferred_provider: str | None = None
     preferred_model: str | None = None
     messages: list[dict[str, Any]] = Field(min_length=1)
@@ -73,10 +79,6 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
                 "select * from private.provider_routing_policies where scope_type = 'user' and scope_id = $1",
                 str(uid),
             )
-            if not row:
-                row = await conn.fetchrow(
-                    "select * from private.provider_routing_policies where scope_type = 'platform' and scope_id = 'global'"
-                )
         finally:
             await conn.close()
         return {"policy": dict(row) if row else {"default_mode": "free_local", "paid_enabled": False}}
@@ -187,19 +189,8 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
 
     @router.post("/authorize")
     async def authorize_paid(body: AuthorizePaidRequest, uid: UUID = Depends(identity)):
-        conn = await _db_conn()
-        try:
-            result = await conn.fetchval(
-                "select public.authorize_paid_provider_execution($1, $2, $3)",
-                uid,
-                body.provider_key,
-                body.estimated_cost_usd,
-            )
-        finally:
-            await conn.close()
-        if isinstance(result, str):
-            result = json.loads(result)
-        return result if isinstance(result, dict) else {"authorized": False, "reason": "Authorization failed"}
+        await reserve(uid, None, body.provider_key, "", Decimal(str(body.estimated_cost_usd)), None)
+        return {"authorized": True, "preview_only": True}
 
     @router.get("/models")
     async def list_available_models(uid: UUID = Depends(identity)):
@@ -211,7 +202,7 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
         try:
             rows = await conn.fetch(
                 """
-                select id, provider_key, model_id, is_paid_execution, input_tokens, output_tokens, estimated_cost_usd, created_at
+                select id, provider_key, model_id, is_paid_execution, input_tokens, output_tokens, estimated_cost_usd, created_at, request_id, reservation_usd, settlement_status
                 from private.provider_usage_receipts
                 where user_id = $1
                 order by created_at desc
@@ -225,20 +216,7 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
 
     @router.post("/chat")
     async def chat_with_provider(body: ProviderChatRequest, uid: UUID = Depends(identity)):
-        if body.stream:
-            return StreamingResponse(
-                stream_provider_chat(
-                    user_id=uid,
-                    workspace_id=body.workspace_id,
-                    provider_key=body.provider_key,
-                    model_id=body.model_id,
-                    messages=body.messages,
-                    max_tokens=body.max_tokens,
-                    temperature=body.temperature,
-                ),
-                media_type="text/event-stream",
-            )
-        return await execute_provider_chat(
+        result = await execute_provider_chat(
             user_id=uid,
             workspace_id=body.workspace_id,
             provider_key=body.provider_key,
@@ -249,7 +227,14 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
             custom_base_url=body.custom_base_url,
             tools=body.tools,
             attachments=body.attachments,
+            paid_consent=body.paid_consent,
+            request_id=body.request_id,
         )
+
+        if body.stream:
+            return StreamingResponse(iter([f"data: {json.dumps(result)}\n\n", "data: [DONE]\n\n"]),
+                                     media_type="text/event-stream")
+        return result
 
     @router.post("/route-chat")
     async def route_chat_with_policy(body: RouteChatRequest, uid: UUID = Depends(identity)):
@@ -263,6 +248,8 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
             temperature=body.temperature,
             tools=body.tools,
             attachments=body.attachments,
+            paid_consent=body.paid_consent,
+            request_id=body.request_id,
         )
 
     app.include_router(router)

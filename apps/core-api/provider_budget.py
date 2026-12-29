@@ -1,0 +1,121 @@
+"""Serialize spend decisions and persist liability before external dispatch."""
+import json
+import os
+import time
+from dataclasses import dataclass
+from decimal import Decimal, ROUND_UP
+
+from fastapi import HTTPException
+from admin_control_api import _db_conn
+
+
+@dataclass(frozen=True)
+class Tariff:
+    input_per_million: Decimal
+    output_per_million: Decimal
+    max_input_tokens: int
+    max_output_tokens: int
+
+    def cost(self, inputs, outputs):
+        return ((inputs * self.input_per_million + outputs * self.output_per_million)
+                / 1000000).quantize(Decimal("0.000001"), rounding=ROUND_UP)
+
+
+def tariff(provider, model):
+    # Operator-supplied upper rates including long context and hidden reasoning.
+    try:
+        item = json.loads(os.environ["THINKFRAME_PROVIDER_USD_TARIFFS"])[provider][model]
+        if not time.time() < int(item["expires_unix"]) <= time.time() + 31 * 86400:
+            raise ValueError
+        price = Tariff(Decimal(str(item["input_per_million"])), Decimal(str(item["output_per_million"])),
+                       int(item["max_input_tokens"]), int(item["max_output_tokens"]))
+        if not all(rate.is_finite() and 0 < rate <= 100000 for rate in
+                   (price.input_per_million, price.output_per_million)):
+            raise ValueError
+        if not 0 < price.max_input_tokens <= 10000000 or not 0 < price.max_output_tokens <= 1000000:
+            raise ValueError
+        return price
+    except (KeyError, ValueError, ArithmeticError, TypeError):
+        raise HTTPException(403, "Current model billing limits required") from None
+
+
+async def workspace_org(conn, uid, workspace):
+    if workspace is None:
+        return None
+    row = await conn.fetchrow("""
+        select w.organization_id from public.workspaces w
+        join public.workspace_members m on m.workspace_id=w.id
+        where w.id=$1 and m.user_id=$2 and m.status='active' for share of m,w
+    """, workspace, uid)
+    if not row:
+        raise HTTPException(403, "Workspace membership required")
+    return row["organization_id"]
+
+
+async def reserve(uid, workspace, provider, model, amount, request_id):
+    conn = await _db_conn()
+    try:
+        async with conn.transaction():
+            await conn.execute("set local time zone 'UTC'")
+            org = await workspace_org(conn, uid, workspace)
+            rows = await conn.fetch("""
+                select * from private.provider_routing_policies
+                where (scope_type='platform' and scope_id='global')
+                   or (scope_type='user' and scope_id=$1)
+                   or (scope_type='workspace' and scope_id=$2)
+                   or (scope_type='organization' and scope_id=$3)
+                order by scope_type,scope_id for update
+            """, str(uid), str(workspace) if workspace else None, str(org) if org else None)
+            if not {"platform", "user"} <= {r["scope_type"] for r in rows}:
+                raise HTTPException(403, "Personal and platform authorization required")
+            for policy in rows:
+                scope = policy["scope_type"]
+                if (not policy["paid_enabled"] or not policy["explicit_consent_at"]
+                        or not policy["explicit_consent_by"] or provider not in policy["allowed_providers"]
+                        or (scope == "user" and policy["explicit_consent_by"] != uid)):
+                    raise HTTPException(403, "Paid provider disabled by policy")
+                totals = await conn.fetchrow("""
+                    select coalesce(sum(estimated_cost_usd) filter
+                      (where created_at >= current_date),0) as daily,
+                      coalesce(sum(estimated_cost_usd),0) as monthly,
+                      bool_or(settlement_status='overrun') as overrun
+                    from private.provider_usage_receipts
+                    where is_paid_execution and created_at >= date_trunc('month',now())
+                    and ($1::text='platform' or ($1='user' and user_id=$2)
+                      or ($1='workspace' and workspace_id=$3)
+                      or ($1='organization' and organization_id=$4))
+                """, scope, uid, workspace, org)
+                if totals["overrun"] or any(totals[k] + amount > policy[k + "_spend_limit_usd"]
+                                            for k in ("daily", "monthly")):
+                    raise HTTPException(403, "Provider budget unavailable")
+            if request_id is None:  # Advisory preview only.
+                return
+            receipt = await conn.fetchval("""
+                insert into private.provider_usage_receipts
+                  (user_id,workspace_id,organization_id,provider_key,model_id,is_paid_execution,
+                   estimated_cost_usd,reservation_usd,request_id,settlement_status)
+                values ($1,$2,$3,$4,$5,true,$6,$6,$7,'reserved')
+                on conflict (user_id,request_id) do nothing returning id
+            """, uid, workspace, org, provider, model, amount, request_id)
+            if not receipt:
+                raise HTTPException(409, "Request already reserved")
+            return receipt
+    finally:
+        await conn.close()
+
+
+async def settle(receipt, price, inputs, outputs):
+    if any(type(v) is not int or not 0 <= v <= 100000000 for v in (inputs, outputs)) or not inputs:
+        raise HTTPException(502, "Usage unavailable, reservation retained")
+    cost = price.cost(inputs, outputs)
+    conn = await _db_conn()
+    try:
+        await conn.execute("""
+            update private.provider_usage_receipts set input_tokens=$2,output_tokens=$3,
+              estimated_cost_usd=$4,settlement_status=case when $4>reservation_usd
+                then 'overrun' else 'reported' end
+            where id=$1 and settlement_status='reserved'
+        """, receipt, inputs, outputs, cost)
+    finally:
+        await conn.close()
+    return float(cost)

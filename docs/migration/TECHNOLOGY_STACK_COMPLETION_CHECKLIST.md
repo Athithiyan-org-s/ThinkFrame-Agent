@@ -3440,3 +3440,5 @@ Phase 20 · S7-02/S7-03 · In Progress — Android system camera thumbnail and i
 Phase 20 · S2-02 · In Progress — authenticated control APIs, platform scope enforcement and packaged routes. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — authenticated BYOK envelopes, explicit routes and server-controlled destinations. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — explicit per-request paid consent, expiring model rates, serialized spend reservations and receipt states. Migration pending. Owner validation pending.
