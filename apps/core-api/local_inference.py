@@ -9,6 +9,7 @@ from uuid import UUID
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from execution_json import decode_execution_json
 from local_registry import ModelRoute, active_route, wire_model
 from provider_contracts import Message
 
@@ -121,7 +122,7 @@ async def listener_json(client, method, path, key, payload=None):
     async with client.stream(method, path, headers={
         "Authorization":"Bearer "+key,"Accept-Encoding":"identity",
     }, json=payload) as response:
-        if (response.status_code!=200
+        if (response.status_code!=200 or "content-range" in response.headers
                 or response.headers.get("content-encoding","identity")!="identity"):
             raise LocalUnavailable("LOCAL_PROFILE_UNAVAILABLE")
         raw=bytearray()
@@ -129,7 +130,7 @@ async def listener_json(client, method, path, key, payload=None):
             if len(raw)+len(chunk)>65536:
                 raise LocalUnavailable("LOCAL_PROFILE_UNAVAILABLE")
             raw.extend(chunk)
-    value=json.loads(raw)
+    value=decode_execution_json(raw)
     if not isinstance(value,dict):
         raise LocalUnavailable("LOCAL_PROFILE_UNAVAILABLE")
     return value
@@ -196,7 +197,7 @@ def completion_payload(alias, request, *, stream=False):
             raise LocalUnavailable("LOCAL_VISION_UNAVAILABLE")
         path = Path("/run/thinkframe/residency/current.json")
         with path.open("rb") as source:
-            state = json.loads(source.read(1024))
+            state = decode_execution_json(source.read(1024))
         pin = os.getenv("THINKFRAME_VISION_PROJECTOR")
         if (not pin or state.get("phase") != "ready" or state.get("digest") != route.artifact_digest
                 or (state.get("capacity") or {}).get("projector") != pin):
@@ -353,10 +354,11 @@ class LocalInference:
                     async with client.stream("POST", "/v1/chat/completions", headers={
                         "Authorization": "Bearer " + key, "Accept-Encoding": "identity",
                     }, json=completion_payload(alias,request)) as response:
-                        if response.status_code != 200:
+                        if (response.status_code != 200 or "content-range" in response.headers
+                                or response.headers.get("content-encoding", "identity") != "identity"):
                             raise LocalUnavailable("LOCAL_MODEL_UNAVAILABLE")
                         raw = bytearray()
-                        async for chunk in response.aiter_bytes():
+                        async for chunk in response.aiter_raw():
                             if len(raw) + len(chunk) > 256 * 1024:
                                 raise LocalUnavailable("LOCAL_RESPONSE_LIMIT")
                             raw.extend(chunk)
@@ -381,12 +383,16 @@ class LocalInference:
                         if not pending.done():
                             pending.cancel()
                         await asyncio.gather(pending, return_exceptions=True)
-                value = json.loads(raw)
+                value = decode_execution_json(raw)
                 choices = value["choices"]
                 usage = value["usage"]
-                if value.get("model") != alias or len(choices) != 1:
+                if ("error" in value or value.get("model") != alias
+                        or not isinstance(choices, list) or len(choices) != 1):
                     raise ValueError
                 choice = choices[0]
+                index = choice.get("index", 0)
+                if type(index) is not int or index != 0:
+                    raise ValueError
                 message = choice["message"]
                 if message.get("role") != "assistant" or message.get("tool_calls") or message.get("function_call"):
                     raise ValueError
@@ -394,6 +400,9 @@ class LocalInference:
                     raise ValueError
                 if (type(usage["prompt_tokens"]) is not int or usage["prompt_tokens"]!=reserved
                         or usage["prompt_tokens"]+request.max_output_tokens>context):
+                    raise ValueError
+                total = usage["prompt_tokens"] + usage["completion_tokens"]
+                if "total_tokens" in usage and (type(usage["total_tokens"]) is not int or usage["total_tokens"] != total):
                     raise ValueError
                 return LocalChatResult(text=message["content"], finish_reason=choice["finish_reason"],
                     prompt_tokens=usage["prompt_tokens"], completion_tokens=usage["completion_tokens"])

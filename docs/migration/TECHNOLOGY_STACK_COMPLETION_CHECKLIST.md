@@ -3388,3 +3388,5 @@ AAI-09 · S4-03/S5-09 · In Progress — python -m aai_comparison --approve-loca
 AAI-06/08 · S5-07 · In Progress — Python Web forwards confirmed erasure consent to Core. Shared speech contracts enforce exact action fields, scoped jobs and expiry. Local command and ASGI checks passed including erasure confirmation and rejection of a retained target.
 
 AAI-06/08 · S5-07/S7-01/04 · In Progress — Desktop uses Core reservations and caller-authorized Storage paths for bounded private transfers. Added explicit upload, deletion, local speech and transcript controls. Windows-target Cargo check, TypeScript/Vite, eight loopback Rust cases and isolated Chromium UI checks passed. Live service and OS execution remain pending.
+
+AAI-05 · S6-02 · In Progress — Core rejects duplicate fields, invalid Unicode, nonfinite numbers, partial responses, boolean choice indices and inconsistent token totals. Fourteen loopback checks passed across streaming and synchronous execution.

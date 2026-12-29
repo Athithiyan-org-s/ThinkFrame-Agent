@@ -11,7 +11,7 @@ from time import monotonic
 from uuid import UUID
 
 import httpx
-from execution_json import checked_command
+from execution_json import checked_command, decode_execution_json
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import ConfigDict, Field, StrictBool
@@ -59,15 +59,6 @@ def normalize_image(encoded):
             return base64.b64encode(output.getvalue()).decode("ascii")
     except (ValueError, OSError, Image.DecompressionBombError, SyntaxError):
         raise HTTPException(400, "Invalid local image") from None
-
-
-def pairs(items):
-    result = {}
-    for key, value in items:
-        if key in result:
-            raise ValueError("Duplicate field")
-        result[key] = value
-    return result
 
 
 async def payloads(response: httpx.Response) -> AsyncIterator[bytes]:
@@ -149,6 +140,7 @@ async def generate(runtime, body: StreamRequest, expected_route: ModelRoute | No
                 "Authorization": "Bearer " + key, "Accept": "text/event-stream", "Accept-Encoding": "identity",
             }, json=completion_payload(alias,body,stream=True)) as response:
                 if (response.status_code != 200
+                    or "content-range" in response.headers
                     or response.headers.get("content-type","").split(";",1)[0].strip() != "text/event-stream"
                     or response.headers.get("content-encoding","identity") != "identity"):
                     raise ValueError("Local stream unavailable")
@@ -162,7 +154,7 @@ async def generate(runtime, body: StreamRequest, expected_route: ModelRoute | No
                         yield LocalChatResult(text=text,finish_reason=finish,
                             prompt_tokens=usage[0],completion_tokens=usage[1])
                         return
-                    row = json.loads(raw,object_pairs_hook=pairs)
+                    row = decode_execution_json(raw)
                     if (not isinstance(row,dict) or row.get("model") != alias
                             or row.get("object") != "chat.completion.chunk" or "error" in row
                             or not isinstance(row.get("id"),str) or not 1<=len(row["id"])<=256):
@@ -176,7 +168,7 @@ async def generate(runtime, body: StreamRequest, expected_route: ModelRoute | No
                         raise ValueError("Invalid choices")
                     if choices:
                         choice=choices[0]
-                        if finish is not None or not isinstance(choice,dict) or choice.get("index")!=0:
+                        if finish is not None or not isinstance(choice,dict) or type(choice.get("index")) is not int or choice["index"]!=0:
                             raise ValueError("Invalid completion choice")
                         delta=choice.get("delta")
                         if not isinstance(delta,dict) or delta.get("role") not in (None,"assistant"):
