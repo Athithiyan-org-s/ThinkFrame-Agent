@@ -32,8 +32,8 @@ begin
 
     if not exists (
         select 1
-        from private.workspaces w
-        where w.id = p_workspace and w.actor_id = p_actor
+        from public.workspace_members w
+        where w.workspace_id = p_workspace and w.user_id = p_actor and w.status = 'active' and w.role <> 'viewer'
     ) then
         raise exception 'Workspace not found or not accessible' using errcode='40403';
     end if;

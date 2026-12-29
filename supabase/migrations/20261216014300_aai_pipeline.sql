@@ -26,7 +26,7 @@ create table if not exists private.aai_structured_plans (
 );
 
 alter table private.aai_structured_plans
-    add constraint aai_structured_plans_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint aai_structured_plans_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists aai_structured_plans_workspace_idx on private.aai_structured_plans(workspace_id, actor_id, created_at desc);
 create index if not exists aai_structured_plans_objective_idx on private.aai_structured_plans(objective_id);
@@ -51,7 +51,7 @@ create table if not exists private.aai_plan_revisions (
 );
 
 alter table private.aai_plan_revisions
-    add constraint aai_plan_revisions_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint aai_plan_revisions_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists aai_plan_revisions_plan_idx on private.aai_plan_revisions(plan_id, revision_number desc);
 
@@ -75,7 +75,7 @@ create table if not exists private.aai_agent_identities (
 );
 
 alter table private.aai_agent_identities
-    add constraint aai_agent_identities_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint aai_agent_identities_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists aai_agent_identities_plan_idx on private.aai_agent_identities(plan_id);
 
@@ -96,7 +96,7 @@ create table if not exists private.aai_dependency_graphs (
 );
 
 alter table private.aai_dependency_graphs
-    add constraint aai_dependency_graphs_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint aai_dependency_graphs_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists aai_dependency_graphs_plan_idx on private.aai_dependency_graphs(plan_id);
 
@@ -122,7 +122,7 @@ create table if not exists private.aai_root_budgets (
 );
 
 alter table private.aai_root_budgets
-    add constraint aai_root_budgets_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint aai_root_budgets_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists aai_root_budgets_plan_idx on private.aai_root_budgets(plan_id);
 
@@ -147,7 +147,7 @@ create table if not exists private.aai_intent_assessments (
 );
 
 alter table private.aai_intent_assessments
-    add constraint aai_intent_assessments_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint aai_intent_assessments_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists aai_intent_assessments_objective_idx on private.aai_intent_assessments(objective_id);
 
@@ -168,7 +168,7 @@ create table if not exists private.aai_plan_validations (
 );
 
 alter table private.aai_plan_validations
-    add constraint aai_plan_validations_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint aai_plan_validations_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists aai_plan_validations_plan_idx on private.aai_plan_validations(plan_id);
 
@@ -199,11 +199,11 @@ begin
     end if;
 
     if p_complexity not in ('simple','moderate','complex') then
-        raise exception 'Invalid complexity' using errcode='422';
+        raise exception 'Invalid complexity' using errcode='22023';
     end if;
 
     if p_confidence < 0 or p_confidence > 1 then
-        raise exception 'Confidence must be between 0 and 1' using errcode='422';
+        raise exception 'Confidence must be between 0 and 1' using errcode='22023';
     end if;
 
     assessment_id := gen_random_uuid();
@@ -246,14 +246,10 @@ create function public.record_intent_assessment(
     p_reasoning text
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_intent_assessment_impl(
-    p_id, p_workspace, p_actor, p_objective_id, p_complexity,
-    p_required_capabilities, p_estimated_steps, p_estimated_tokens,
-    p_estimated_vram_mb, p_confidence, p_reasoning
-);
+select private.record_intent_assessment_impl(p_id, p_workspace, p_actor, p_objective_id, p_complexity, p_required_capabilities, p_estimated_steps, p_estimated_tokens, p_estimated_vram_mb, p_confidence, p_reasoning);
 $$;
 revoke all on function public.record_intent_assessment(uuid,uuid,uuid,uuid,text,text[],integer,integer,integer,double precision,text) from public,anon,authenticated,service_role;
-grant execute on function public.record_intent_assessment(uuid,uuid,uuid,uuid,text,text[],integer,integer,integer,double precision,text) to authenticated;
+grant execute on function public.record_intent_assessment(uuid,uuid,uuid,uuid,text,text[],integer,integer,integer,double precision,text) to service_role;
 
 
 -- Record structured plan.
@@ -285,15 +281,15 @@ begin
     end if;
 
     if p_status not in ('draft','validated','executing','completed','failed','replanning') then
-        raise exception 'Invalid status' using errcode='422';
+        raise exception 'Invalid status' using errcode='22023';
     end if;
 
     if p_intent_complexity not in ('simple','moderate','complex') then
-        raise exception 'Invalid complexity' using errcode='422';
+        raise exception 'Invalid complexity' using errcode='22023';
     end if;
 
     if p_intent_confidence < 0 or p_intent_confidence > 1 then
-        raise exception 'Confidence must be between 0 and 1' using errcode='422';
+        raise exception 'Confidence must be between 0 and 1' using errcode='22023';
     end if;
 
     insert into private.aai_structured_plans (
@@ -321,8 +317,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_structured_plan_impl(uuid,uuid,uuid,uuid,uuid,jsonb,jsonb,integer,integer,text,text,text[],integer,integer,double precision,text) from public,anon,authenticated,service_role;
-grant execute on function private.record_structured_plan_impl(uuid,uuid,uuid,uuid,uuid,jsonb,jsonb,integer,integer,text,text,text[],integer,integer,double precision,text) to service_role;
+revoke all on function private.record_structured_plan_impl(uuid,uuid,uuid,uuid,uuid,jsonb,jsonb,integer,integer,text,text,text[],integer,integer,integer,double precision,text) from public,anon,authenticated,service_role;
+grant execute on function private.record_structured_plan_impl(uuid,uuid,uuid,uuid,uuid,jsonb,jsonb,integer,integer,text,text,text[],integer,integer,integer,double precision,text) to service_role;
 
 create function public.record_structured_plan(
     p_id uuid,
@@ -344,16 +340,10 @@ create function public.record_structured_plan(
     p_intent_reasoning text
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_structured_plan_impl(
-    p_id, p_workspace, p_actor, p_objective_id, p_plan_id, p_steps, p_dependencies,
-    p_total_estimated_tokens, p_total_estimated_vram_mb, p_status,
-    p_intent_complexity, p_intent_required_capabilities, p_intent_estimated_steps,
-    p_intent_estimated_tokens, p_intent_estimated_vram_mb, p_intent_confidence,
-    p_intent_reasoning
-);
+select private.record_structured_plan_impl(p_id, p_workspace, p_actor, p_objective_id, p_plan_id, p_steps, p_dependencies, p_total_estimated_tokens, p_total_estimated_vram_mb, p_status, p_intent_complexity, p_intent_required_capabilities, p_intent_estimated_steps, p_intent_estimated_tokens, p_intent_estimated_vram_mb, p_intent_confidence, p_intent_reasoning);
 $$;
-revoke all on function public.record_structured_plan(uuid,uuid,uuid,uuid,uuid,jsonb,jsonb,integer,integer,text,text,text[],integer,integer,double precision,text) from public,anon,authenticated,service_role;
-grant execute on function public.record_structured_plan(uuid,uuid,uuid,uuid,uuid,jsonb,jsonb,integer,integer,text,text,text[],integer,integer,double precision,text) to authenticated;
+revoke all on function public.record_structured_plan(uuid,uuid,uuid,uuid,uuid,jsonb,jsonb,integer,integer,text,text,text[],integer,integer,integer,double precision,text) from public,anon,authenticated,service_role;
+grant execute on function public.record_structured_plan(uuid,uuid,uuid,uuid,uuid,jsonb,jsonb,integer,integer,text,text,text[],integer,integer,integer,double precision,text) to service_role;
 
 
 -- Record plan revision.
@@ -377,7 +367,7 @@ begin
     end if;
 
     if p_revision_number < 1 then
-        raise exception 'Revision number must be >= 1' using errcode='422';
+        raise exception 'Revision number must be >= 1' using errcode='22023';
     end if;
 
     revision_id := gen_random_uuid();
@@ -416,7 +406,7 @@ language sql security invoker set search_path='' as $$
 select private.record_plan_revision_impl(p_id, p_workspace, p_actor, p_plan_id, p_revision_number, p_steps, p_dependencies, p_changed_by, p_change_reason)
 $$;
 revoke all on function public.record_plan_revision(uuid,uuid,uuid,uuid,integer,jsonb,jsonb,text,text) from public,anon,authenticated,service_role;
-grant execute on function public.record_plan_revision(uuid,uuid,uuid,uuid,integer,jsonb,jsonb,text,text) to authenticated;
+grant execute on function public.record_plan_revision(uuid,uuid,uuid,uuid,integer,jsonb,jsonb,text,text) to service_role;
 
 
 -- Record agent identity.
@@ -478,7 +468,7 @@ language sql security invoker set search_path='' as $$
 select private.record_agent_identity_impl(p_id, p_workspace, p_actor, p_plan_id, p_agent_id, p_role, p_capabilities, p_assigned_steps, p_budget_tokens, p_budget_vram_mb)
 $$;
 revoke all on function public.record_agent_identity(uuid,uuid,uuid,uuid,text,text,text[],text[],integer,integer) from public,anon,authenticated,service_role;
-grant execute on function public.record_agent_identity(uuid,uuid,uuid,uuid,text,text,text[],text[],integer,integer) to authenticated;
+grant execute on function public.record_agent_identity(uuid,uuid,uuid,uuid,text,text,text[],text[],integer,integer) to service_role;
 
 
 -- Record dependency graph.
@@ -531,7 +521,7 @@ language sql security invoker set search_path='' as $$
 select private.record_dependency_graph_impl(p_id, p_workspace, p_actor, p_plan_id, p_nodes, p_edges, p_topological_order)
 $$;
 revoke all on function public.record_dependency_graph(uuid,uuid,uuid,uuid,jsonb,jsonb,text[]) from public,anon,authenticated,service_role;
-grant execute on function public.record_dependency_graph(uuid,uuid,uuid,uuid,jsonb,jsonb,text[]) to authenticated;
+grant execute on function public.record_dependency_graph(uuid,uuid,uuid,uuid,jsonb,jsonb,text[]) to service_role;
 
 
 -- Record root budget.
@@ -597,7 +587,7 @@ language sql security invoker set search_path='' as $$
 select private.record_root_budget_impl(p_id, p_workspace, p_actor, p_plan_id, p_budget_id, p_total_tokens, p_total_vram_mb, p_allocated_tokens, p_allocated_vram_mb, p_shared_reserve_tokens, p_shared_reserve_vram_mb)
 $$;
 revoke all on function public.record_root_budget(uuid,uuid,uuid,uuid,uuid,integer,integer,integer,integer,integer,integer) from public,anon,authenticated,service_role;
-grant execute on function public.record_root_budget(uuid,uuid,uuid,uuid,uuid,integer,integer,integer,integer,integer,integer) to authenticated;
+grant execute on function public.record_root_budget(uuid,uuid,uuid,uuid,uuid,integer,integer,integer,integer,integer,integer) to service_role;
 
 
 -- Record plan validation.
@@ -650,6 +640,6 @@ language sql security invoker set search_path='' as $$
 select private.record_plan_validation_impl(p_id, p_workspace, p_actor, p_plan_id, p_valid, p_errors, p_warnings)
 $$;
 revoke all on function public.record_plan_validation(uuid,uuid,uuid,uuid,boolean,jsonb,jsonb) from public,anon,authenticated,service_role;
-grant execute on function public.record_plan_validation(uuid,uuid,uuid,uuid,boolean,jsonb,jsonb) to authenticated;
+grant execute on function public.record_plan_validation(uuid,uuid,uuid,uuid,boolean,jsonb,jsonb) to service_role;
 
 commit;

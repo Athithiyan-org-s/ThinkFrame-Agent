@@ -20,7 +20,7 @@ create table if not exists private.objective_connector_authorization (
 
 alter table private.objective_connector_authorization
     add constraint objective_connector_authorization_workspace_fkey
-    foreign key (workspace_id) references private.workspaces(id);
+    foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists objective_connector_authorization_workspace_idx
     on private.objective_connector_authorization(workspace_id, actor_id, connector_id);

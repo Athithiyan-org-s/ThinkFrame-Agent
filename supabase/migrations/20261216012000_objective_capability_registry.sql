@@ -31,7 +31,7 @@ create table if not exists private.objective_capability_registry (
 
 alter table private.objective_capability_registry
     add constraint objective_capability_registry_workspace_fkey
-    foreign key (workspace_id) references private.workspaces(id);
+    foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists objective_capability_registry_workspace_idx
     on private.objective_capability_registry(workspace_id, actor_id, observed_at desc);
@@ -65,7 +65,7 @@ create table if not exists private.objective_capability_lifecycle (
 
 alter table private.objective_capability_lifecycle
     add constraint objective_capability_lifecycle_workspace_fkey
-    foreign key (workspace_id) references private.workspaces(id);
+    foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists objective_capability_lifecycle_workspace_idx
     on private.objective_capability_lifecycle(workspace_id, actor_id, recorded_at desc);

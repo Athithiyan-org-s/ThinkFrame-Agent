@@ -31,7 +31,7 @@ create table if not exists private.compute_hardware_profiles (
 );
 
 alter table private.compute_hardware_profiles
-    add constraint compute_hardware_profiles_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint compute_hardware_profiles_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists compute_hardware_profiles_workspace_idx on private.compute_hardware_profiles(workspace_id, actor_id, discovered_at desc);
 
@@ -53,7 +53,7 @@ create table if not exists private.compute_memory_pressure (
 );
 
 alter table private.compute_memory_pressure
-    add constraint compute_memory_pressure_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint compute_memory_pressure_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists compute_memory_pressure_workspace_idx on private.compute_memory_pressure(workspace_id, recorded_at desc);
 
@@ -163,17 +163,9 @@ create function public.register_compute_hardware_profile(
     p_offload_layers integer
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.register_compute_hardware_profile_impl(
-    p_id, p_workspace, p_actor, p_gpu_available, p_gpu_device_id, p_gpu_name,
-    p_gpu_total_vram_bytes, p_gpu_free_vram_bytes, p_gpu_used_vram_bytes,
-    p_gpu_cuda_version, p_gpu_driver_version, p_gpu_compute_capability,
-    p_cpu_available, p_cpu_logical_cores, p_cpu_physical_cores,
-    p_cpu_total_ram_bytes, p_cpu_available_ram_bytes,
-    p_recommended_engine, p_recommended_quantization, p_max_context_length,
-    p_max_batch_size, p_offload_layers
-);
+select private.register_compute_hardware_profile_impl(p_workspace, p_actor, p_gpu_available, p_gpu_device_id, p_gpu_name, p_gpu_total_vram_bytes, p_gpu_free_vram_bytes, p_gpu_used_vram_bytes, p_gpu_cuda_version, p_gpu_driver_version, p_gpu_compute_capability, p_cpu_available, p_cpu_logical_cores, p_cpu_physical_cores, p_cpu_total_ram_bytes, p_cpu_available_ram_bytes, p_recommended_engine, p_recommended_quantization, p_max_context_length, p_max_batch_size, p_offload_layers);
 $$;
 revoke all on function public.register_compute_hardware_profile(uuid,uuid,uuid,boolean,text,text,bigint,bigint,bigint,text,text,text,boolean,integer,integer,bigint,bigint,text,text,integer,integer,integer) from public,anon,authenticated,service_role;
-grant execute on function public.register_compute_hardware_profile(uuid,uuid,uuid,boolean,text,text,bigint,bigint,bigint,text,text,text,boolean,integer,integer,bigint,bigint,text,text,integer,integer,integer) to authenticated;
+grant execute on function public.register_compute_hardware_profile(uuid,uuid,uuid,boolean,text,text,bigint,bigint,bigint,text,text,text,boolean,integer,integer,bigint,bigint,text,text,integer,integer,integer) to service_role;
 
 commit;

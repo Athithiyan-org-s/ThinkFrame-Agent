@@ -17,7 +17,7 @@ create table if not exists private.objective_specialist_registry_coverage (
 
 alter table private.objective_specialist_registry_coverage
     add constraint objective_specialist_registry_coverage_workspace_fkey
-    foreign key (workspace_id) references private.workspaces(id);
+    foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists objective_specialist_registry_coverage_workspace_idx
     on private.objective_specialist_registry_coverage(workspace_id, actor_id, observed_at desc);

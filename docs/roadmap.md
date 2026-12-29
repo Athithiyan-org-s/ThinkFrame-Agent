@@ -1967,3 +1967,5 @@ Phase 20 · S7-04 · In Progress — serialized model lifecycle, approved GGUF r
 Phase 20 · S8-01 · In Progress — repaired function definitions blocking fresh local development database initialization. Owner validation pending.
 
 Phase 20 · S2-02 · In Progress — confirmed account eligibility, TOTP enrollment and challenges, AAL2 session refresh, scoped Admin navigation and dashboard counts. Owner validation pending.
+
+Phase 20 · AAI-01–09 · In Progress — corrected workspace references, service RPC identity ordering, role grants, artifact versions and neural reconciliation function chaining. Owner validation pending.

@@ -26,7 +26,7 @@ create table if not exists private.mcp_tools (
 );
 
 alter table private.mcp_tools
-    add constraint mcp_tools_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint mcp_tools_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists mcp_tools_workspace_idx on private.mcp_tools(workspace_id, actor_id, created_at desc);
 create index if not exists mcp_tools_category_idx on private.mcp_tools(category);
@@ -54,7 +54,7 @@ create table if not exists private.mcp_tool_executions (
 );
 
 alter table private.mcp_tool_executions
-    add constraint mcp_tool_executions_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint mcp_tool_executions_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists mcp_tool_executions_workspace_idx on private.mcp_tool_executions(workspace_id, actor_id, started_at desc);
 create index if not exists mcp_tool_executions_tool_idx on private.mcp_tool_executions(tool_id, started_at desc);
@@ -78,7 +78,7 @@ create table if not exists private.mcp_rate_limits (
 );
 
 alter table private.mcp_rate_limits
-    add constraint mcp_rate_limits_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint mcp_rate_limits_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists mcp_rate_limits_workspace_idx on private.mcp_rate_limits(workspace_id, actor_id, tool_id);
 
@@ -88,6 +88,7 @@ create policy mcp_rate_limits_owner_policy on private.mcp_rate_limits
 
 -- Register MCP tool function.
 create function private.register_mcp_tool_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_tool_id text,
@@ -114,27 +115,27 @@ begin
     end if;
 
     if exists (select 1 from private.mcp_tools where tool_id = p_tool_id and workspace_id = p_workspace) then
-        raise exception 'Tool already registered' using errcode='409';
+        raise exception 'Tool already registered' using errcode='23505';
     end if;
 
     if p_category not in ('knowledge','memory','analysis','workflow','document','image','audio','video','system','custom') then
-        raise exception 'Invalid category' using errcode='422';
+        raise exception 'Invalid category' using errcode='22023';
     end if;
 
     if p_auth_type not in ('none','api_key','bearer_token','oauth2','mcp_auth') then
-        raise exception 'Invalid auth type' using errcode='422';
+        raise exception 'Invalid auth type' using errcode='22023';
     end if;
 
     if p_status not in ('available','deprecated','disabled','maintenance') then
-        raise exception 'Invalid status' using errcode='422';
+        raise exception 'Invalid status' using errcode='22023';
     end if;
 
     if p_rate_limit < 1 or p_rate_limit > 1000 then
-        raise exception 'Rate limit must be between 1 and 1000' using errcode='422';
+        raise exception 'Rate limit must be between 1 and 1000' using errcode='22023';
     end if;
 
     if p_timeout_seconds < 1 or p_timeout_seconds > 3600 then
-        raise exception 'Timeout must be between 1 and 3600 seconds' using errcode='422';
+        raise exception 'Timeout must be between 1 and 3600 seconds' using errcode='22023';
     end if;
 
     insert into private.mcp_tools (
@@ -161,8 +162,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.register_mcp_tool_impl(uuid,uuid,text,text,text,text,jsonb,jsonb,text,text[],integer,integer,text,text,text[],jsonb) from public,anon,authenticated,service_role;
-grant execute on function private.register_mcp_tool_impl(uuid,uuid,text,text,text,text,jsonb,jsonb,text,text[],integer,integer,text,text,text[],jsonb) to service_role;
+revoke all on function private.register_mcp_tool_impl(uuid,uuid,uuid,text,text,text,text,jsonb,jsonb,text,text[],integer,integer,text,text,text[],jsonb) from public,anon,authenticated,service_role;
+grant execute on function private.register_mcp_tool_impl(uuid,uuid,uuid,text,text,text,text,jsonb,jsonb,text,text[],integer,integer,text,text,text[],jsonb) to service_role;
 
 create function public.register_mcp_tool(
     p_id uuid,
@@ -184,17 +185,14 @@ create function public.register_mcp_tool(
     p_examples jsonb
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.register_mcp_tool_impl(
-    p_id, p_workspace, p_actor, p_tool_id, p_name, p_description, p_category,
-    p_parameters, p_returns, p_auth_type, p_required_scopes, p_rate_limit,
-    p_timeout_seconds, p_version, p_status, p_tags, p_examples
-);
+select private.register_mcp_tool_impl(p_id, p_workspace, p_actor, p_tool_id, p_name, p_description, p_category, p_parameters, p_returns, p_auth_type, p_required_scopes, p_rate_limit, p_timeout_seconds, p_version, p_status, p_tags, p_examples);
 $$;
 revoke all on function public.register_mcp_tool(uuid,uuid,uuid,text,text,text,text,jsonb,jsonb,text,text[],integer,integer,text,text,text[],jsonb) from public,anon,authenticated,service_role;
-grant execute on function public.register_mcp_tool(uuid,uuid,uuid,text,text,text,text,jsonb,jsonb,text,text[],integer,integer,text,text,text[],jsonb) to authenticated;
+grant execute on function public.register_mcp_tool(uuid,uuid,uuid,text,text,text,text,jsonb,jsonb,text,text[],integer,integer,text,text,text[],jsonb) to service_role;
 
 -- Record tool execution.
 create function private.record_tool_execution_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_tool_id text,
@@ -235,8 +233,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_tool_execution_impl(uuid,uuid,text,uuid,jsonb,boolean,jsonb,text,integer,timestamptz,timestamptz) from public,anon,authenticated,service_role;
-grant execute on function private.record_tool_execution_impl(uuid,uuid,text,uuid,jsonb,boolean,jsonb,text,integer,timestamptz,timestamptz) to service_role;
+revoke all on function private.record_tool_execution_impl(uuid,uuid,uuid,text,uuid,jsonb,boolean,jsonb,text,integer,timestamptz,timestamptz) from public,anon,authenticated,service_role;
+grant execute on function private.record_tool_execution_impl(uuid,uuid,uuid,text,uuid,jsonb,boolean,jsonb,text,integer,timestamptz,timestamptz) to service_role;
 
 create function public.record_tool_execution(
     p_id uuid,
@@ -253,13 +251,10 @@ create function public.record_tool_execution(
     p_completed_at timestamptz
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_tool_execution_impl(
-    p_id, p_workspace, p_actor, p_tool_id, p_execution_id, p_arguments,
-    p_success, p_result, p_error, p_execution_time_ms, p_started_at, p_completed_at
-);
+select private.record_tool_execution_impl(p_id, p_workspace, p_actor, p_tool_id, p_execution_id, p_arguments, p_success, p_result, p_error, p_execution_time_ms, p_started_at, p_completed_at);
 $$;
 revoke all on function public.record_tool_execution(uuid,uuid,uuid,text,uuid,jsonb,boolean,jsonb,text,integer,timestamptz,timestamptz) from public,anon,authenticated,service_role;
-grant execute on function public.record_tool_execution(uuid,uuid,uuid,text,uuid,jsonb,boolean,jsonb,text,integer,timestamptz,timestamptz) to authenticated;
+grant execute on function public.record_tool_execution(uuid,uuid,uuid,text,uuid,jsonb,boolean,jsonb,text,integer,timestamptz,timestamptz) to service_role;
 
 -- Check and update rate limit.
 create function private.check_rate_limit_impl(
@@ -323,9 +318,9 @@ create function public.check_rate_limit(
     p_limit integer
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.check_rate_limit_impl(p_id, p_workspace, p_actor, p_tool_id, p_limit)
+select private.check_rate_limit_impl(p_workspace, p_actor, p_tool_id, p_limit)
 $$;
 revoke all on function public.check_rate_limit(uuid,uuid,uuid,text,integer) from public,anon,authenticated,service_role;
-grant execute on function public.check_rate_limit(uuid,uuid,uuid,text,integer) to authenticated;
+grant execute on function public.check_rate_limit(uuid,uuid,uuid,text,integer) to service_role;
 
 commit;

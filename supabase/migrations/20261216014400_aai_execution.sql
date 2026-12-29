@@ -25,7 +25,7 @@ create table if not exists private.aai_execution_steps (
 );
 
 alter table private.aai_execution_steps
-    add constraint aai_execution_steps_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint aai_execution_steps_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists aai_execution_steps_plan_idx on private.aai_execution_steps(plan_id, step_id);
 create index if not exists aai_execution_steps_workspace_idx on private.aai_execution_steps(workspace_id, actor_id, created_at desc);
@@ -52,7 +52,7 @@ create table if not exists private.aai_delegations (
 );
 
 alter table private.aai_delegations
-    add constraint aai_delegations_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint aai_delegations_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists aai_delegations_plan_idx on private.aai_delegations(plan_id, parent_step_id);
 
@@ -73,7 +73,7 @@ create table if not exists private.aai_fan_in_results (
 );
 
 alter table private.aai_fan_in_results
-    add constraint aai_fan_in_results_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint aai_fan_in_results_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists aai_fan_in_results_delegation_idx on private.aai_fan_in_results(delegation_id);
 
@@ -97,7 +97,7 @@ create table if not exists private.aai_replan_triggers (
 );
 
 alter table private.aai_replan_triggers
-    add constraint aai_replan_triggers_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint aai_replan_triggers_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists aai_replan_triggers_plan_idx on private.aai_replan_triggers(plan_id, triggered_at desc);
 
@@ -119,7 +119,7 @@ create table if not exists private.aai_execution_fences (
 );
 
 alter table private.aai_execution_fences
-    add constraint aai_execution_fences_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint aai_execution_fences_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists aai_execution_fences_resource_idx on private.aai_execution_fences(resource_id, execution_id);
 
@@ -142,7 +142,7 @@ create table if not exists private.aai_redis_dispatch (
 );
 
 alter table private.aai_redis_dispatch
-    add constraint aai_redis_dispatch_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint aai_redis_dispatch_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists aai_redis_dispatch_queue_idx on private.aai_redis_dispatch(queue_name, status);
 create index if not exists aai_redis_dispatch_workspace_idx on private.aai_redis_dispatch(workspace_id, actor_id, created_at desc);
@@ -169,7 +169,7 @@ create table if not exists private.aai_tool_executions (
 );
 
 alter table private.aai_tool_executions
-    add constraint aai_tool_executions_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint aai_tool_executions_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists aai_tool_executions_workspace_idx on private.aai_tool_executions(workspace_id, actor_id, created_at desc);
 create index if not exists aai_tool_executions_step_idx on private.aai_tool_executions(step_id);
@@ -192,7 +192,7 @@ create table if not exists private.aai_knowledge_operations (
 );
 
 alter table private.aai_knowledge_operations
-    add constraint aai_knowledge_operations_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint aai_knowledge_operations_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists aai_knowledge_operations_workspace_idx on private.aai_knowledge_operations(workspace_id, actor_id, created_at desc);
 
@@ -229,7 +229,7 @@ begin
     end if;
 
     if p_status not in ('pending','running','completed','failed','cancelled','skipped') then
-        raise exception 'Invalid status' using errcode='422';
+        raise exception 'Invalid status' using errcode='22023';
     end if;
 
     insert into private.aai_execution_steps (
@@ -274,14 +274,10 @@ create function public.record_execution_step(
     p_retry_count integer
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_execution_step_impl(
-    p_id, p_workspace, p_actor, p_plan_id, p_step_id, p_agent_id, p_capability,
-    p_arguments, p_status, p_started_at, p_completed_at, p_result, p_error,
-    p_tokens_used, p_vram_used_mb, p_execution_time_ms, p_retry_count
-);
+select private.record_execution_step_impl(p_id, p_workspace, p_actor, p_plan_id, p_step_id, p_agent_id, p_capability, p_arguments, p_status, p_started_at, p_completed_at, p_result, p_error, p_tokens_used, p_vram_used_mb, p_execution_time_ms, p_retry_count);
 $$;
 revoke all on function public.record_execution_step(uuid,uuid,uuid,uuid,text,text,text,jsonb,text,timestamptz,timestamptz,jsonb,text,integer,integer,integer,integer) from public,anon,authenticated,service_role;
-grant execute on function public.record_execution_step(uuid,uuid,uuid,uuid,text,text,text,jsonb,text,timestamptz,timestamptz,jsonb,text,integer,integer,integer,integer) to authenticated;
+grant execute on function public.record_execution_step(uuid,uuid,uuid,uuid,text,text,text,jsonb,text,timestamptz,timestamptz,jsonb,text,integer,integer,integer,integer) to service_role;
 
 
 -- Record delegation.
@@ -306,11 +302,11 @@ begin
     end if;
 
     if p_delegation_type not in ('parallel','sequential','conditional','synthesis') then
-        raise exception 'Invalid delegation type' using errcode='422';
+        raise exception 'Invalid delegation type' using errcode='22023';
     end if;
 
     if p_status not in ('pending','running','completed','failed','cancelled') then
-        raise exception 'Invalid status' using errcode='422';
+        raise exception 'Invalid status' using errcode='22023';
     end if;
 
     insert into private.aai_delegations (
@@ -330,8 +326,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_delegation_impl(uuid,uuid,uuid,uuid,text,text[],text,text,text) from public,anon,authenticated,service_role;
-grant execute on function private.record_delegation_impl(uuid,uuid,uuid,uuid,text,text[],text,text,text) to service_role;
+revoke all on function private.record_delegation_impl(uuid,uuid,uuid,uuid,text,text,text[],text,text,text) from public,anon,authenticated,service_role;
+grant execute on function private.record_delegation_impl(uuid,uuid,uuid,uuid,text,text,text[],text,text,text) to service_role;
 
 create function public.record_delegation(
     p_id uuid,
@@ -348,8 +344,8 @@ create function public.record_delegation(
 language sql security invoker set search_path='' as $$
 select private.record_delegation_impl(p_id, p_workspace, p_actor, p_plan_id, p_delegation_id, p_parent_step_id, p_child_steps, p_delegation_type, p_condition, p_status)
 $$;
-revoke all on function public.record_delegation(uuid,uuid,uuid,uuid,text,text[],text,text,text) from public,anon,authenticated,service_role;
-grant execute on function public.record_delegation(uuid,uuid,uuid,uuid,text,text[],text,text,text) to authenticated;
+revoke all on function public.record_delegation(uuid,uuid,uuid,uuid,text,text,text[],text,text,text) from public,anon,authenticated,service_role;
+grant execute on function public.record_delegation(uuid,uuid,uuid,uuid,text,text,text[],text,text,text) to service_role;
 
 
 -- Record fan-in result.
@@ -404,7 +400,7 @@ language sql security invoker set search_path='' as $$
 select private.record_fan_in_result_impl(p_id, p_workspace, p_actor, p_delegation_id, p_child_results, p_aggregated_result, p_success)
 $$;
 revoke all on function public.record_fan_in_result(uuid,uuid,uuid,uuid,jsonb,jsonb,boolean) from public,anon,authenticated,service_role;
-grant execute on function public.record_fan_in_result(uuid,uuid,uuid,uuid,jsonb,jsonb,boolean) to authenticated;
+grant execute on function public.record_fan_in_result(uuid,uuid,uuid,uuid,jsonb,jsonb,boolean) to service_role;
 
 
 -- Record replan trigger.
@@ -427,7 +423,7 @@ begin
     end if.
 
     if p_trigger_type not in ('failure','timeout','budget_exceeded','cancellation','recovery') then
-        raise exception 'Invalid trigger type' using errcode='422';
+        raise exception 'Invalid trigger type' using errcode='22023';
     end if.
 
     trigger_id := gen_random_uuid();
@@ -465,7 +461,7 @@ language sql security invoker set search_path='' as $$
 select private.record_replan_trigger_impl(p_id, p_workspace, p_actor, p_plan_id, p_trigger_type, p_failed_step_id, p_reason, p_context)
 $$;
 revoke all on function public.record_replan_trigger(uuid,uuid,uuid,uuid,text,text,text,jsonb) from public,anon,authenticated,service_role;
-grant execute on function public.record_replan_trigger(uuid,uuid,uuid,uuid,text,text,text,jsonb) to authenticated;
+grant execute on function public.record_replan_trigger(uuid,uuid,uuid,uuid,text,text,text,jsonb) to service_role;
 
 
 -- Record execution fence.
@@ -487,7 +483,7 @@ begin
 
     -- Check if fence already exists
     if exists (select 1 from private.aai_execution_fences where resource_id = p_resource_id and workspace_id = p_workspace) then
-        raise exception 'Fence already exists' using errcode='409';
+        raise exception 'Fence already exists' using errcode='23505';
     end if.
 
     insert into private.aai_execution_fences (
@@ -518,8 +514,8 @@ create function public.record_execution_fence(
 language sql security invoker set search_path='' as $$
 select private.record_execution_fence_impl(p_id, p_workspace, p_actor, p_resource_id, p_execution_id, p_timeout_seconds)
 $$;
-revoke all on function public.record_execution_fence(uuid,uuid,uuid,uuid,text,uuid,integer) from public,anon,authenticated,service_role;
-grant execute on function public.record_execution_fence(uuid,uuid,uuid,uuid,text,uuid,integer) to authenticated;
+revoke all on function public.record_execution_fence(uuid,uuid,uuid,text,uuid,integer) from public,anon,authenticated,service_role;
+grant execute on function public.record_execution_fence(uuid,uuid,uuid,text,uuid,integer) to service_role;
 
 
 -- Release execution fence.
@@ -563,7 +559,7 @@ language sql security invoker set search_path='' as $$
 select private.release_execution_fence_impl(p_id, p_workspace, p_actor, p_resource_id, p_execution_id)
 $$;
 revoke all on function public.release_execution_fence(uuid,uuid,uuid,text,uuid) from public,anon,authenticated,service_role;
-grant execute on function public.release_execution_fence(uuid,uuid,uuid,text,uuid) to authenticated;
+grant execute on function public.release_execution_fence(uuid,uuid,uuid,text,uuid) to service_role;
 
 
 -- Record redis dispatch.
@@ -585,7 +581,7 @@ begin
     end if.
 
     if p_status not in ('queued','dispatched','processing','completed','failed') then
-        raise exception 'Invalid status' using errcode='422';
+        raise exception 'Invalid status' using errcode='22023';
     end if.
 
     dispatch_id := gen_random_uuid();
@@ -621,7 +617,7 @@ language sql security invoker set search_path='' as $$
 select private.record_redis_dispatch_impl(p_id, p_workspace, p_actor, p_queue_name, p_channel_name, p_task_payload, p_status)
 $$;
 revoke all on function public.record_redis_dispatch(uuid,uuid,uuid,text,text,jsonb,text) from public,anon,authenticated,service_role;
-grant execute on function public.record_redis_dispatch(uuid,uuid,uuid,text,text,jsonb,text) to authenticated;
+grant execute on function public.record_redis_dispatch(uuid,uuid,uuid,text,text,jsonb,text) to service_role;
 
 
 -- Record tool execution with approval.
@@ -648,7 +644,7 @@ begin
     end if.
 
     if p_approval_status not in ('pending','approved','rejected','revoked','executed') then
-        raise exception 'Invalid approval status' using errcode='422';
+        raise exception 'Invalid approval status' using errcode='22023';
     end if.
 
     exec_id := gen_random_uuid();
@@ -690,7 +686,7 @@ language sql security invoker set search_path='' as $$
 select private.record_tool_execution_impl(p_id, p_workspace, p_actor, p_step_id, p_tool_name, p_arguments, p_approval_id, p_approval_status, p_approval_reason, p_result, p_error, p_executed_at)
 $$;
 revoke all on function public.record_tool_execution(uuid,uuid,uuid,uuid,text,jsonb,uuid,text,text,jsonb,text,timestamptz) from public,anon,authenticated,service_role;
-grant execute on function public.record_tool_execution(uuid,uuid,uuid,uuid,text,jsonb,uuid,text,text,jsonb,text,timestamptz) to authenticated;
+grant execute on function public.record_tool_execution(uuid,uuid,uuid,uuid,text,jsonb,uuid,text,text,jsonb,text,timestamptz) to service_role;
 
 
 -- Record knowledge operation.
@@ -713,11 +709,11 @@ begin
     end if.
 
     if p_operation not in ('search','store','retrieve','delete') then
-        raise exception 'Invalid operation' using errcode='422';
+        raise exception 'Invalid operation' using errcode='22023';
     end if.
 
     if p_scope not in ('personal','workspace','shared') then
-        raise exception 'Invalid scope' using errcode='422';
+        raise exception 'Invalid scope' using errcode='22023';
     end if.
 
     op_id := gen_random_uuid();
@@ -753,6 +749,6 @@ language sql security invoker set search_path='' as $$
 select private.record_knowledge_operation_impl(p_id, p_workspace, p_actor, p_operation, p_scope, p_query, p_content, p_result)
 $$;
 revoke all on function public.record_knowledge_operation(uuid,uuid,uuid,text,text,text,text,jsonb) from public,anon,authenticated,service_role;
-grant execute on function public.record_knowledge_operation(uuid,uuid,uuid,text,text,text,text,jsonb) to authenticated;
+grant execute on function public.record_knowledge_operation(uuid,uuid,uuid,text,text,text,text,jsonb) to service_role;
 
 commit;

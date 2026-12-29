@@ -25,7 +25,7 @@ create table if not exists private.context_budget_allocations (
 );
 
 alter table private.context_budget_allocations
-    add constraint context_budget_allocations_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint context_budget_allocations_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists context_budget_allocations_workspace_idx on private.context_budget_allocations(workspace_id, actor_id, created_at desc);
 create index if not exists context_budget_allocations_objective_idx on private.context_budget_allocations(objective_id);
@@ -55,9 +55,7 @@ create index if not exists context_component_allocations_budget_idx on private.c
 alter table private.context_component_allocations enable row level security;
 create policy context_component_allocations_owner_policy on private.context_component_allocations
     for all to authenticated using (
-        actor_id = auth.uid() and workspace_id = (
-            select workspace_id from private.context_budget_allocations where id = budget_id
-        )
+        exists (select 1 from private.context_budget_allocations b where b.id=budget_id and b.actor_id=auth.uid())
     );
 
 -- Context compression history for tracking compression decisions and outcomes.
@@ -78,7 +76,7 @@ create table if not exists private.context_compression_history (
 );
 
 alter table private.context_compression_history
-    add constraint context_compression_history_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint context_compression_history_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists context_compression_history_workspace_idx on private.context_compression_history(workspace_id, actor_id, created_at desc);
 create index if not exists context_compression_history_objective_idx on private.context_compression_history(objective_id);
@@ -106,7 +104,7 @@ create table if not exists private.context_reconstruction_history (
 );
 
 alter table private.context_reconstruction_history
-    add constraint context_reconstruction_history_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint context_reconstruction_history_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists context_reconstruction_history_workspace_idx on private.context_reconstruction_history(workspace_id, actor_id, created_at desc);
 create index if not exists context_reconstruction_history_objective_idx on private.context_reconstruction_history(objective_id);
@@ -117,6 +115,7 @@ create policy context_reconstruction_history_owner_policy on private.context_rec
 
 -- Register context budget allocation function.
 create function private.register_context_budget_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_objective uuid,
@@ -142,7 +141,7 @@ begin
         raise exception 'Forbidden' using errcode='42501';
     end if;
 
-    budget_id := gen_random_uuid();
+    budget_id := p_id;
 
     insert into private.context_budget_allocations (
         id, workspace_id, actor_id, objective_id, intake_version,
@@ -178,8 +177,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.register_context_budget_impl(uuid,uuid,uuid,integer,integer,integer,integer,integer,integer,integer,integer,integer,boolean,jsonb,jsonb,jsonb) from public,anon,authenticated,service_role;
-grant execute on function private.register_context_budget_impl(uuid,uuid,uuid,integer,integer,integer,integer,integer,integer,integer,integer,boolean,jsonb,jsonb,jsonb) to service_role;
+revoke all on function private.register_context_budget_impl(uuid,uuid,uuid,uuid,integer,integer,integer,integer,integer,integer,integer,integer,integer,boolean,jsonb,jsonb,jsonb) from public,anon,authenticated,service_role;
+grant execute on function private.register_context_budget_impl(uuid,uuid,uuid,uuid,integer,integer,integer,integer,integer,integer,integer,integer,integer,boolean,jsonb,jsonb,jsonb) to service_role;
 
 create function public.register_context_budget(
     p_id uuid,
@@ -201,19 +200,14 @@ create function public.register_context_budget(
     p_dropped_components jsonb
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.register_context_budget_impl(
-    p_id, p_workspace, p_actor, p_objective, p_intake_version,
-    p_model_max_context, p_reserved_output_tokens, p_reserved_input_tokens,
-    p_safety_margin, p_available_context_tokens, p_total_allocated,
-    p_total_actual, p_remaining_tokens, p_can_fit,
-    p_overflow_components, p_truncated_components, p_dropped_components
-);
+select private.register_context_budget_impl(p_id, p_workspace, p_actor, p_objective, p_intake_version, p_model_max_context, p_reserved_output_tokens, p_reserved_input_tokens, p_safety_margin, p_available_context_tokens, p_total_allocated, p_total_actual, p_remaining_tokens, p_can_fit, p_overflow_components, p_truncated_components, p_dropped_components);
 $$;
-revoke all on function public.register_context_budget(uuid,uuid,uuid,integer,integer,integer,integer,integer,integer,integer,integer,boolean,jsonb,jsonb,jsonb) from public,anon,authenticated,service_role;
-grant execute on function public.register_context_budget(uuid,uuid,uuid,integer,integer,integer,integer,integer,integer,integer,integer,boolean,jsonb,jsonb,jsonb) to authenticated;
+revoke all on function public.register_context_budget(uuid,uuid,uuid,uuid,integer,integer,integer,integer,integer,integer,integer,integer,integer,boolean,jsonb,jsonb,jsonb) from public,anon,authenticated,service_role;
+grant execute on function public.register_context_budget(uuid,uuid,uuid,uuid,integer,integer,integer,integer,integer,integer,integer,integer,integer,boolean,jsonb,jsonb,jsonb) to service_role;
 
 -- Register context compression history.
 create function private.register_context_compression_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_objective uuid,
@@ -234,7 +228,7 @@ begin
         raise exception 'Forbidden' using errcode='42501';
     end if;
 
-    compression_id := gen_random_uuid();
+    compression_id := p_id;
 
     insert into private.context_compression_history (
         id, workspace_id, actor_id, objective_id, intake_version,
@@ -263,8 +257,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.register_context_compression_impl(uuid,uuid,uuid,integer,integer,integer,double precision,text,jsonb,jsonb,jsonb) from public,anon,authenticated,service_role;
-grant execute on function private.register_context_compression_impl(uuid,uuid,uuid,integer,integer,integer,double precision,text,jsonb,jsonb,jsonb) to service_role;
+revoke all on function private.register_context_compression_impl(uuid,uuid,uuid,uuid,integer,integer,integer,double precision,text,jsonb,jsonb,jsonb) from public,anon,authenticated,service_role;
+grant execute on function private.register_context_compression_impl(uuid,uuid,uuid,uuid,integer,integer,integer,double precision,text,jsonb,jsonb,jsonb) to service_role;
 
 create function public.register_context_compression(
     p_id uuid,
@@ -281,17 +275,14 @@ create function public.register_context_compression(
     p_provenance jsonb
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.register_context_compression_impl(
-    p_id, p_workspace, p_actor, p_objective, p_intake_version,
-    p_original_tokens, p_compressed_tokens, p_compression_ratio,
-    p_method, p_preserved_sections, p_dropped_sections, p_provenance
-);
+select private.register_context_compression_impl(p_id, p_workspace, p_actor, p_objective, p_intake_version, p_original_tokens, p_compressed_tokens, p_compression_ratio, p_method, p_preserved_sections, p_dropped_sections, p_provenance);
 $$;
-revoke all on function public.register_context_compression(uuid,uuid,uuid,integer,integer,integer,double precision,text,jsonb,jsonb,jsonb) from public,anon,authenticated,service_role;
-grant execute on function public.register_context_compression(uuid,uuid,uuid,integer,integer,integer,double precision,text,jsonb,jsonb,jsonb) to authenticated;
+revoke all on function public.register_context_compression(uuid,uuid,uuid,uuid,integer,integer,integer,double precision,text,jsonb,jsonb,jsonb) from public,anon,authenticated,service_role;
+grant execute on function public.register_context_compression(uuid,uuid,uuid,uuid,integer,integer,integer,double precision,text,jsonb,jsonb,jsonb) to service_role;
 
 -- Register context reconstruction attempt.
 create function private.register_context_reconstruction_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_objective uuid,
@@ -312,7 +303,7 @@ begin
         raise exception 'Forbidden' using errcode='42501';
     end if;
 
-    reconstruction_id := gen_random_uuid();
+    reconstruction_id := p_id;
 
     insert into private.context_reconstruction_history (
         id, workspace_id, actor_id, objective_id, intake_version,
@@ -341,8 +332,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.register_context_reconstruction_impl(uuid,uuid,uuid,integer,integer,boolean,boolean,text,jsonb,jsonb,jsonb) from public,anon,authenticated,service_role;
-grant execute on function private.register_context_reconstruction_impl(uuid,uuid,uuid,integer,integer,boolean,boolean,text,jsonb,jsonb,jsonb) to service_role;
+revoke all on function private.register_context_reconstruction_impl(uuid,uuid,uuid,uuid,integer,integer,boolean,boolean,text,jsonb,jsonb,jsonb) from public,anon,authenticated,service_role;
+grant execute on function private.register_context_reconstruction_impl(uuid,uuid,uuid,uuid,integer,integer,boolean,boolean,text,jsonb,jsonb,jsonb) to service_role;
 
 create function public.register_context_reconstruction(
     p_id uuid,
@@ -359,13 +350,9 @@ create function public.register_context_reconstruction(
     p_dropped_sections jsonb
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.register_context_reconstruction_impl(
-    p_id, p_workspace, p_actor, p_objective, p_intake_version,
-    p_compressed_tokens, p_reconstructed, p_reconstruction_possible,
-    p_reason, p_missing_sections, p_preserved_sections, p_dropped_sections
-);
+select private.register_context_reconstruction_impl(p_id, p_workspace, p_actor, p_objective, p_intake_version, p_compressed_tokens, p_reconstructed, p_reconstruction_possible, p_reason, p_missing_sections, p_preserved_sections, p_dropped_sections);
 $$;
-revoke all on function public.register_context_reconstruction(uuid,uuid,uuid,integer,integer,boolean,boolean,text,jsonb,jsonb,jsonb) from public,anon,authenticated,service_role;
-grant execute on function public.register_context_reconstruction(uuid,uuid,uuid,integer,integer,boolean,boolean,text,jsonb,jsonb,jsonb) to authenticated;
+revoke all on function public.register_context_reconstruction(uuid,uuid,uuid,uuid,integer,integer,boolean,boolean,text,jsonb,jsonb,jsonb) from public,anon,authenticated,service_role;
+grant execute on function public.register_context_reconstruction(uuid,uuid,uuid,uuid,integer,integer,boolean,boolean,text,jsonb,jsonb,jsonb) to service_role;
 
 commit;

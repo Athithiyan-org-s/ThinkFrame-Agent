@@ -24,7 +24,7 @@ create table if not exists private.model_routing_decisions (
 );
 
 alter table private.model_routing_decisions
-    add constraint model_routing_decisions_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint model_routing_decisions_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists model_routing_decisions_workspace_idx on private.model_routing_decisions(workspace_id, actor_id, created_at desc);
 create index if not exists model_routing_decisions_objective_idx on private.model_routing_decisions(objective_id);
@@ -55,7 +55,7 @@ create table if not exists private.model_performance_tracking (
 );
 
 alter table private.model_performance_tracking
-    add constraint model_performance_tracking_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint model_performance_tracking_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists model_performance_tracking_workspace_idx on private.model_performance_tracking(workspace_id, actor_id, last_used_at desc);
 create index if not exists model_performance_tracking_model_idx on private.model_performance_tracking(model_id);
@@ -66,6 +66,7 @@ create policy model_performance_tracking_owner_policy on private.model_performan
 
 -- Record routing decision function.
 create function private.record_routing_decision_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_objective uuid,
@@ -90,7 +91,7 @@ begin
         raise exception 'Forbidden' using errcode='42501';
     end if;
 
-    decision_id := gen_random_uuid();
+    decision_id := p_id;
 
     insert into private.model_routing_decisions (
         id, workspace_id, actor_id, objective_id, intake_version,
@@ -121,8 +122,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_routing_decision_impl(uuid,uuid,uuid,integer,text,text,text,text,text,text,text,double precision,integer,integer,text[]) from public,anon,authenticated,service_role;
-grant execute on function private.record_routing_decision_impl(uuid,uuid,uuid,integer,text,text,text,text,text,text,text,double precision,integer,integer,text[]) to service_role;
+revoke all on function private.record_routing_decision_impl(uuid,uuid,uuid,uuid,integer,text,text,text,text,text,text,text,double precision,integer,integer,text[]) from public,anon,authenticated,service_role;
+grant execute on function private.record_routing_decision_impl(uuid,uuid,uuid,uuid,integer,text,text,text,text,text,text,text,double precision,integer,integer,text[]) to service_role;
 
 create function public.record_routing_decision(
     p_id uuid,
@@ -143,16 +144,10 @@ create function public.record_routing_decision(
     p_alternatives text[]
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_routing_decision_impl(
-    p_id, p_workspace, p_actor, p_objective, p_intake_version,
-    p_task_type, p_selected_model_id, p_selected_model_alias,
-    p_selected_model_engine, p_selected_model_type, p_selected_model_format,
-    p_reasoning, p_confidence_score, p_estimated_latency_ms,
-    p_estimated_vram_mb, p_alternatives
-);
+select private.record_routing_decision_impl(p_id, p_workspace, p_actor, p_objective, p_intake_version, p_task_type, p_selected_model_id, p_selected_model_alias, p_selected_model_engine, p_selected_model_type, p_selected_model_format, p_reasoning, p_confidence_score, p_estimated_latency_ms, p_estimated_vram_mb, p_alternatives);
 $$;
-revoke all on function public.record_routing_decision(uuid,uuid,uuid,integer,text,text,text,text,text,text,text,double precision,integer,integer,text[]) from public,anon,authenticated,service_role;
-grant execute on function public.record_routing_decision(uuid,uuid,uuid,integer,text,text,text,text,text,text,text,double precision,integer,integer,text[]) to authenticated;
+revoke all on function public.record_routing_decision(uuid,uuid,uuid,uuid,integer,text,text,text,text,text,text,text,double precision,integer,integer,text[]) from public,anon,authenticated,service_role;
+grant execute on function public.record_routing_decision(uuid,uuid,uuid,uuid,integer,text,text,text,text,text,text,text,double precision,integer,integer,text[]) to service_role;
 
 -- Record inference performance.
 create function private.record_model_performance_impl(
@@ -215,8 +210,8 @@ begin
     return perf_record;
 end
 $body$;
-revoke all on function private.record_model_performance_impl(uuid,uuid,text,text,text,integer,integer,boolean) from public,anon,authenticated,service_role;
-grant execute on function private.record_model_performance_impl(uuid,uuid,text,text,text,integer,integer,boolean) to service_role;
+revoke all on function private.record_model_performance_impl(uuid,uuid,text,text,text,integer,integer,integer,boolean) from public,anon,authenticated,service_role;
+grant execute on function private.record_model_performance_impl(uuid,uuid,text,text,text,integer,integer,integer,boolean) to service_role;
 
 create function public.record_model_performance(
     p_workspace uuid,
@@ -230,12 +225,9 @@ create function public.record_model_performance(
     p_success boolean
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_model_performance_impl(
-    p_workspace, p_actor, p_model_id, p_model_alias, p_task_type,
-    p_latency_ms, p_tokens_in, p_tokens_out, p_success
-);
+select private.record_model_performance_impl(p_workspace, p_actor, p_model_id, p_model_alias, p_task_type, p_latency_ms, p_tokens_in, p_tokens_out, p_success);
 $$;
-revoke all on function public.record_model_performance(uuid,uuid,text,text,text,integer,integer,boolean) from public,anon,authenticated,service_role;
-grant execute on function public.record_model_performance(uuid,uuid,text,text,text,integer,integer,boolean) to authenticated;
+revoke all on function public.record_model_performance(uuid,uuid,text,text,text,integer,integer,integer,boolean) from public,anon,authenticated,service_role;
+grant execute on function public.record_model_performance(uuid,uuid,text,text,text,integer,integer,integer,boolean) to service_role;
 
 commit;

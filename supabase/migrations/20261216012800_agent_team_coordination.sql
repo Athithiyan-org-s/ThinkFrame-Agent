@@ -18,7 +18,7 @@ create table if not exists private.agent_teams (
 );
 
 alter table private.agent_teams
-    add constraint agent_teams_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint agent_teams_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists agent_teams_workspace_idx on private.agent_teams(workspace_id, created_at desc);
 create index if not exists agent_teams_actor_idx on private.agent_teams(actor_id, created_at desc);
@@ -50,7 +50,7 @@ create index if not exists agent_team_members_team_idx on private.agent_team_mem
 
 alter table private.agent_team_members enable row level security;
 create policy agent_team_members_owner_policy on private.agent_team_members
-    for all to authenticated using (actor_id = auth.uid());
+    for all to authenticated using (exists (select 1 from private.agent_teams t where t.id=team_id and t.actor_id=auth.uid()));
 
 -- Team execution results per member.
 create table if not exists private.agent_team_results (
@@ -70,7 +70,7 @@ create index if not exists agent_team_results_team_idx on private.agent_team_res
 
 alter table private.agent_team_results enable row level security;
 create policy agent_team_results_owner_policy on private.agent_team_results
-    for all to authenticated using (actor_id = auth.uid());
+    for all to authenticated using (exists (select 1 from private.agent_teams t where t.id=team_id and t.actor_id=auth.uid()));
 
 -- Register teams function.
 create function private.register_agent_team_impl(
@@ -97,19 +97,19 @@ begin
         raise exception 'Forbidden' using errcode='42501';
     end if;
 
-    select into existing row_to_json(t)
-    from private.workspaces w
-    where w.id = p_workspace and w.actor_id = p_actor
+    select into existing row_to_json(w)
+    from public.workspace_members w
+    where w.workspace_id = p_workspace and w.user_id = p_actor and w.status = 'active' and w.role <> 'viewer'
     limit 1;
 
     if existing is null then
-        raise exception 'Workspace not found or not accessible' using errcode='404';
+        raise exception 'Workspace not found or not accessible' using errcode='P0002';
     end if;
 
     select count(*) into member_count from jsonb_array_elements(p_members) as m(member);
 
     if member_count < 1 or member_count > 8 then
-        raise exception 'Team must have between 1 and 8 members' using errcode='422';
+        raise exception 'Team must have between 1 and 8 members' using errcode='22023';
     end if;
 
     for member_record in select value from jsonb_array_elements(p_members) as m(member) loop
@@ -118,11 +118,11 @@ begin
     end loop;
 
     if total_steps > p_total_step_limit then
-        raise exception 'Team step limit exceeded' using errcode='422';
+        raise exception 'Team step limit exceeded' using errcode='22023';
     end if;
 
     if total_output > p_shared_budget_bytes then
-        raise exception 'Team output budget exceeded' using errcode='422';
+        raise exception 'Team output budget exceeded' using errcode='22023';
     end if;
 
     team_id := p_id;
@@ -164,10 +164,10 @@ grant execute on function private.register_agent_team_impl(uuid,uuid,uuid,jsonb,
 
 create function public.register_agent_team(p_id uuid,p_workspace uuid,p_actor uuid,p_members jsonb,p_objective_digest text,p_shared_budget_bytes bigint,p_total_step_limit integer,p_allow_parallel boolean,p_require_consent boolean)
 returns jsonb language sql security invoker set search_path='' as $$
-select private.register_agent_team_impl(p_id,p_workspace,p_actor,p_members,p_objective_digest,p_shared_budget_bytes,p_total_step_limit,p_allow_parallel,p_require_consent)
+select private.register_agent_team_impl(p_workspace, p_actor, p_id, p_members, p_objective_digest, p_shared_budget_bytes, p_total_step_limit, p_allow_parallel, p_require_consent)
 $$;
 revoke all on function public.register_agent_team(uuid,uuid,uuid,jsonb,text,bigint,integer,boolean,boolean) from public,anon,authenticated,service_role;
-grant execute on function public.register_agent_team(uuid,uuid,uuid,jsonb,text,bigint,integer,boolean,boolean) to authenticated;
+grant execute on function public.register_agent_team(uuid,uuid,uuid,jsonb,text,bigint,integer,boolean,boolean) to service_role;
 
 -- Authorize a team member for execution.
 create function private.authorize_agent_team_member_impl(
@@ -193,7 +193,7 @@ begin
     limit 1;
 
     if existing is null then
-        raise exception 'Team not found or not accessible' using errcode='404';
+        raise exception 'Team not found or not accessible' using errcode='P0002';
     end if;
 
     update private.agent_team_members
@@ -202,7 +202,7 @@ begin
       and authorization_state = 'pending';
 
     if not found then
-        raise exception 'Team member not found or already authorized' using errcode='404';
+        raise exception 'Team member not found or already authorized' using errcode='P0002';
     end if;
 
     return jsonb_build_object(
@@ -219,9 +219,9 @@ grant execute on function private.authorize_agent_team_member_impl(uuid,uuid,uui
 
 create function public.authorize_agent_team_member(p_id uuid,p_workspace uuid,p_actor uuid,p_member_id text,p_role text,p_content_digest text)
 returns jsonb language sql security invoker set search_path='' as $$
-select private.authorize_agent_team_member_impl(p_id,p_workspace,p_actor,p_member_id,p_role,p_content_digest)
+select private.authorize_agent_team_member_impl(p_workspace, p_actor, p_id, p_member_id, p_role, p_content_digest)
 $$;
 revoke all on function public.authorize_agent_team_member(uuid,uuid,uuid,text,text,text) from public,anon,authenticated,service_role;
-grant execute on function public.authorize_agent_team_member(uuid,uuid,uuid,text,text,text) to authenticated;
+grant execute on function public.authorize_agent_team_member(uuid,uuid,uuid,text,text,text) to service_role;
 
 commit;

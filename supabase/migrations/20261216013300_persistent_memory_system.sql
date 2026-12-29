@@ -28,7 +28,7 @@ create table if not exists private.persistent_memories (
 );
 
 alter table private.persistent_memories
-    add constraint persistent_memories_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint persistent_memories_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists persistent_memories_workspace_idx on private.persistent_memories(workspace_id, actor_id, created_at desc);
 create index if not exists persistent_memories_type_idx on private.persistent_memories(memory_type, relevance_score desc);
@@ -66,11 +66,11 @@ begin
     end if;
 
     if p_confidence < 0 or p_confidence > 1 then
-        raise exception 'Confidence must be between 0 and 1' using errcode='422';
+        raise exception 'Confidence must be between 0 and 1' using errcode='22023';
     end if;
 
     if p_relevance_score < 0 or p_relevance_score > 1 then
-        raise exception 'Relevance score must be between 0 and 1' using errcode='422';
+        raise exception 'Relevance score must be between 0 and 1' using errcode='22023';
     end if;
 
     memory_id := gen_random_uuid();
@@ -136,14 +136,10 @@ create function public.extract_memory(
     p_relevance_factors jsonb
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.extract_memory_impl(
-    p_id, p_workspace, p_actor, p_content, p_source_objective_id, p_source_conversation_turn,
-    p_retention_days, p_memory_type, p_confidence, p_keywords, p_entities, p_topics,
-    p_relevance_score, p_relevance_factors
-);
+select private.extract_memory_impl(p_workspace, p_actor, p_content, p_source_objective_id, p_source_conversation_turn, p_retention_days, p_memory_type, p_confidence, p_keywords, p_entities, p_topics, p_relevance_score, p_relevance_factors);
 $$;
 revoke all on function public.extract_memory(uuid,uuid,uuid,text,uuid,text,integer,text,double precision,text[],text[],text[],double precision,jsonb) from public,anon,authenticated,service_role;
-grant execute on function public.extract_memory(uuid,uuid,uuid,text,uuid,text,integer,text,double precision,text[],text[],text[],double precision,jsonb) to authenticated;
+grant execute on function public.extract_memory(uuid,uuid,uuid,text,uuid,text,integer,text,double precision,text[],text[],text[],double precision,jsonb) to service_role;
 
 -- Memory consolidation function.
 create function private.consolidate_memories_impl(
@@ -165,11 +161,11 @@ begin
     end if;
 
     if p_similarity_threshold < 0 or p_similarity_threshold > 1 then
-        raise exception 'Similarity threshold must be between 0 and 1' using errcode='422';
+        raise exception 'Similarity threshold must be between 0 and 1' using errcode='22023';
     end if;
 
     if p_max_results < 1 or p_max_results > 200 then
-        raise exception 'Max results must be between 1 and 200' using errcode='422';
+        raise exception 'Max results must be between 1 and 200' using errcode='22023';
     end if;
 
     -- Find non-consolidated memories
@@ -261,12 +257,10 @@ create function public.consolidate_memories(
     p_max_results integer
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.consolidate_memories_impl(
-    p_id, p_workspace, p_actor, p_similarity_threshold, p_max_results
-);
+select private.consolidate_memories_impl(p_workspace, p_actor, p_similarity_threshold, p_max_results);
 $$;
 revoke all on function public.consolidate_memories(uuid,uuid,uuid,double precision,integer) from public,anon,authenticated,service_role;
-grant execute on function public.consolidate_memories(uuid,uuid,uuid,double precision,integer) to authenticated;
+grant execute on function public.consolidate_memories(uuid,uuid,uuid,double precision,integer) to service_role;
 
 -- Memory deduplication function.
 create function private.deduplicate_memories_impl(
@@ -391,10 +385,10 @@ create function public.deduplicate_memories(
     p_exact_match boolean
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.deduplicate_memories_impl(p_id, p_workspace, p_actor, p_exact_match)
+select private.deduplicate_memories_impl(p_workspace, p_actor, p_exact_match)
 $$;
 revoke all on function public.deduplicate_memories(uuid,uuid,uuid,boolean) from public,anon,authenticated,service_role;
-grant execute on function public.deduplicate_memories(uuid,uuid,uuid,boolean) to authenticated;
+grant execute on function public.deduplicate_memories(uuid,uuid,uuid,boolean) to service_role;
 
 -- Memory provenance lookup.
 create function private.get_memory_provenance_impl(
@@ -418,7 +412,7 @@ begin
     limit 1;
 
     if mem_record is null then
-        raise exception 'Memory not found or not accessible' using errcode='404';
+        raise exception 'Memory not found or not accessible' using errcode='P0002';
     end if;
 
     return mem_record;
@@ -434,10 +428,10 @@ create function public.get_memory_provenance(
     p_memory_id uuid
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.get_memory_provenance_impl(p_id, p_workspace, p_actor, p_memory_id)
+select private.get_memory_provenance_impl(p_workspace, p_actor, p_memory_id)
 $$;
 revoke all on function public.get_memory_provenance(uuid,uuid,uuid,uuid) from public,anon,authenticated,service_role;
-grant execute on function public.get_memory_provenance(uuid,uuid,uuid,uuid) to authenticated;
+grant execute on function public.get_memory_provenance(uuid,uuid,uuid,uuid) to service_role;
 
 -- Memory expiration function.
 create function private.expire_memories_impl(
@@ -486,9 +480,9 @@ create function public.expire_memories(
     p_actor uuid
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.expire_memories_impl(p_id, p_workspace, p_actor)
+select private.expire_memories_impl(p_workspace, p_actor)
 $$;
 revoke all on function public.expire_memories(uuid,uuid,uuid) from public,anon,authenticated,service_role;
-grant execute on function public.expire_memories(uuid,uuid,uuid) to authenticated;
+grant execute on function public.expire_memories(uuid,uuid,uuid) to service_role;
 
 commit;

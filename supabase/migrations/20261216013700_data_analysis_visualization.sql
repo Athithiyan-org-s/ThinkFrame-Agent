@@ -19,7 +19,7 @@ create table if not exists private.data_analysis_inspections (
 );
 
 alter table private.data_analysis_inspections
-    add constraint data_analysis_inspections_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint data_analysis_inspections_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists data_analysis_inspections_workspace_idx on private.data_analysis_inspections(workspace_id, actor_id, inspected_at desc);
 
@@ -43,7 +43,7 @@ create table if not exists private.data_analysis_cleaning (
 );
 
 alter table private.data_analysis_cleaning
-    add constraint data_analysis_cleaning_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint data_analysis_cleaning_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists data_analysis_cleaning_workspace_idx on private.data_analysis_cleaning(workspace_id, actor_id, cleaned_at desc);
 
@@ -75,7 +75,7 @@ create table if not exists private.data_analysis_statistics (
 );
 
 alter table private.data_analysis_statistics
-    add constraint data_analysis_statistics_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint data_analysis_statistics_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists data_analysis_statistics_workspace_idx on private.data_analysis_statistics(workspace_id, actor_id, column_name);
 
@@ -97,7 +97,7 @@ create table if not exists private.data_analysis_correlations (
 );
 
 alter table private.data_analysis_correlations
-    add constraint data_analysis_correlations_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint data_analysis_correlations_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists data_analysis_correlations_workspace_idx on private.data_analysis_correlations(workspace_id, actor_id, computed_at desc);
 
@@ -117,7 +117,7 @@ create table if not exists private.data_analysis_groupby (
 );
 
 alter table private.data_analysis_groupby
-    add constraint data_analysis_groupby_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint data_analysis_groupby_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists data_analysis_groupby_workspace_idx on private.data_analysis_groupby(workspace_id, actor_id, computed_at desc);
 
@@ -145,7 +145,7 @@ create table if not exists private.data_analysis_charts (
 );
 
 alter table private.data_analysis_charts
-    add constraint data_analysis_charts_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint data_analysis_charts_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists data_analysis_charts_workspace_idx on private.data_analysis_charts(workspace_id, actor_id, created_at desc);
 
@@ -167,7 +167,7 @@ create table if not exists private.data_analysis_exports (
 );
 
 alter table private.data_analysis_exports
-    add constraint data_analysis_exports_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint data_analysis_exports_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists data_analysis_exports_workspace_idx on private.data_analysis_exports(workspace_id, actor_id, exported_at desc);
 
@@ -177,6 +177,7 @@ create policy data_analysis_exports_owner_policy on private.data_analysis_export
 
 -- Data cleaning operations function.
 create function private.record_data_cleaning_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_original_shape jsonb,
@@ -195,7 +196,7 @@ begin
         raise exception 'Forbidden' using errcode='42501';
     end if;
 
-    cleaning_id := gen_random_uuid();
+    cleaning_id := p_id;
 
     insert into private.data_analysis_cleaning (
         id, workspace_id, actor_id, original_shape, cleaned_shape,
@@ -216,8 +217,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_data_cleaning_impl(uuid,uuid,jsonb,jsonb,integer,integer,jsonb,integer,jsonb) from public,anon,authenticated,service_role;
-grant execute on function private.record_data_cleaning_impl(uuid,uuid,jsonb,jsonb,integer,integer,jsonb,integer,jsonb) to service_role;
+revoke all on function private.record_data_cleaning_impl(uuid,uuid,uuid,jsonb,jsonb,integer,integer,jsonb,integer,jsonb) from public,anon,authenticated,service_role;
+grant execute on function private.record_data_cleaning_impl(uuid,uuid,uuid,jsonb,jsonb,integer,integer,jsonb,integer,jsonb) to service_role;
 
 create function public.record_data_cleaning(
     p_id uuid,
@@ -232,16 +233,14 @@ create function public.record_data_cleaning(
     p_dtypes_changed jsonb
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_data_cleaning_impl(
-    p_id, p_workspace, p_actor, p_original_shape, p_cleaned_shape,
-    p_rows_removed, p_columns_removed, p_missing_handled, p_outliers_removed, p_dtypes_changed
-);
+select private.record_data_cleaning_impl(p_id, p_workspace, p_actor, p_original_shape, p_cleaned_shape, p_rows_removed, p_columns_removed, p_missing_handled, p_outliers_removed, p_dtypes_changed);
 $$;
 revoke all on function public.record_data_cleaning(uuid,uuid,uuid,jsonb,jsonb,integer,integer,jsonb,integer,jsonb) from public,anon,authenticated,service_role;
-grant execute on function public.record_data_cleaning(uuid,uuid,uuid,jsonb,jsonb,integer,integer,jsonb,integer,jsonb) to authenticated;
+grant execute on function public.record_data_cleaning(uuid,uuid,uuid,jsonb,jsonb,integer,integer,jsonb,integer,jsonb) to service_role;
 
 -- Record statistical summary.
 create function private.record_statistics_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_column_name text,
@@ -268,7 +267,7 @@ begin
         raise exception 'Forbidden' using errcode='42501';
     end if;
 
-    stat_id := gen_random_uuid();
+    stat_id := p_id;
 
     insert into private.data_analysis_statistics (
         id, workspace_id, actor_id, column_name, count, mean, median, std,
@@ -290,8 +289,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_statistics_impl(uuid,uuid,text,bigint,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,bigint,bigint) from public,anon,authenticated,service_role;
-grant execute on function private.record_statistics_impl(uuid,uuid,text,bigint,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,bigint,bigint) to service_role;
+revoke all on function private.record_statistics_impl(uuid,uuid,uuid,text,bigint,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,bigint,bigint) from public,anon,authenticated,service_role;
+grant execute on function private.record_statistics_impl(uuid,uuid,uuid,text,bigint,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,bigint,bigint) to service_role;
 
 create function public.record_statistics(
     p_id uuid,
@@ -314,14 +313,10 @@ create function public.record_statistics(
     p_unique bigint
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_statistics_impl(
-    p_id, p_workspace, p_actor, p_column_name, p_count, p_mean,
-    p_median, p_std, p_min_val, p_max_val, p_q25, p_q50, p_q75,
-    p_iqr, p_skewness, p_kurtosis, p_missing, p_unique_count
-);
+select private.record_statistics_impl(p_id, p_workspace, p_actor, p_column_name, p_count, p_mean, p_median, p_std, p_min, p_max, p_q25, p_q50, p_q75, p_iqr, p_skewness, p_kurtosis, p_missing, p_unique);
 $$;
-revoke all on function public.record_statistics(uuid,uuid,text,bigint,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,bigint,bigint) from public,anon,authenticated,service_role;
-grant execute on function public.record_statistics(uuid,uuid,text,bigint,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,bigint,bigint) to authenticated;
+revoke all on function public.record_statistics(uuid,uuid,uuid,text,bigint,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,bigint,bigint) from public,anon,authenticated,service_role;
+grant execute on function public.record_statistics(uuid,uuid,uuid,text,bigint,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,double precision,bigint,bigint) to service_role;
 
 -- Record correlation result.
 create function private.record_correlation_impl(
@@ -342,11 +337,11 @@ begin
     end if;
 
     if p_correlation < -1 or p_correlation > 1 then
-        raise exception 'Correlation must be between -1 and 1' using errcode='422';
+        raise exception 'Correlation must be between -1 and 1' using errcode='22023';
     end if;
 
     if p_method not in ('pearson','spearman','kendall') then
-        raise exception 'Invalid correlation method' using errcode='422';
+        raise exception 'Invalid correlation method' using errcode='22023';
     end if;
 
     corr_id := gen_random_uuid();
@@ -384,10 +379,10 @@ create function public.record_correlation(
     p_method text
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_correlation_impl(p_id, p_workspace, p_actor, p_column_x, p_column_y, p_correlation, p_p_value, p_method)
+select private.record_correlation_impl(p_workspace, p_actor, p_column_x, p_column_y, p_correlation, p_p_value, p_method)
 $$;
-revoke all on function public.record_correlation(uuid,uuid,text,text,double precision,double precision,text) from public,anon,authenticated,service_role;
-grant execute on function public.record_correlation(uuid,uuid,text,text,double precision,double precision,text) to authenticated;
+revoke all on function public.record_correlation(uuid,uuid,uuid,text,text,double precision,double precision,text) from public,anon,authenticated,service_role;
+grant execute on function public.record_correlation(uuid,uuid,uuid,text,text,double precision,double precision,text) to service_role;
 
 -- Record groupby analysis.
 create function private.record_groupby_impl(
@@ -434,13 +429,14 @@ create function public.record_groupby(
     p_group_sizes jsonb
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_groupby_impl(p_id, p_workspace, p_actor, p_group_by_columns, p_aggregations, p_group_sizes)
+select private.record_groupby_impl(p_workspace, p_actor, p_group_by_columns, p_aggregations, p_group_sizes)
 $$;
-revoke all on function public.record_groupby(uuid,uuid,text[],jsonb,jsonb) from public,anon,authenticated,service_role;
-grant execute on function public.record_groupby(uuid,uuid,text[],jsonb,jsonb) to authenticated;
+revoke all on function public.record_groupby(uuid,uuid,uuid,text[],jsonb,jsonb) from public,anon,authenticated,service_role;
+grant execute on function public.record_groupby(uuid,uuid,uuid,text[],jsonb,jsonb) to service_role;
 
 -- Record chart generation.
 create function private.record_chart_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_chart_type text,
@@ -463,7 +459,7 @@ begin
         raise exception 'Forbidden' using errcode='42501';
     end if;
 
-    chart_id := gen_random_uuid();
+    chart_id := p_id;
 
     insert into private.data_analysis_charts (
         id, workspace_id, actor_id, chart_type, title, x_column, y_columns,
@@ -484,8 +480,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_chart_impl(uuid,uuid,text,text,text,text[],text,text,integer,integer,text,boolean,jsonb) from public,anon,authenticated,service_role;
-grant execute on function private.record_chart_impl(uuid,uuid,text,text,text[],text,text,integer,integer,text,boolean,jsonb) to service_role;
+revoke all on function private.record_chart_impl(uuid,uuid,uuid,text,text,text,text[],text,text,integer,integer,text,boolean,jsonb) from public,anon,authenticated,service_role;
+grant execute on function private.record_chart_impl(uuid,uuid,uuid,text,text,text,text[],text,text,integer,integer,text,boolean,jsonb) to service_role;
 
 create function public.record_chart(
     p_id uuid,
@@ -504,14 +500,10 @@ create function public.record_chart(
     p_vega_spec jsonb
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_chart_impl(
-    p_id, p_workspace, p_actor, p_chart_type, p_title, p_x_column,
-    p_y_columns, p_group_by, p_aggregation, p_width, p_height, p_theme,
-    p_show_legend, p_vega_spec
-);
+select private.record_chart_impl(p_id, p_workspace, p_actor, p_chart_type, p_title, p_x_column, p_y_columns, p_group_by, p_aggregation, p_width, p_height, p_theme, p_show_legend, p_vega_spec);
 $$;
-revoke all on function public.record_chart(uuid,uuid,text,text,text,text[],text,text,integer,integer,text,boolean,jsonb) from public,anon,authenticated,service_role;
-grant execute on function public.record_chart(uuid,uuid,text,text,text[],text,text,integer,integer,text,boolean,jsonb) to authenticated;
+revoke all on function public.record_chart(uuid,uuid,uuid,text,text,text,text[],text,text,integer,integer,text,boolean,jsonb) from public,anon,authenticated,service_role;
+grant execute on function public.record_chart(uuid,uuid,uuid,text,text,text,text[],text,text,integer,integer,text,boolean,jsonb) to service_role;
 
 -- Record data export.
 create function private.record_data_export_impl(
@@ -568,9 +560,9 @@ create function public.record_data_export(
     p_size_bytes bigint
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_data_export_impl(p_id, p_workspace, p_actor, p_export_format, p_data_hash, p_row_count, p_column_count, p_size_bytes)
+select private.record_data_export_impl(p_workspace, p_actor, p_export_format, p_data_hash, p_row_count, p_column_count, p_size_bytes)
 $$;
-revoke all on function public.record_data_export(uuid,uuid,text,text,integer,integer,bigint) from public,anon,authenticated,service_role;
-grant execute on function public.record_data_export(uuid,uuid,text,text,integer,integer,bigint) to authenticated;
+revoke all on function public.record_data_export(uuid,uuid,uuid,text,text,integer,integer,bigint) from public,anon,authenticated,service_role;
+grant execute on function public.record_data_export(uuid,uuid,uuid,text,text,integer,integer,bigint) to service_role;
 
 commit;

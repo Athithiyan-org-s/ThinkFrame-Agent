@@ -25,7 +25,7 @@ create table if not exists private.hf_models (
 );
 
 alter table private.hf_models
-    add constraint hf_models_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint hf_models_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists hf_models_workspace_idx on private.hf_models(workspace_id, actor_id, discovered_at desc);
 create index if not exists hf_models_model_idx on private.hf_models(model_id, engine, model_type);
@@ -65,18 +65,18 @@ begin
     end if;
 
     -- Verify workspace ownership
-    select into existing row_to_json(t)
-    from private.workspaces w
-    where w.id = p_workspace and w.actor_id = p_actor
+    select into existing row_to_json(w)
+    from public.workspace_members w
+    where w.workspace_id = p_workspace and w.user_id = p_actor and w.status = 'active' and w.role <> 'viewer'
     limit 1;
 
     if existing is null then
-        raise exception 'Workspace not found or not accessible' using errcode='404';
+        raise exception 'Workspace not found or not accessible' using errcode='P0002';
     end if;
 
     -- Check for duplicate alias
     if exists (select 1 from private.hf_models where alias = p_alias and workspace_id = p_workspace) then
-        raise exception 'Model alias already exists' using errcode='409';
+        raise exception 'Model alias already exists' using errcode='23505';
     end if;
 
     model_id := gen_random_uuid();
@@ -117,10 +117,10 @@ grant execute on function private.register_hf_model_impl(uuid,uuid,text,text,tex
 
 create function public.register_hf_model(p_id uuid,p_workspace uuid,p_actor uuid,p_model_id text,p_alias text,p_engine text,p_model_type text,p_format text,p_size_bytes bigint,p_config_hash text,p_context_length integer,p_quantization text,p_capabilities text[],p_gpu_required boolean,p_cpu_compatible boolean,p_adapter_type text)
 returns jsonb language sql security invoker set search_path='' as $$
-select private.register_hf_model_impl(p_id,p_workspace,p_actor,p_model_id,p_alias,p_engine,p_model_type,p_format,p_size_bytes,p_config_hash,p_context_length,p_quantization,p_capabilities,p_gpu_required,p_cpu_compatible,p_adapter_type)
+select private.register_hf_model_impl(p_workspace, p_actor, p_model_id, p_alias, p_engine, p_model_type, p_format, p_id, p_size_bytes, p_config_hash, p_context_length, p_quantization, p_capabilities, p_gpu_required, p_cpu_compatible, p_adapter_type)
 $$;
 revoke all on function public.register_hf_model(uuid,uuid,uuid,text,text,text,text,text,bigint,text,integer,text,text[],boolean,boolean,text) from public,anon,authenticated,service_role;
-grant execute on function public.register_hf_model(uuid,uuid,uuid,text,text,text,text,text,bigint,text,integer,text,text[],boolean,boolean,text) to authenticated;
+grant execute on function public.register_hf_model(uuid,uuid,uuid,text,text,text,text,text,bigint,text,integer,text,text[],boolean,boolean,text) to service_role;
 
 -- Model validation function - checks model files exist and config is valid.
 create function private.validate_hf_model_impl(
@@ -146,7 +146,7 @@ begin
     limit 1;
 
     if model_record is null then
-        raise exception 'Model not found or not accessible' using errcode='404';
+        raise exception 'Model not found or not accessible' using errcode='P0002';
     end if;
 
     -- Check if model files still exist
@@ -181,9 +181,9 @@ grant execute on function private.validate_hf_model_impl(uuid,uuid,uuid) to serv
 
 create function public.validate_hf_model(p_id uuid,p_workspace uuid,p_actor uuid)
 returns jsonb language sql security invoker set search_path='' as $$
-select private.validate_hf_model_impl(p_id,p_workspace,p_actor)
+select private.validate_hf_model_impl(p_workspace, p_actor, p_id)
 $$;
 revoke all on function public.validate_hf_model(uuid,uuid,uuid) from public,anon,authenticated,service_role;
-grant execute on function public.validate_hf_model(uuid,uuid,uuid) to authenticated;
+grant execute on function public.validate_hf_model(uuid,uuid,uuid) to service_role;
 
 commit;

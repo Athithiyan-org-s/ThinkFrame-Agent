@@ -99,16 +99,14 @@ alter function public.neural_jobs(uuid,text,uuid,jsonb,text,integer,boolean)
   rename to neural_jobs_before_invocation_reconciliation;
 alter function public.neural_jobs_before_invocation_reconciliation(uuid,text,uuid,jsonb,text,integer,boolean)
   set schema private;
-alter function private.neural_jobs_before_invocation_reconciliation(uuid,text,uuid,jsonb,text,integer,boolean)
-  rename to neural_jobs_before_invocation_settlement;
-revoke all on function private.neural_jobs_before_invocation_settlement(uuid,text,uuid,jsonb,text,integer,boolean)
+revoke all on function private.neural_jobs_before_invocation_reconciliation(uuid,text,uuid,jsonb,text,integer,boolean)
   from public,anon,authenticated,service_role;
 create function public.neural_jobs(p_workspace uuid,p_action text,p_id uuid,p_route jsonb,
   p_prompt text,p_seed integer,p_consent boolean)
 returns jsonb language plpgsql security definer set search_path='' as $body$
 declare base jsonb; item jsonb; result jsonb:='[]'::jsonb; invocation jsonb;
 begin
-  base:=private.neural_jobs_before_invocation_settlement(
+  base:=private.neural_jobs_before_invocation_reconciliation(
     p_workspace,p_action,p_id,p_route,p_prompt,p_seed,p_consent);
   for item in select value from jsonb_array_elements(base) loop
     select jsonb_build_object('attempt',a.attempt,'state',a.state,

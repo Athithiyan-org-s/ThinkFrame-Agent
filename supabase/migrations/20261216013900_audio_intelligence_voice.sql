@@ -23,7 +23,7 @@ create table if not exists private.audio_models (
 );
 
 alter table private.audio_models
-    add constraint audio_models_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint audio_models_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists audio_models_workspace_idx on private.audio_models(workspace_id, actor_id, discovered_at desc);
 create index if not exists audio_models_capabilities_idx on private.audio_models using gin(capabilities);
@@ -51,7 +51,7 @@ create table if not exists private.transcription_results (
 );
 
 alter table private.transcription_results
-    add constraint transcription_results_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint transcription_results_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists transcription_results_workspace_idx on private.transcription_results(workspace_id, actor_id, created_at desc);
 
@@ -77,7 +77,7 @@ create table if not exists private.tts_results (
 );
 
 alter table private.tts_results
-    add constraint tts_results_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint tts_results_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists tts_results_workspace_idx on private.tts_results(workspace_id, actor_id, created_at desc);
 
@@ -103,7 +103,7 @@ create table if not exists private.vad_results (
 );
 
 alter table private.vad_results
-    add constraint vad_results_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint vad_results_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists vad_results_workspace_idx on private.vad_results(workspace_id, actor_id, created_at desc);
 
@@ -126,7 +126,7 @@ create table if not exists private.diarization_results (
 );
 
 alter table private.diarization_results
-    add constraint diarization_results_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint diarization_results_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists diarization_results_workspace_idx on private.diarization_results(workspace_id, actor_id, created_at desc);
 
@@ -149,7 +149,7 @@ create table if not exists private.language_id_results (
 );
 
 alter table private.language_id_results
-    add constraint language_id_results_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint language_id_results_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists language_id_results_workspace_idx on private.language_id_results(workspace_id, actor_id, created_at desc);
 
@@ -172,7 +172,7 @@ create table if not exists private.audio_enhancement_results (
 );
 
 alter table private.audio_enhancement_results
-    add constraint audio_enhancement_results_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint audio_enhancement_results_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists audio_enhancement_results_workspace_idx on private.audio_enhancement_results(workspace_id, actor_id, created_at desc);
 
@@ -182,6 +182,7 @@ create policy audio_enhancement_results_owner_policy on private.audio_enhancemen
 
 -- Register audio model function.
 create function private.register_audio_model_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_model_id text,
@@ -205,31 +206,31 @@ begin
     end if;
 
     if exists (select 1 from private.audio_models where model_id = p_model_id and workspace_id = p_workspace) then
-        raise exception 'Model already registered' using errcode='409';
+        raise exception 'Model already registered' using errcode='23505';
     end if;
 
     if p_backend not in ('transformers','whisper','faster_whisper','speechbrain','espnet','coqui_tts','bark','tortoise_tts','silero_vad','webrtc_vad','pyannote','nemo') then
-        raise exception 'Invalid backend' using errcode='422';
+        raise exception 'Invalid backend' using errcode='22023';
     end if;
 
     if p_capabilities is not null then
         for cap in select value from jsonb_array_elements_text(p_capabilities) loop
             if cap not in ('speech_to_text','text_to_speech','voice_activity_detection','speaker_diarization','language_identification','audio_enhancement','noise_reduction','audio_summarization','timestamp_generation','speaker_separation') then
-                raise exception 'Invalid capability: ' || cap using errcode='422';
+                raise exception 'Invalid capability: ' || cap using errcode='22023';
             end if;
         end loop;
     end if;
 
     if p_backend not in ('transformers','whisper','faster_whisper','speechbrain','espnet','coqui_tts','bark','tortoise_tts','silero_vad','webrtc_vad','pyannote','nemo') then
-        raise exception 'Invalid backend' using errcode='422';
+        raise exception 'Invalid backend' using errcode='22023';
     end if;
 
     if p_sample_rate < 8000 or p_sample_rate > 48000 then
-        raise exception 'Invalid sample rate' using errcode='422';
+        raise exception 'Invalid sample rate' using errcode='22023';
     end if;
 
     if p_vram_required_mb < 0 then
-        raise exception 'VRAM required must be non-negative' using errcode='422';
+        raise exception 'VRAM required must be non-negative' using errcode='22023';
     end if;
 
     insert into private.audio_models (
@@ -260,8 +261,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.register_audio_model_impl(uuid,uuid,text,text,text,text[],text,text,text[],integer,boolean,integer,integer) from public,anon,authenticated,service_role;
-grant execute on function private.register_audio_model_impl(uuid,uuid,text,text,text,text[],text,text,text[],integer,boolean,integer,integer) to service_role;
+revoke all on function private.register_audio_model_impl(uuid,uuid,uuid,text,text,text,text[],text,text,text[],integer,boolean,integer,integer) from public,anon,authenticated,service_role;
+grant execute on function private.register_audio_model_impl(uuid,uuid,uuid,text,text,text,text[],text,text,text[],integer,boolean,integer,integer) to service_role;
 
 create function public.register_audio_model(
     p_id uuid,
@@ -280,17 +281,14 @@ create function public.register_audio_model(
     p_max_duration_seconds integer
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.register_audio_model_impl(
-    p_id, p_workspace, p_actor, p_model_id, p_alias, p_backend,
-    p_capabilities, p_input_format, p_output_format, p_languages,
-    p_sample_rate, p_requires_gpu, p_vram_required_mb, p_max_duration_seconds
-);
+select private.register_audio_model_impl(p_id, p_workspace, p_actor, p_model_id, p_alias, p_backend, p_capabilities, p_input_format, p_output_format, p_languages, p_sample_rate, p_requires_gpu, p_vram_required_mb, p_max_duration_seconds);
 $$;
 revoke all on function public.register_audio_model(uuid,uuid,uuid,text,text,text,text[],text,text,text[],integer,boolean,integer,integer) from public,anon,authenticated,service_role;
-grant execute on function public.register_audio_model(uuid,uuid,uuid,text,text,text,text[],text,text,text[],integer,boolean,integer,integer) to authenticated;
+grant execute on function public.register_audio_model(uuid,uuid,uuid,text,text,text,text[],text,text,text[],integer,boolean,integer,integer) to service_role;
 
 -- Record transcription result.
 create function private.record_transcription_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_model_id text,
@@ -312,7 +310,7 @@ begin
     end if;
 
     if p_confidence < 0 or p_confidence > 1 then
-        raise exception 'Confidence must be between 0 and 1' using errcode='422';
+        raise exception 'Confidence must be between 0 and 1' using errcode='22023';
     end if;
 
     insert into private.transcription_results (
@@ -339,8 +337,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_transcription_impl(uuid,uuid,text,text,text,double precision,jsonb,double precision,jsonb,text) from public,anon,authenticated,service_role;
-grant execute on function private.record_transcription_impl(uuid,uuid,text,text,text,double precision,jsonb,double precision,jsonb,text) to service_role;
+revoke all on function private.record_transcription_impl(uuid,uuid,uuid,text,text,text,text,double precision,jsonb,double precision,jsonb,text) from public,anon,authenticated,service_role;
+grant execute on function private.record_transcription_impl(uuid,uuid,uuid,text,text,text,text,double precision,jsonb,double precision,jsonb,text) to service_role;
 
 create function public.record_transcription(
     p_id uuid,
@@ -357,17 +355,14 @@ create function public.record_transcription(
     p_source_audio_hash text
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_transcription_impl(
-    p_id, p_workspace, p_actor, p_model_id, p_model_alias,
-    p_language, p_text, p_confidence, p_segments, p_duration_seconds,
-    p_word_timestamps, p_source_audio_hash
-);
+select private.record_transcription_impl(p_id, p_workspace, p_actor, p_model_id, p_model_alias, p_language, p_text, p_confidence, p_segments, p_duration_seconds, p_word_timestamps, p_source_audio_hash);
 $$;
-revoke all on function public.record_transcription(uuid,uuid,uuid,text,text,text,double precision,jsonb,double precision,jsonb,text) from public,anon,authenticated,service_role;
-grant execute on function public.record_transcription(uuid,uuid,uuid,text,text,text,double precision,jsonb,double precision,jsonb,text) to authenticated;
+revoke all on function public.record_transcription(uuid,uuid,uuid,text,text,text,text,double precision,jsonb,double precision,jsonb,text) from public,anon,authenticated,service_role;
+grant execute on function public.record_transcription(uuid,uuid,uuid,text,text,text,text,double precision,jsonb,double precision,jsonb,text) to service_role;
 
 -- Record TTS result.
 create function private.record_tts_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_model_id text,
@@ -408,8 +403,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_tts_impl(uuid,uuid,text,text,text,text,text,text,integer,double precision,text) from public,anon,authenticated,service_role;
-grant execute on function private.record_tts_impl(uuid,uuid,text,text,text,text,text,text,integer,double precision,text) to service_role;
+revoke all on function private.record_tts_impl(uuid,uuid,uuid,text,text,text,text,text,text,integer,double precision,text) from public,anon,authenticated,service_role;
+grant execute on function private.record_tts_impl(uuid,uuid,uuid,text,text,text,text,text,text,integer,double precision,text) to service_role;
 
 create function public.record_tts(
     p_id uuid,
@@ -426,17 +421,14 @@ create function public.record_tts(
     p_content_hash text
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_tts_impl(
-    p_id, p_workspace, p_actor, p_model_id, p_model_alias,
-    p_text, p_language, p_speaker, p_format, p_sample_rate,
-    p_duration_seconds, p_content_hash
-);
+select private.record_tts_impl(p_id, p_workspace, p_actor, p_model_id, p_model_alias, p_text, p_language, p_speaker, p_format, p_sample_rate, p_duration_seconds, p_content_hash);
 $$;
-revoke all on function public.record_tts(uuid,uuid,text,text,text,text,text,text,integer,double precision,text) from public,anon,authenticated,service_role;
-grant execute on function public.record_tts(uuid,uuid,text,text,text,text,text,text,integer,double precision,text) to authenticated;
+revoke all on function public.record_tts(uuid,uuid,uuid,text,text,text,text,text,text,integer,double precision,text) from public,anon,authenticated,service_role;
+grant execute on function public.record_tts(uuid,uuid,uuid,text,text,text,text,text,text,integer,double precision,text) to service_role;
 
 -- Record VAD result.
 create function private.record_vad_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_model_id text,
@@ -481,8 +473,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_vad_impl(uuid,uuid,text,text,jsonb,double precision,double precision,double precision,double precision,double precision,text) from public,anon,authenticated,service_role;
-grant execute on function private.record_vad_impl(uuid,uuid,text,text,jsonb,double precision,double precision,double precision,double precision,double precision,text) to service_role;
+revoke all on function private.record_vad_impl(uuid,uuid,uuid,text,text,jsonb,double precision,double precision,double precision,double precision,double precision,text) from public,anon,authenticated,service_role;
+grant execute on function private.record_vad_impl(uuid,uuid,uuid,text,text,jsonb,double precision,double precision,double precision,double precision,double precision,text) to service_role;
 
 create function public.record_vad(
     p_id uuid,
@@ -499,17 +491,14 @@ create function public.record_vad(
     p_source_audio_hash text
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_vad_impl(
-    p_id, p_workspace, p_actor, p_model_id, p_model_alias,
-    p_speech_segments, p_total_speech_duration, p_total_silence_duration,
-    p_threshold, p_min_speech_duration, p_min_silence_duration, p_source_audio_hash
-);
+select private.record_vad_impl(p_id, p_workspace, p_actor, p_model_id, p_model_alias, p_speech_segments, p_total_speech_duration, p_total_silence_duration, p_threshold, p_min_speech_duration, p_min_silence_duration, p_source_audio_hash);
 $$;
-revoke all on function public.record_vad(uuid,uuid,text,text,jsonb,double precision,double precision,double precision,double precision,double precision,text) from public,anon,authenticated,service_role;
-grant execute on function public.record_vad(uuid,uuid,text,text,jsonb,double precision,double precision,double precision,double precision,double precision,text) to authenticated;
+revoke all on function public.record_vad(uuid,uuid,uuid,text,text,jsonb,double precision,double precision,double precision,double precision,double precision,text) from public,anon,authenticated,service_role;
+grant execute on function public.record_vad(uuid,uuid,uuid,text,text,jsonb,double precision,double precision,double precision,double precision,double precision,text) to service_role;
 
 -- Record diarization result.
 create function private.record_diarization_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_model_id text,
@@ -528,7 +517,7 @@ begin
     end if;
 
     if p_num_speakers < 1 then
-        raise exception 'Must have at least 1 speaker' using errcode='422';
+        raise exception 'Must have at least 1 speaker' using errcode='22023';
     end if;
 
     insert into private.diarization_results (
@@ -550,8 +539,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_diarization_impl(uuid,uuid,text,text,integer,jsonb,jsonb,text) from public,anon,authenticated,service_role;
-grant execute on function private.record_diarization_impl(uuid,uuid,text,text,integer,jsonb,jsonb,text) to service_role;
+revoke all on function private.record_diarization_impl(uuid,uuid,uuid,text,text,integer,jsonb,jsonb,text) from public,anon,authenticated,service_role;
+grant execute on function private.record_diarization_impl(uuid,uuid,uuid,text,text,integer,jsonb,jsonb,text) to service_role;
 
 create function public.record_diarization(
     p_id uuid,
@@ -565,16 +554,14 @@ create function public.record_diarization(
     p_source_audio_hash text
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_diarization_impl(
-    p_id, p_workspace, p_actor, p_model_id, p_model_alias,
-    p_num_speakers, p_speakers, p_segments, p_source_audio_hash
-);
+select private.record_diarization_impl(p_id, p_workspace, p_actor, p_model_id, p_model_alias, p_num_speakers, p_speakers, p_segments, p_source_audio_hash);
 $$;
-revoke all on function public.record_diarization(uuid,uuid,text,text,integer,jsonb,jsonb,text) from public,anon,authenticated,service_role;
-grant execute on function public.record_diarization(uuid,uuid,text,text,integer,jsonb,jsonb,text) to authenticated;
+revoke all on function public.record_diarization(uuid,uuid,uuid,text,text,integer,jsonb,jsonb,text) from public,anon,authenticated,service_role;
+grant execute on function public.record_diarization(uuid,uuid,uuid,text,text,integer,jsonb,jsonb,text) to service_role;
 
 -- Record language ID result.
 create function private.record_language_id_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_model_id text,
@@ -593,7 +580,7 @@ begin
     end if;
 
     if p_confidence < 0 or p_confidence > 1 then
-        raise exception 'Confidence must be between 0 and 1' using errcode='422';
+        raise exception 'Confidence must be between 0 and 1' using errcode='22023';
     end if;
 
     insert into private.language_id_results (
@@ -616,8 +603,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_language_id_impl(uuid,uuid,text,text,text,double precision,jsonb,text) from public,anon,authenticated,service_role;
-grant execute on function private.record_language_id_impl(uuid,uuid,text,text,text,double precision,jsonb,text) to service_role;
+revoke all on function private.record_language_id_impl(uuid,uuid,uuid,text,text,text,double precision,jsonb,text) from public,anon,authenticated,service_role;
+grant execute on function private.record_language_id_impl(uuid,uuid,uuid,text,text,text,double precision,jsonb,text) to service_role;
 
 create function public.record_language_id(
     p_id uuid,
@@ -631,16 +618,14 @@ create function public.record_language_id(
     p_source_audio_hash text
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_language_id_impl(
-    p_id, p_workspace, p_actor, p_model_id, p_model_alias,
-    p_language, p_confidence, p_alternatives, p_source_audio_hash
-);
+select private.record_language_id_impl(p_id, p_workspace, p_actor, p_model_id, p_model_alias, p_language, p_confidence, p_alternatives, p_source_audio_hash);
 $$;
-revoke all on function public.record_language_id(uuid,uuid,text,text,text,double precision,jsonb,text) from public,anon,authenticated,service_role;
-grant execute on function public.record_language_id(uuid,uuid,text,text,text,double precision,jsonb,text) to authenticated;
+revoke all on function public.record_language_id(uuid,uuid,uuid,text,text,text,double precision,jsonb,text) from public,anon,authenticated,service_role;
+grant execute on function public.record_language_id(uuid,uuid,uuid,text,text,text,double precision,jsonb,text) to service_role;
 
 -- Record audio enhancement result.
 create function private.record_audio_enhancement_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_model_id text,
@@ -679,8 +664,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_audio_enhancement_impl(uuid,uuid,text,text,text[],text,integer,text) from public,anon,authenticated,service_role;
-grant execute on function private.record_audio_enhancement_impl(uuid,uuid,text,text,text[],text,integer,text) to service_role;
+revoke all on function private.record_audio_enhancement_impl(uuid,uuid,uuid,text,text,text[],text,integer,text) from public,anon,authenticated,service_role;
+grant execute on function private.record_audio_enhancement_impl(uuid,uuid,uuid,text,text,text[],text,integer,text) to service_role;
 
 create function public.record_audio_enhancement(
     p_id uuid,
@@ -694,12 +679,9 @@ create function public.record_audio_enhancement(
     p_source_audio_hash text
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_audio_enhancement_impl(
-    p_id, p_workspace, p_actor, p_model_id, p_model_alias,
-    p_improvements, p_format, p_sample_rate, p_source_audio_hash
-);
+select private.record_audio_enhancement_impl(p_id, p_workspace, p_actor, p_model_id, p_model_alias, p_improvements, p_format, p_sample_rate, p_source_audio_hash);
 $$;
-revoke all on function public.record_audio_enhancement(uuid,uuid,text,text,text[],text,integer,text) from public,anon,authenticated,service_role;
-grant execute on function public.record_audio_enhancement(uuid,uuid,text,text,text[],text,integer,text) to authenticated;
+revoke all on function public.record_audio_enhancement(uuid,uuid,uuid,text,text,text[],text,integer,text) from public,anon,authenticated,service_role;
+grant execute on function public.record_audio_enhancement(uuid,uuid,uuid,text,text,text[],text,integer,text) to service_role;
 
 commit;

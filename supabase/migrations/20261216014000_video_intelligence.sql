@@ -24,7 +24,7 @@ create table if not exists private.video_metadata (
 );
 
 alter table private.video_metadata
-    add constraint video_metadata_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint video_metadata_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists video_metadata_workspace_idx on private.video_metadata(workspace_id, actor_id, extracted_at desc);
 
@@ -46,7 +46,7 @@ create table if not exists private.video_frames (
 );
 
 alter table private.video_frames
-    add constraint video_frames_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint video_frames_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists video_frames_workspace_idx on private.video_frames(workspace_id, actor_id, extracted_at desc);
 create index if not exists video_frames_source_idx on private.video_frames(source_video_hash);
@@ -69,7 +69,7 @@ create table if not exists private.video_keyframes (
 );
 
 alter table private.video_keyframes
-    add constraint video_keyframes_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint video_keyframes_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists video_keyframes_workspace_idx on private.video_keyframes(workspace_id, actor_id, extracted_at desc);
 create index if not exists video_keyframes_source_idx on private.video_keyframes(source_video_hash);
@@ -95,7 +95,7 @@ create table if not exists private.video_scenes (
 );
 
 alter table private.video_scenes
-    add constraint video_scenes_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint video_scenes_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists video_scenes_workspace_idx on private.video_scenes(workspace_id, actor_id, segmented_at desc);
 create index if not exists video_scenes_source_idx on private.video_scenes(source_video_hash);
@@ -119,7 +119,7 @@ create table if not exists private.video_summaries (
 );
 
 alter table private.video_summaries
-    add constraint video_summaries_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint video_summaries_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists video_summaries_workspace_idx on private.video_summaries(workspace_id, actor_id, created_at desc);
 
@@ -143,7 +143,7 @@ create table if not exists private.video_vqa_results (
 );
 
 alter table private.video_vqa_results
-    add constraint video_vqa_results_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint video_vqa_results_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists video_vqa_results_workspace_idx on private.video_vqa_results(workspace_id, actor_id, created_at desc);
 
@@ -166,7 +166,7 @@ create table if not exists private.video_captions (
 );
 
 alter table private.video_captions
-    add constraint video_captions_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint video_captions_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists video_captions_workspace_idx on private.video_captions(workspace_id, actor_id, created_at desc);
 
@@ -192,7 +192,7 @@ create table if not exists private.video_processing_results (
 );
 
 alter table private.video_processing_results
-    add constraint video_processing_results_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint video_processing_results_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists video_processing_results_workspace_idx on private.video_processing_results(workspace_id, actor_id, created_at desc);
 
@@ -202,6 +202,7 @@ create policy video_processing_results_owner_policy on private.video_processing_
 
 -- Record video metadata.
 create function private.record_video_metadata_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_duration_seconds double precision,
@@ -227,7 +228,7 @@ begin
     end if;
 
     if p_source_video_hash !~ '^[0-9a-f]{64}$' then
-        raise exception 'Invalid source video hash' using errcode='422';
+        raise exception 'Invalid source video hash' using errcode='22023';
     end if;
 
     insert into private.video_metadata (
@@ -256,8 +257,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_video_metadata_impl(uuid,uuid,double precision,integer,integer,double precision,text,bigint,text,bigint,text,integer,integer,timestamptz,text) from public,anon,authenticated,service_role;
-grant execute on function private.record_video_metadata_impl(uuid,uuid,double precision,integer,integer,double precision,text,bigint,text,bigint,text,integer,integer,timestamptz,text) to service_role;
+revoke all on function private.record_video_metadata_impl(uuid,uuid,uuid,double precision,integer,integer,double precision,text,bigint,text,bigint,text,integer,integer,timestamptz,text) from public,anon,authenticated,service_role;
+grant execute on function private.record_video_metadata_impl(uuid,uuid,uuid,double precision,integer,integer,double precision,text,bigint,text,bigint,text,integer,integer,timestamptz,text) to service_role;
 
 create function public.record_video_metadata(
     p_id uuid,
@@ -278,17 +279,14 @@ create function public.record_video_metadata(
     p_source_video_hash text
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_video_metadata_impl(
-    p_id, p_workspace, p_actor, p_duration_seconds, p_width, p_height,
-    p_fps, p_codec, p_bitrate, p_format, p_size_bytes, p_audio_codec,
-    p_audio_sample_rate, p_audio_channels, p_creation_time, p_source_video_hash
-);
+select private.record_video_metadata_impl(p_id, p_workspace, p_actor, p_duration_seconds, p_width, p_height, p_fps, p_codec, p_bitrate, p_format, p_size_bytes, p_audio_codec, p_audio_sample_rate, p_audio_channels, p_creation_time, p_source_video_hash);
 $$;
 revoke all on function public.record_video_metadata(uuid,uuid,uuid,double precision,integer,integer,double precision,text,bigint,text,bigint,text,integer,integer,timestamptz,text) from public,anon,authenticated,service_role;
-grant execute on function public.record_video_metadata(uuid,uuid,uuid,double precision,integer,integer,double precision,text,bigint,text,bigint,text,integer,integer,timestamptz,text) to authenticated;
+grant execute on function public.record_video_metadata(uuid,uuid,uuid,double precision,integer,integer,double precision,text,bigint,text,bigint,text,integer,integer,timestamptz,text) to service_role;
 
 -- Record video frame.
 create function private.record_video_frame_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_frame_number integer,
@@ -322,8 +320,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_video_frame_impl(uuid,uuid,integer,double precision,boolean,text,text) from public,anon,authenticated,service_role;
-grant execute on function private.record_video_frame_impl(uuid,uuid,integer,double precision,boolean,text,text) to service_role;
+revoke all on function private.record_video_frame_impl(uuid,uuid,uuid,integer,double precision,boolean,text,text) from public,anon,authenticated,service_role;
+grant execute on function private.record_video_frame_impl(uuid,uuid,uuid,integer,double precision,boolean,text,text) to service_role;
 
 create function public.record_video_frame(
     p_id uuid,
@@ -336,16 +334,14 @@ create function public.record_video_frame(
     p_source_video_hash text
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_video_frame_impl(
-    p_id, p_workspace, p_actor, p_frame_number, p_timestamp_seconds,
-    p_is_keyframe, p_content_hash, p_source_video_hash
-);
+select private.record_video_frame_impl(p_id, p_workspace, p_actor, p_frame_number, p_timestamp_seconds, p_is_keyframe, p_content_hash, p_source_video_hash);
 $$;
 revoke all on function public.record_video_frame(uuid,uuid,uuid,integer,double precision,boolean,text,text) from public,anon,authenticated,service_role;
-grant execute on function public.record_video_frame(uuid,uuid,uuid,integer,double precision,boolean,text,text) to authenticated;
+grant execute on function public.record_video_frame(uuid,uuid,uuid,integer,double precision,boolean,text,text) to service_role;
 
 -- Record keyframe.
 create function private.record_keyframe_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_frame_number integer,
@@ -363,7 +359,7 @@ begin
     end if;
 
     if p_importance_score < 0 or p_importance_score > 1 then
-        raise exception 'Importance score must be between 0 and 1' using errcode='422';
+        raise exception 'Importance score must be between 0 and 1' using errcode='22023';
     end if;
 
     insert into private.video_keyframes (
@@ -383,8 +379,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_keyframe_impl(uuid,uuid,integer,double precision,double precision,text,text) from public,anon,authenticated,service_role;
-grant execute on function private.record_keyframe_impl(uuid,uuid,integer,double precision,double precision,text,text) to service_role;
+revoke all on function private.record_keyframe_impl(uuid,uuid,uuid,integer,double precision,double precision,text,text) from public,anon,authenticated,service_role;
+grant execute on function private.record_keyframe_impl(uuid,uuid,uuid,integer,double precision,double precision,text,text) to service_role;
 
 create function public.record_keyframe(
     p_id uuid,
@@ -397,16 +393,14 @@ create function public.record_keyframe(
     p_source_video_hash text
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_keyframe_impl(
-    p_id, p_workspace, p_actor, p_frame_number, p_timestamp_seconds,
-    p_importance_score, p_content_hash, p_source_video_hash
-);
+select private.record_keyframe_impl(p_id, p_workspace, p_actor, p_frame_number, p_timestamp_seconds, p_importance_score, p_content_hash, p_source_video_hash);
 $$;
 revoke all on function public.record_keyframe(uuid,uuid,uuid,integer,double precision,double precision,text,text) from public,anon,authenticated,service_role;
-grant execute on function public.record_keyframe(uuid,uuid,uuid,integer,double precision,double precision,text,text) to authenticated;
+grant execute on function public.record_keyframe(uuid,uuid,uuid,integer,double precision,double precision,text,text) to service_role;
 
 -- Record scene.
 create function private.record_scene_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_scene_number integer,
@@ -444,8 +438,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_scene_impl(uuid,uuid,integer,double precision,double precision,integer,integer,text,jsonb,text) from public,anon,authenticated,service_role;
-grant execute on function private.record_scene_impl(uuid,uuid,integer,double precision,double precision,integer,integer,text,jsonb,text) to service_role;
+revoke all on function private.record_scene_impl(uuid,uuid,uuid,integer,double precision,double precision,integer,integer,text,jsonb,text) from public,anon,authenticated,service_role;
+grant execute on function private.record_scene_impl(uuid,uuid,uuid,integer,double precision,double precision,integer,integer,text,jsonb,text) to service_role;
 
 create function public.record_scene(
     p_id uuid,
@@ -461,17 +455,14 @@ create function public.record_scene(
     p_source_video_hash text
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_scene_impl(
-    p_id, p_workspace, p_actor, p_scene_number, p_start_time,
-    p_end_time, p_start_frame, p_end_frame, p_description,
-    p_keyframes, p_source_video_hash
-);
+select private.record_scene_impl(p_id, p_workspace, p_actor, p_scene_number, p_start_time, p_end_time, p_start_frame, p_end_frame, p_description, p_keyframes, p_source_video_hash);
 $$;
 revoke all on function public.record_scene(uuid,uuid,uuid,integer,double precision,double precision,integer,integer,text,jsonb,text) from public,anon,authenticated,service_role;
-grant execute on function public.record_scene(uuid,uuid,uuid,integer,double precision,double precision,integer,integer,text,jsonb,text) to authenticated;
+grant execute on function public.record_scene(uuid,uuid,uuid,integer,double precision,double precision,integer,integer,text,jsonb,text) to service_role;
 
 -- Record video summary.
 create function private.record_video_summary_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_summary_text text,
@@ -490,7 +481,7 @@ begin
     end if;
 
     if p_confidence < 0 or p_confidence > 1 then
-        raise exception 'Confidence must be between 0 and 1' using errcode='422';
+        raise exception 'Confidence must be between 0 and 1' using errcode='22023';
     end if;
 
     insert into private.video_summaries (
@@ -511,8 +502,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_video_summary_impl(uuid,uuid,text,jsonb,jsonb,double precision,double precision,text) from public,anon,authenticated,service_role;
-grant execute on function private.record_video_summary_impl(uuid,uuid,text,jsonb,jsonb,double precision,double precision,text) to service_role;
+revoke all on function private.record_video_summary_impl(uuid,uuid,uuid,text,jsonb,jsonb,double precision,double precision,text) from public,anon,authenticated,service_role;
+grant execute on function private.record_video_summary_impl(uuid,uuid,uuid,text,jsonb,jsonb,double precision,double precision,text) to service_role;
 
 create function public.record_video_summary(
     p_id uuid,
@@ -526,16 +517,14 @@ create function public.record_video_summary(
     p_source_video_hash text
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_video_summary_impl(
-    p_id, p_workspace, p_actor, p_summary_text, p_key_scenes,
-    p_keyframes, p_duration_seconds, p_confidence, p_source_video_hash
-);
+select private.record_video_summary_impl(p_id, p_workspace, p_actor, p_summary_text, p_key_scenes, p_keyframes, p_duration_seconds, p_confidence, p_source_video_hash);
 $$;
 revoke all on function public.record_video_summary(uuid,uuid,uuid,text,jsonb,jsonb,double precision,double precision,text) from public,anon,authenticated,service_role;
-grant execute on function public.record_video_summary(uuid,uuid,uuid,text,jsonb,jsonb,double precision,double precision,text) to authenticated;
+grant execute on function public.record_video_summary(uuid,uuid,uuid,text,jsonb,jsonb,double precision,double precision,text) to service_role;
 
 -- Record video VQA result.
 create function private.record_video_vqa_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_question text,
@@ -555,7 +544,7 @@ begin
     end if;
 
     if p_confidence < 0 or p_confidence > 1 then
-        raise exception 'Confidence must be between 0 and 1' using errcode='422';
+        raise exception 'Confidence must be between 0 and 1' using errcode='22023';
     end if;
 
     insert into private.video_vqa_results (
@@ -575,8 +564,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_video_vqa_impl(uuid,uuid,text,text,double precision,jsonb,jsonb,text,text) from public,anon,authenticated,service_role;
-grant execute on function private.record_video_vqa_impl(uuid,uuid,text,text,double precision,jsonb,jsonb,text,text) to service_role;
+revoke all on function private.record_video_vqa_impl(uuid,uuid,uuid,text,text,double precision,jsonb,jsonb,text,text) from public,anon,authenticated,service_role;
+grant execute on function private.record_video_vqa_impl(uuid,uuid,uuid,text,text,double precision,jsonb,jsonb,text,text) to service_role;
 
 create function public.record_video_vqa(
     p_id uuid,
@@ -591,16 +580,14 @@ create function public.record_video_vqa(
     p_model_id text
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_video_vqa_impl(
-    p_id, p_workspace, p_actor, p_question, p_answer, p_confidence,
-    p_evidence_frames, p_evidence_timestamps, p_source_video_hash, p_model_id
-);
+select private.record_video_vqa_impl(p_id, p_workspace, p_actor, p_question, p_answer, p_confidence, p_evidence_frames, p_evidence_timestamps, p_source_video_hash, p_model_id);
 $$;
 revoke all on function public.record_video_vqa(uuid,uuid,uuid,text,text,double precision,jsonb,jsonb,text,text) from public,anon,authenticated,service_role;
-grant execute on function public.record_video_vqa(uuid,uuid,uuid,text,text,double precision,jsonb,jsonb,text,text) to authenticated;
+grant execute on function public.record_video_vqa(uuid,uuid,uuid,text,text,double precision,jsonb,jsonb,text,text) to service_role;
 
 -- Record video captions.
 create function private.record_video_captions_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_format text,
@@ -619,7 +606,7 @@ begin
     end if;
 
     if p_format not in ('srt','vtt','ass','json') then
-        raise exception 'Invalid caption format' using errcode='422';
+        raise exception 'Invalid caption format' using errcode='22023';
     end if;
 
     insert into private.video_captions (
@@ -641,8 +628,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_video_captions_impl(uuid,uuid,text,jsonb,text,double precision,text,text) from public,anon,authenticated,service_role;
-grant execute on function private.record_video_captions_impl(uuid,uuid,text,jsonb,text,double precision,text,text) to service_role;
+revoke all on function private.record_video_captions_impl(uuid,uuid,uuid,text,jsonb,text,double precision,text,text) from public,anon,authenticated,service_role;
+grant execute on function private.record_video_captions_impl(uuid,uuid,uuid,text,jsonb,text,double precision,text,text) to service_role;
 
 create function public.record_video_captions(
     p_id uuid,
@@ -656,16 +643,14 @@ create function public.record_video_captions(
     p_model_id text
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_video_captions_impl(
-    p_id, p_workspace, p_actor, p_format, p_captions, p_language,
-    p_total_duration, p_source_video_hash, p_model_id
-);
+select private.record_video_captions_impl(p_id, p_workspace, p_actor, p_format, p_captions, p_language, p_total_duration, p_source_video_hash, p_model_id);
 $$;
 revoke all on function public.record_video_captions(uuid,uuid,uuid,text,jsonb,text,double precision,text,text) from public,anon,authenticated,service_role;
-grant execute on function public.record_video_captions(uuid,uuid,uuid,text,jsonb,text,double precision,text,text) to authenticated;
+grant execute on function public.record_video_captions(uuid,uuid,uuid,text,jsonb,text,double precision,text,text) to service_role;
 
 -- Record video processing result.
 create function private.record_video_processing_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_video_id uuid,
@@ -687,7 +672,7 @@ begin
     end if;
 
     if p_format not in ('mp4','webm','mov','avi','mkv','flv','m4v') then
-        raise exception 'Invalid video format' using errcode='422';
+        raise exception 'Invalid video format' using errcode='22023';
     end if;
 
     insert into private.video_processing_results (
@@ -713,8 +698,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_video_processing_impl(uuid,uuid,uuid,text,integer,integer,double precision,bigint,text,text[],integer) from public,anon,authenticated,service_role;
-grant execute on function private.record_video_processing_impl(uuid,uuid,uuid,text,integer,integer,double precision,bigint,text,text[],integer) to service_role;
+revoke all on function private.record_video_processing_impl(uuid,uuid,uuid,uuid,text,integer,integer,double precision,bigint,text,text[],integer) from public,anon,authenticated,service_role;
+grant execute on function private.record_video_processing_impl(uuid,uuid,uuid,uuid,text,integer,integer,double precision,bigint,text,text[],integer) to service_role;
 
 create function public.record_video_processing(
     p_id uuid,
@@ -731,12 +716,9 @@ create function public.record_video_processing(
     p_processing_time_ms integer
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_video_processing_impl(
-    p_id, p_workspace, p_actor, p_video_id, p_format, p_width,
-    p_height, p_duration_seconds, p_size_bytes, p_content_hash, p_operations, p_processing_time_ms
-);
+select private.record_video_processing_impl(p_id, p_workspace, p_actor, p_video_id, p_format, p_width, p_height, p_duration_seconds, p_size_bytes, p_content_hash, p_operations, p_processing_time_ms);
 $$;
 revoke all on function public.record_video_processing(uuid,uuid,uuid,uuid,text,integer,integer,double precision,bigint,text,text[],integer) from public,anon,authenticated,service_role;
-grant execute on function public.record_video_processing(uuid,uuid,uuid,uuid,text,integer,integer,double precision,bigint,text,text[],integer) to authenticated;
+grant execute on function public.record_video_processing(uuid,uuid,uuid,uuid,text,integer,integer,double precision,bigint,text,text[],integer) to service_role;
 
 commit;

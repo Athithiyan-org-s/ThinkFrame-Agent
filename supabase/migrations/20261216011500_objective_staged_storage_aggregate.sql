@@ -15,7 +15,7 @@ create table if not exists private.objective_staged_storage_aggregate (
 
 alter table private.objective_staged_storage_aggregate
     add constraint objective_staged_storage_aggregate_workspace_fkey
-    foreign key (workspace_id) references private.workspaces(id);
+    foreign key (workspace_id) references public.workspaces(id);
 
 alter table private.objective_staged_storage_aggregate enable row level security;
 create policy objective_staged_storage_aggregate_owner_policy on private.objective_staged_storage_aggregate

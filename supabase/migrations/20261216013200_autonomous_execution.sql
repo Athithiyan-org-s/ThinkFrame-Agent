@@ -25,7 +25,7 @@ create table if not exists private.autonomous_executions (
 );
 
 alter table private.autonomous_executions
-    add constraint autonomous_executions_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint autonomous_executions_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists autonomous_executions_workspace_idx on private.autonomous_executions(workspace_id, actor_id, created_at desc);
 create index if not exists autonomous_executions_objective_idx on private.autonomous_executions(objective_digest);
@@ -84,13 +84,13 @@ begin
         raise exception 'Forbidden' using errcode='42501';
     end if;
 
-    select into existing row_to_json(t)
-    from private.workspaces w
-    where w.id = p_workspace and w.actor_id = p_actor
+    select into existing row_to_json(w)
+    from public.workspace_members w
+    where w.workspace_id = p_workspace and w.user_id = p_actor and w.status = 'active' and w.role <> 'viewer'
     limit 1;
 
     if existing is null then
-        raise exception 'Workspace not found or not accessible' using errcode='404';
+        raise exception 'Workspace not found or not accessible' using errcode='P0002';
     end if;
 
     insert into private.autonomous_executions (
@@ -132,12 +132,9 @@ create function public.register_autonomous_execution(
     p_require_consent boolean
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.register_autonomous_execution_impl(
-    p_id, p_workspace, p_actor, p_objective_digest,
-    p_max_steps, p_max_output_bytes, p_allow_replan, p_require_consent
-);
+select private.register_autonomous_execution_impl(p_id, p_workspace, p_actor, p_objective_digest, p_max_steps, p_max_output_bytes, p_allow_replan, p_require_consent);
 $$;
 revoke all on function public.register_autonomous_execution(uuid,uuid,uuid,text,integer,bigint,boolean,boolean) from public,anon,authenticated,service_role;
-grant execute on function public.register_autonomous_execution(uuid,uuid,uuid,text,integer,bigint,boolean,boolean) to authenticated;
+grant execute on function public.register_autonomous_execution(uuid,uuid,uuid,text,integer,bigint,boolean,boolean) to service_role;
 
 commit;

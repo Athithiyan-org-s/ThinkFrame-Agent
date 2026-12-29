@@ -35,7 +35,7 @@ create table if not exists private.workflow_definitions (
 );
 
 alter table private.workflow_definitions
-    add constraint workflow_definitions_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint workflow_definitions_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists workflow_definitions_workspace_idx on private.workflow_definitions(workspace_id, actor_id, created_at desc);
 
@@ -86,7 +86,7 @@ create table if not exists private.workflow_notifications (
 );
 
 alter table private.workflow_notifications
-    add constraint workflow_notifications_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint workflow_notifications_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists workflow_notifications_workspace_idx on private.workflow_notifications(workspace_id, actor_id, created_at desc);
 
@@ -139,9 +139,9 @@ create function public.schedule_workflow(
     p_scheduled_at timestamptz
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.schedule_workflow_impl(p_id, p_workspace, p_actor, p_workflow_id, p_scheduled_at);
+select private.schedule_workflow_impl(p_workspace, p_actor, p_workflow_id, p_scheduled_at);
 $$;
-revoke all on function public.schedule_workflow(uuid,uuid,uuid,timestamptz) from public,anon,authenticated,service_role;
-grant execute on function public.schedule_workflow(uuid,uuid,uuid,timestamptz) to authenticated;
+revoke all on function public.schedule_workflow(uuid,uuid,uuid,uuid,timestamptz) from public,anon,authenticated,service_role;
+grant execute on function public.schedule_workflow(uuid,uuid,uuid,uuid,timestamptz) to service_role;
 
 commit;

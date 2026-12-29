@@ -22,7 +22,7 @@ create table if not exists private.vision_models (
 );
 
 alter table private.vision_models
-    add constraint vision_models_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint vision_models_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists vision_models_workspace_idx on private.vision_models(workspace_id, actor_id, discovered_at desc);
 create index if not exists vision_models_capabilities_idx on private.vision_models using gin(capabilities);
@@ -48,7 +48,7 @@ create table if not exists private.image_analysis_results (
 );
 
 alter table private.image_analysis_results
-    add constraint image_analysis_results_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint image_analysis_results_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists image_analysis_results_workspace_idx on private.image_analysis_results(workspace_id, actor_id, created_at desc);
 create index if not exists image_analysis_results_task_idx on private.image_analysis_results(task, model_id);
@@ -72,7 +72,7 @@ create table if not exists private.ocr_results (
 );
 
 alter table private.ocr_results
-    add constraint ocr_results_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint ocr_results_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists ocr_results_workspace_idx on private.ocr_results(workspace_id, actor_id, created_at desc);
 
@@ -95,7 +95,7 @@ create table if not exists private.vqa_results (
 );
 
 alter table private.vqa_results
-    add constraint vqa_results_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint vqa_results_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists vqa_results_workspace_idx on private.vqa_results(workspace_id, actor_id, created_at desc);
 
@@ -117,7 +117,7 @@ create table if not exists private.caption_results (
 );
 
 alter table private.caption_results
-    add constraint caption_results_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint caption_results_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists caption_results_workspace_idx on private.caption_results(workspace_id, actor_id, created_at desc);
 
@@ -146,7 +146,7 @@ create table if not exists private.generated_images (
 );
 
 alter table private.generated_images
-    add constraint generated_images_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint generated_images_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists generated_images_workspace_idx on private.generated_images(workspace_id, actor_id, created_at desc);
 create index if not exists generated_images_model_idx on private.generated_images(model_id);
@@ -173,7 +173,7 @@ create table if not exists private.inpainting_results (
 );
 
 alter table private.inpainting_results
-    add constraint inpainting_results_workspace_fkey foreign key (workspace_id) references private.workspaces(id);
+    add constraint inpainting_results_workspace_fkey foreign key (workspace_id) references public.workspaces(id);
 
 create index if not exists inpainting_results_workspace_idx on private.inpainting_results(workspace_id, actor_id, created_at desc);
 
@@ -183,6 +183,7 @@ create policy inpainting_results_owner_policy on private.inpainting_results
 
 -- Vision model registration function.
 create function private.register_vision_model_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_model_id text,
@@ -205,27 +206,27 @@ begin
     end if;
 
     if exists (select 1 from private.vision_models where model_id = p_model_id and workspace_id = p_workspace) then
-        raise exception 'Model already registered' using errcode='409';
+        raise exception 'Model already registered' using errcode='23505';
     end if;
 
     if p_backend not in ('transformers','diffusers','llama.cpp','onnx','clip','blip','paddleocr','tesseract','detectron2','sam') then
-        raise exception 'Invalid backend' using errcode='422';
+        raise exception 'Invalid backend' using errcode='22023';
     end if;
 
     if p_capabilities is not null then
         for cap in select value from jsonb_array_elements_text(p_capabilities) loop
             if cap not in ('image_classification','object_detection','instance_segmentation','semantic_segmentation','ocr','visual_question_answering','image_captioning','document_understanding','diagram_understanding','image_generation','inpainting','outpainting','background_removal','super_resolution','style_transfer') then
-                raise exception 'Invalid capability: ' || cap using errcode='422';
+                raise exception 'Invalid capability: ' || cap using errcode='22023';
             end if;
         end loop;
     end if;
 
     if p_backend not in ('transformers','diffusers','llama.cpp','onnx','clip','blip','paddleocr','tesseract','detectron2','sam') then
-        raise exception 'Invalid backend' using errcode='422';
+        raise exception 'Invalid backend' using errcode='22023';
     end if;
 
     if p_vram_required_mb < 0 then
-        raise exception 'VRAM required must be non-negative' using errcode='422';
+        raise exception 'VRAM required must be non-negative' using errcode='22023';
     end if;
 
     insert into private.vision_models (
@@ -254,8 +255,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.register_vision_model_impl(uuid,uuid,text,text,text,text[],text,integer,boolean,integer,boolean,text) from public,anon,authenticated,service_role;
-grant execute on function private.register_vision_model_impl(uuid,uuid,text,text,text,text[],text,integer,boolean,integer,boolean,text) to service_role;
+revoke all on function private.register_vision_model_impl(uuid,uuid,uuid,text,text,text,text[],text,integer,boolean,integer,boolean,text) from public,anon,authenticated,service_role;
+grant execute on function private.register_vision_model_impl(uuid,uuid,uuid,text,text,text,text[],text,integer,boolean,integer,boolean,text) to service_role;
 
 create function public.register_vision_model(
     p_id uuid,
@@ -273,17 +274,14 @@ create function public.register_vision_model(
     p_quantization text
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.register_vision_model_impl(
-    p_id, p_workspace, p_actor, p_model_id, p_alias, p_backend,
-    p_capabilities, p_input_resolution, p_max_batch_size,
-    p_requires_gpu, p_vram_required_mb, p_supports_batch, p_quantization
-);
+select private.register_vision_model_impl(p_id, p_workspace, p_actor, p_model_id, p_alias, p_backend, p_capabilities, p_input_resolution, p_max_batch_size, p_requires_gpu, p_vram_required_mb, p_supports_batch, p_quantization);
 $$;
 revoke all on function public.register_vision_model(uuid,uuid,uuid,text,text,text,text[],text,integer,boolean,integer,boolean,text) from public,anon,authenticated,service_role;
-grant execute on function public.register_vision_model(uuid,uuid,uuid,text,text,text,text[],text,integer,boolean,integer,boolean,text) to authenticated;
+grant execute on function public.register_vision_model(uuid,uuid,uuid,text,text,text,text[],text,integer,boolean,integer,boolean,text) to service_role;
 
 -- Record image analysis result.
 create function private.record_image_analysis_impl(
+    p_id uuid,
     p_workspace uuid,
     p_actor uuid,
     p_task text,
@@ -303,11 +301,11 @@ begin
     end if;
 
     if p_confidence is not null and (p_confidence < 0 or p_confidence > 1) then
-        raise exception 'Confidence must be between 0 and 1' using errcode='422';
+        raise exception 'Confidence must be between 0 and 1' using errcode='22023';
     end if;
 
     if p_task not in ('classification','detection','segmentation','ocr','vqa','captioning','document_understanding','diagram_understanding','scene_interpretation','image_comparison','visual_grounding','metadata_extraction') then
-        raise exception 'Invalid task' using errcode='422';
+        raise exception 'Invalid task' using errcode='22023';
     end if;
 
     insert into private.image_analysis_results (
@@ -333,8 +331,8 @@ begin
     );
 end
 $body$;
-revoke all on function private.record_image_analysis_impl(uuid,uuid,text,text,jsonb,double precision,integer,jsonb) from public,anon,authenticated,service_role;
-grant execute on function private.record_image_analysis_impl(uuid,uuid,text,text,jsonb,double precision,integer,jsonb) to service_role;
+revoke all on function private.record_image_analysis_impl(uuid,uuid,uuid,text,text,text,jsonb,double precision,integer,jsonb) from public,anon,authenticated,service_role;
+grant execute on function private.record_image_analysis_impl(uuid,uuid,uuid,text,text,text,jsonb,double precision,integer,jsonb) to service_role;
 
 create function public.record_image_analysis(
     p_id uuid,
@@ -349,12 +347,9 @@ create function public.record_image_analysis(
     p_provenance jsonb
 ) returns jsonb
 language sql security invoker set search_path='' as $$
-select private.record_image_analysis_impl(
-    p_id, p_workspace, p_actor, p_task, p_model_id, p_model_alias,
-    p_results, p_confidence, p_processing_time_ms, p_provenance
-);
+select private.record_image_analysis_impl(p_id, p_workspace, p_actor, p_task, p_model_id, p_model_alias, p_results, p_confidence, p_processing_time_ms, p_provenance);
 $$;
-revoke all on function public.record_image_analysis(uuid,uuid,text,text,text,jsonb,double precision,integer,jsonb) from public,anon,authenticated,service_role;
-grant execute on function public.record_image_analysis(uuid,uuid,text,text,text,jsonb,double precision,integer,jsonb) to authenticated;
+revoke all on function public.record_image_analysis(uuid,uuid,uuid,text,text,text,jsonb,double precision,integer,jsonb) from public,anon,authenticated,service_role;
+grant execute on function public.record_image_analysis(uuid,uuid,uuid,text,text,text,jsonb,double precision,integer,jsonb) to service_role;
 
 commit;
