@@ -570,7 +570,20 @@ private struct EvidenceAssignments: View {
     }
 }
 
+private struct RecentObjectiveIndex: Decodable {
+    struct Entry: Decodable, Identifiable {
+        let id: UUID
+        let created_at: String
+        let version: Int
+        let cancelled: Bool
+    }
+    let actor_id, workspace_id, id: UUID
+    let execution_authorized: Bool
+    let items: [Entry]
+}
+
 struct ObjectiveIntake: View {
+    @State private var recent: [RecentObjectiveIndex.Entry] = []
     let api: NativeAPI
     let workspace: UUID
     @Environment(\.scenePhase) private var scenePhase
@@ -626,6 +639,19 @@ struct ObjectiveIntake: View {
             TextField("Saved objective ID", text: $id)
                 .onChange(of: id) { _, _ in resetDispatch(); citations = []; notice = ""; view = nil; proposals = []; evaluations = []; answers = [:]; launch = nil }
             Button("Check worker availability") { checkWorkers() }
+            Button("Browse my retained objectives") { browseRecent() }
+            ForEach(recent) { entry in
+                Button {
+                    recent = []
+                    id = entry.id.uuidString.lowercased()
+                    send("read")
+                } label: {
+                    VStack(alignment: .leading) {
+                        Text((entry.cancelled ? "Cancelled · " : "") + entry.created_at)
+                        Text("Revision " + String(entry.version) + " · " + entry.id.uuidString).font(.caption)
+                    }
+                }
+            }
             Button("Read objective and history") { send("read") }.disabled(UUID(uuidString: id) == nil)
             if !notice.isEmpty { Text(verbatim: notice).textSelection(.enabled) }
             if let view, view.workspace_id == workspace, view.id == UUID(uuidString: id), let version = view.version {
@@ -959,6 +985,7 @@ struct ObjectiveIntake: View {
         }
         .onChange(of: workspace) { _, _ in
             resetDispatch()
+            recent = []
             generation = UUID()
             pending?.cancel()
             pending = nil
@@ -976,7 +1003,7 @@ struct ObjectiveIntake: View {
             selected = nil
             selectedRoute = nil
         }
-        .onDisappear { cancellationReview = nil; switchReview = nil; localPreview = nil; generation = UUID(); pending?.cancel(); pending = nil }
+        .onDisappear { recent = []; cancellationReview = nil; switchReview = nil; localPreview = nil; generation = UUID(); pending?.cancel(); pending = nil }
     }
 
     @MainActor
@@ -1017,6 +1044,33 @@ struct ObjectiveIntake: View {
         dispatch = nil
         dispatchActor = nil
         localAnswer = nil
+    }
+
+    private func browseRecent() {
+        guard pending == nil else { return }
+        let epoch = generation, correlation = UUID()
+        recent = []
+        notice = "Reading retained objectives…"
+        pending = Task {
+            defer { if generation == epoch { pending = nil } }
+            do {
+                let actor = try await api.approvalIdentity()
+                let data = try await api.templateCommand(workspace,actor,"objectives",
+                    ["operation":"recent","id":correlation.uuidString.lowercased()])
+                let page = try JSONDecoder().decode(RecentObjectiveIndex.self,from:data)
+                guard page.workspace_id == workspace, page.actor_id == actor, page.id == correlation,
+                      !page.execution_authorized, page.items.count <= 32,
+                      Set(page.items.map { $0.id }).count == page.items.count,
+                      page.items.allSatisfy({ $0.version > 0 }),
+                      try await api.approvalIdentity() == actor else { throw APIError.invalidResponse }
+                if generation == epoch && !Task.isCancelled {
+                    recent = page.items
+                    notice = recent.isEmpty ? "No retained objectives in this workspace." : ""
+                }
+            } catch {
+                if generation == epoch && !Task.isCancelled { notice = "Recent objectives unavailable." }
+            }
+        }
     }
 
     private func checkWorkers() {

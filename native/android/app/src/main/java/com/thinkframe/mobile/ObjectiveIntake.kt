@@ -287,6 +287,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
     var notice by remember(api, workspace) { mutableStateOf("") }
     var citations by remember(api, workspace) { mutableStateOf<List<JSONObject>>(emptyList()) }
     var confirmation by remember(api, workspace) { mutableStateOf<Pair<String, JSONObject?>?>(null) }
+    var recent by remember(api, workspace) { mutableStateOf(emptyList<Pair<String,String>>()) }
     val owner = remember(api, workspace) { Any() }
     val currentOwner by rememberUpdatedState(owner)
 
@@ -435,6 +436,45 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
             launch = null
             answers.clear()
         }, label = { Text("Saved objective ID") }, enabled = !pending)
+        OutlinedButton({
+            pending = true
+            recent = emptyList()
+            notice = "Reading retained objectives…"
+            scope.launch {
+                try {
+                    val actor = api.approvalIdentity()
+                    val correlation = UUID.randomUUID().toString()
+                    val body = JSONObject().put("operation","recent").put("id",correlation)
+                    val result = JSONObject(api.templateCommand(workspace,actor,"objectives",body))
+                    require(result.get("actor_id")==actor && result.get("workspace_id")==workspace &&
+                        result.get("id")==correlation && result.get("execution_authorized")==false)
+                    val items = result.getJSONArray("items")
+                    require(items.length() <= 32)
+                    val choices = (0 until items.length()).map { index ->
+                        val row = items.getJSONObject(index)
+                        val key = row.getString("id")
+                        require(UUID.fromString(key).toString()==key && row.getInt("version")>0)
+                        val caption = (if(row.getBoolean("cancelled")) "Cancelled · " else "") +
+                            row.getString("created_at") + " · Revision " + row.getInt("version")
+                        key to caption
+                    }
+                    require(choices.distinctBy { it.first }.size==choices.size && api.approvalIdentity()==actor)
+                    currentCoroutineContext().ensureActive()
+                    if(currentOwner === owner){
+                        recent = choices
+                        notice = if(choices.isEmpty()) "No retained objectives in this workspace." else ""
+                    }
+                } catch(error:CancellationException){ throw error }
+                catch(_:Exception){ if(currentOwner === owner) notice="Recent objectives unavailable." }
+                finally { if(currentOwner === owner) pending=false }
+            }
+        },enabled=!pending){ Text("Browse my retained objectives") }
+        recent.forEach { (key,caption) ->
+            OutlinedButton({
+                citations=emptyList();intake=null;history=null;launch=null;answers.clear()
+                recent=emptyList();id=key;send("read")
+            },enabled=!pending){ Text("$caption · $key") }
+        }
         Button({ send("read") }, enabled = !pending && id.length == 36) { Text("Read objective and history") }
         OutlinedButton({
             if (!pending) {

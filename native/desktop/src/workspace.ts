@@ -970,6 +970,27 @@ function objectiveIntake(){
       missing_inputs:missing.value.trim()?[{id:"details",question:missing.value}]:[]}});
     await refresh();
   });
+  const recent=document.createElement("div");
+  button(root,"Browse my retained objectives",async()=>{
+    recent.replaceChildren();
+    const {items}=await request("recent",{},uuid());
+    if(!current())return;
+    if(!Array.isArray(items)||items.length>32||new Set(items.map(item=>item.id)).size!==items.length)throw Error();
+    for(const item of items){
+      if(typeof item.id!=="string"||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(item.id)||
+        typeof item.cancelled!=="boolean"||!Number.isSafeInteger(item.version)||item.version<1||
+        !Number.isFinite(Date.parse(item.created_at)))throw Error();
+    }
+    if(!items.length)text(recent,"No retained objectives in this workspace.");
+    for(const item of items){
+      button(recent,(item.cancelled?"Cancelled · ":"")+new Date(item.created_at).toLocaleString()+" · Revision "+item.version+" · "+item.id,async()=>{
+        if(!current())return;
+        recent.replaceChildren();view.replaceChildren();id.value=item.id;
+        await refresh();
+      });
+    }
+  });
+  root.append(recent);
   button(root,"Read objective and history",async()=>{id.value=id.value.trim().toLowerCase();await refresh();});
   id.oninput=()=>view.replaceChildren();
   root.append(view);
