@@ -12,7 +12,7 @@ import {
 const encoder = new TextEncoder();
 const header = encoder.encode('ThinkFrame private conversation v1\n');
 const maxSize = 4 * 1024 * 1024;
-const transcript = z
+export const transcript = z
   .object({
     workspace: z.string().uuid(),
     actor: z.string().uuid(),
@@ -58,7 +58,7 @@ async function derive(secret: string, salt: Uint8Array<ArrayBuffer>) {
   }
 }
 
-async function encrypt(data: Transcript, secret: string) {
+export async function encrypt(data: Transcript, secret: string) {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await derive(secret, salt);
@@ -79,7 +79,7 @@ async function encrypt(data: Transcript, secret: string) {
   }
 }
 
-async function decrypt(file: File, secret: string) {
+export async function decrypt(file: File, secret: string) {
   if (file.size > maxSize || file.size <= header.length + 44) throw Error();
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (!header.every((b, i) => b === bytes[i])) throw Error();

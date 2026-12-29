@@ -31,7 +31,7 @@ export const navigationGroups: NavigationGroup[] = [
         href: '/app/chat',
         icon: 'message',
         description: 'AI conversations',
-        availability: 'planned',
+        availability: 'available',
       },
       {
         label: 'Models',
@@ -47,7 +47,7 @@ export const navigationGroups: NavigationGroup[] = [
         href: '/app/compare',
         icon: 'scale',
         description: 'Compare models',
-        availability: 'planned',
+        availability: 'available',
       },
       {
         label: 'Agents',
@@ -83,7 +83,7 @@ export const navigationGroups: NavigationGroup[] = [
         phaseOwner: 'Phase 08',
         href: '/app/knowledge',
         icon: 'book',
-        availability: 'planned',
+        availability: 'available',
       },
       {
         label: 'Documents',
@@ -163,7 +163,7 @@ export const navigationGroups: NavigationGroup[] = [
         phaseOwner: 'Phase 09',
         href: '/app/integrations',
         icon: 'plug',
-        availability: 'planned',
+        availability: 'available',
       },
       {
         label: 'Activity',

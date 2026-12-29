@@ -3472,3 +3472,5 @@ Phase 20 · AAI-01–09 · In Progress — corrected workspace references, servi
 Phase 20 · S2-02 · In Progress — role and scope selection, assignment history state, suspension reasons and protected revocation. Owner validation pending.
 
 Phase 20 · S7-04 · In Progress — administrative inventory and audited publication, authorized model metadata for users. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — Model selection, local streaming, response comparison, explicit spend consent and conversation branches. Owner validation pending.

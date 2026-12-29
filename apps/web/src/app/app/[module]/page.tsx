@@ -1,3 +1,4 @@
+import ChatStudio from '@/components/app-shell/chat-studio';
 import RouteChooser from '@/components/app-shell/route-chooser';
 import Link from 'next/link';
 import IntegrationsWorkspace from '@/components/app-shell/integrations-workspace';
@@ -33,7 +34,7 @@ import { connectorHandoff, type ConnectorHandoff } from '@/lib/connectors';
 import TrainingWorkspace from '@/components/app-shell/training-workspace';
 import KnowledgeLifecyclePanel from '@/components/app-shell/knowledge-lifecycle-panel';
 
-export default async function ModulePlaceholder({
+export default async function WorkspaceModule({
   params,
   searchParams,
 }: {
@@ -97,6 +98,7 @@ export default async function ModulePlaceholder({
   };
   const integrations = connections;
   if (
+    module === 'chat' || module === 'compare' ||
     marketplace ||
     training ||
     knowledgeLifecycle ||
@@ -233,8 +235,15 @@ export default async function ModulePlaceholder({
           {local && <Link href="/app/local-ai">Open local AI separately</Link>}
         </>
       );
-    if (gemini)
-      return (
+    if (module === 'chat' || module === 'compare') {
+      const runtime = localMode();
+      return <>
+        <ChatStudio key={member.workspace_id + user.id + module} workspace={member.workspace_id}
+          actor={user.id} stream={Boolean(runtime)} compare={module === 'compare'}
+          vision={Boolean(runtime && process.env.THINKFRAME_LOCAL_VISION === 'true')} />
+        {(gemini || runtime || offlineUiEnabled()) && <details>
+          <summary>Advanced model and context controls</summary>
+{gemini && (
         <>
           {chooser}
           <GeminiWorkspace
@@ -251,7 +260,16 @@ export default async function ModulePlaceholder({
           )}
           {local && <Link href="/app/local-ai">Open local AI separately</Link>}
         </>
-      );
+      )}
+
+          {!gemini && chooser}
+          {runtime && <LocalWorkspace workspaceId={member.workspace_id} mode="chat"
+            durable={runtime.durable} semantic={runtime.semantic}
+            vision={process.env.THINKFRAME_LOCAL_VISION === 'true'} />}
+          {offlineUiEnabled() && <OfflineWorkspace workspaceId={member.workspace_id} compare={module === 'compare'} />}
+        </details>}
+      </>;
+    }
     if (task && local)
       return (
         <>
