@@ -54,7 +54,7 @@ export default function LibraryStudio({workspace, section}: {workspace:string; s
         <label><input type="checkbox" checked={policy.parallelism===2} onChange={e=>setAgent({...agent,policy:{...policy,parallelism:e.target.checked?2:1}})}/>Allow two concurrent roles</label>
       </fieldset>
       <p>Save the team configuration below. Objective intake accepts the instruction text separately and applies its own execution policy.</p>
-      <ObjectiveIntakePanel workspace={workspace} draft={agent.objective} origin="productivity"/>
+      <ObjectiveIntakePanel workspace={workspace} draft={agent.objective} origin="agent_studio"/>
     </>}
     {kind==='workflow' && <>
       <p>Build and version a plan. Execution requires an enabled workflow worker and authorized tools.</p>
@@ -75,6 +75,6 @@ export default function LibraryStudio({workspace, section}: {workspace:string; s
       <button disabled={plan.length===1} onClick={()=>setPlan(plan.slice(0,-1))}>Remove last step</button>
     </>}
     {!contentSchema.safeParse(content).success && <p role="status">Complete the editor fields and check input formats before saving.</p>}
-    <ProjectLibrary key={kind} workspaceId={workspace} kind={kind} disabled={false} read={()=>content} open={open}/>
+    <ProjectLibrary standalone key={kind} workspaceId={workspace} kind={kind} disabled={false} read={()=>content} open={open}/>
   </section>;
 }

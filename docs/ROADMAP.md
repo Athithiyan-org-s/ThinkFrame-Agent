@@ -1987,3 +1987,5 @@ Phase 20 · In Progress — Permission-scoped administration uses live telemetry
 Phase 20 · In Progress — Server-derived workspace labels distinguish editing, analysis and disabled execution. Provider discovery handles failures separately. Owner validation pending.
 
 Phase 20 · In Progress — Loopback development only session recovery rechecks Supabase AAL2, verified identity and platform permissions. Production persistence unchanged. Owner validation pending.
+
+Phase 20 · In Progress — Dedicated objective and project pages expose their primary controls, with correct Agent Studio intake attribution. Owner validation pending.

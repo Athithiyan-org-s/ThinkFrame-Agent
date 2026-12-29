@@ -126,14 +126,14 @@ function LocalTextDraft({ save, busy }: { save: (fields: Record<string, string>)
   </details>;
 }
 
-type PanelProps = { workspace: string; origin?: string; draft?: string };
+type PanelProps = { standalone?: boolean; workspace: string; origin?: string; draft?: string };
 
 export default function ObjectiveIntakePanel(props: PanelProps) {
   // Discard the previous workspace's drafts, reviews and outstanding reads together.
   return <WorkspaceIntake key={props.workspace} {...props} />;
 }
 
-function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
+function WorkspaceIntake({ workspace, origin, draft, standalone }: PanelProps) {
   const [outputs, setOutputs] = useState<Output[]>([]);
   const outputIssue = outputs.length && !outputs.some(item => item.required)
     ? 'Choose at least one required output.'
@@ -300,7 +300,7 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
   }
 
   const open = view?.id === id ? view : undefined;
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(Boolean(standalone));
   const [toolPause, setToolPause] = useState<'paused' | 'error'>();
   const runId = open?.tool_review?.live ? open.tool_review.run_id : undefined;
   const version = open?.version;
@@ -388,7 +388,7 @@ function WorkspaceIntake({ workspace, origin, draft }: PanelProps) {
     };
   }, [expanded, live, busy, paused, failed, id, workspace, actor, jobId]);
 
-  return <details onToggle={event => setExpanded(event.currentTarget.open)}>
+  return <details open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary>Plan an objective</summary>
     {expanded && workspace && <WorkerAvailability key={workspace} workspace={workspace} />}
     {!id && <LocalTextDraft key={workspace} busy={busy} save={fields => {

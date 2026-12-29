@@ -19,12 +19,14 @@ export default function ProjectLibrary({
   read,
   open,
   disabled,
+  standalone = false,
 }: {
   workspaceId: string;
   kind: Version['kind'];
   read: () => Version['content'];
   open: (content: Version['content']) => void;
   disabled: boolean;
+  standalone?: boolean;
 }) {
   const scope = { workspace_id: workspaceId, kind };
   const [title, setTitle] = useState('');
@@ -164,7 +166,7 @@ export default function ProjectLibrary({
   }
 
   return (
-    <details>
+    <details open={standalone}>
       <summary>Project library · {kind} versions</summary>
       <fieldset disabled={disabled || busy}>
         <legend>Private local storage</legend>

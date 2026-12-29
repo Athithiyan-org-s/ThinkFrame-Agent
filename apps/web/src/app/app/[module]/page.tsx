@@ -161,7 +161,7 @@ export default async function WorkspaceModule({
     const identity = member.workspace_id + user.id + module;
     if (module === 'objectives')
       return <section className="app-page"><h2>Autonomous objectives</h2>
-        <ObjectiveIntakePanel key={identity} workspace={member.workspace_id}/></section>;
+        <ObjectiveIntakePanel standalone key={identity} workspace={member.workspace_id}/></section>;
     if (module === 'media' && !workflow)
       return <section className="app-page"><h2>Media studio</h2>
         <p>Editing and export run on this device. Server rendering and transcription are disabled.</p>
