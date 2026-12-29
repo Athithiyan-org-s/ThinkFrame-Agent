@@ -25,10 +25,10 @@ def canonical(value):
 class SpeechAuthority:
     def __init__(self, path):
         with open(path, "rb") as stream:
-            encoded = stream.read(66).strip()
-        if not re.fullmatch(rb"[0-9a-f]{64}", encoded):
+            encoded = stream.read(67)
+        if not re.fullmatch(rb"[0-9a-f]{64}(?:\r?\n)?", encoded):
             raise ValueError("Invalid speech receipt key")
-        self.key = bytes.fromhex(encoded.decode("ascii"))
+        self.key = bytes.fromhex(encoded[:64].decode("ascii"))
         self.identity = hashlib.sha256(self.key).hexdigest()
         self.generation = str(uuid4())
         DIRECTORY.mkdir(mode=0o700, exist_ok=True)
