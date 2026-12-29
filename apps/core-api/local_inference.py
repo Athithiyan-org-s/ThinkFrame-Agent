@@ -10,7 +10,7 @@ from uuid import UUID
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from execution_json import decode_execution_json
-from local_registry import ModelRoute, active_route, wire_model
+from local_registry import ModelRoute, active_route, read_residency_record, wire_model
 from provider_contracts import Message
 
 ORIGIN = "http://127.0.0.1:8040"
@@ -196,8 +196,7 @@ def completion_payload(alias, request, *, stream=False):
                 or route.artifact_digest not in os.getenv("THINKFRAME_VISION_MODELS", "").split(",")):
             raise LocalUnavailable("LOCAL_VISION_UNAVAILABLE")
         path = Path("/run/thinkframe/residency/current.json")
-        with path.open("rb") as source:
-            state = decode_execution_json(source.read(1024))
+        state = read_residency_record(path)
         pin = os.getenv("THINKFRAME_VISION_PROJECTOR")
         if (not pin or state.get("phase") != "ready" or state.get("digest") != route.artifact_digest
                 or (state.get("capacity") or {}).get("projector") != pin):

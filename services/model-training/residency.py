@@ -59,7 +59,10 @@ def supervise(gguf=False):
             return None
         try:
             with checkpoint.open("rb") as source:
-                row = json.loads(source.read(1024))
+                raw = source.read(1025)
+            if len(raw) > 1024:
+                return None
+            row = json.loads(raw)
             if (isinstance(row, dict) and row.get("engine") == engine and row.get("desired") == desired
                     and row.get("selection_ns") == stamp and row.get("previous") in allowed):
                 return row["previous"]
@@ -95,7 +98,7 @@ def supervise(gguf=False):
             with TARGET.open("rb") as stream:
                 raw = stream.read(66)
                 changed = os.fstat(stream.fileno()).st_mtime_ns
-            value = raw.decode("ascii").rstrip("\n")
+            value = raw.decode("ascii").removesuffix("\n")
             return (value if value in allowed else None), changed
         except (OSError, UnicodeError):
             return None, None

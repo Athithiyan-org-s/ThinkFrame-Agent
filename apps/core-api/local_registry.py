@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
+from execution_json import decode_execution_json
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 
@@ -66,7 +67,7 @@ def approved_inventory() -> Inventory:
         raw = stream.read(65537)
     if len(raw)>65536 or hashlib.sha256(raw).hexdigest()!=os.getenv("THINKFRAME_LOCAL_REGISTRY_SHA256"):
         raise ValueError("Local inventory changed")
-    return Inventory.model_validate(json.loads(raw, object_pairs_hook=unique))
+    return Inventory.model_validate(decode_execution_json(raw))
 
 
 def inventory(workspace: UUID) -> list[Profile]:
@@ -86,6 +87,30 @@ def configured_pool():
     return torch or gguf
 
 
+def read_residency_record(path):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Missing residency record")
+    with path.open("rb") as stream:
+        raw = stream.read(1025)
+    if len(raw) > 1024:
+        raise ValueError("Oversized residency record")
+    row = decode_execution_json(raw)
+    if not isinstance(row, dict):
+        raise ValueError("Invalid residency record")
+    return row
+
+
+def read_selection(target):
+    if target.is_symlink() or not target.is_file():
+        raise ValueError("Operator target required")
+    with target.open("rb") as source:
+        raw = source.read(66)
+        stamp = os.fstat(source.fileno()).st_mtime_ns
+    if not re.fullmatch(rb"[0-9a-f]{64}\n?", raw):
+        raise ValueError("Invalid operator selection")
+    return raw[:64].decode("ascii"), stamp
+
+
 def resident_digest():
     pool = configured_pool()
     if not pool:
@@ -96,10 +121,7 @@ def resident_digest():
             or len(allowed) > 32 or not all(re.fullmatch("[0-9a-f]{64}", d) for d in allowed)):
         raise ValueError("Invalid model pool")
     path = Path("/run/thinkframe/residency/current.json")
-    if not path.is_file() or path.is_symlink():
-        raise ValueError("Missing residency")
-    with path.open("rb") as stream:
-        row = json.loads(stream.read(1024), object_pairs_hook=unique)
+    row = read_residency_record(path)
     if (not isinstance(row, dict) or row.get("engine", "transformers") != os.getenv("THINKFRAME_LOCAL_ENGINE")
             or row.get("phase") != "ready" or row.get("digest") not in allowed):
         raise ValueError("Listener transitioning")
@@ -247,8 +269,7 @@ def request_residency(workspace, actor, instructions, expected, objective, versi
             atomic_selection(owner, json.dumps({"ticket": ticket, "previous": previous,
                                                  "stamp": stamp, "shared": False}).encode(), 0o600)
         elif owner.is_file() and not owner.is_symlink():
-            with owner.open("rb") as source:
-                binding = json.loads(source.read(1024), object_pairs_hook=unique)
+            binding = read_residency_record(owner)
             if binding.get("stamp") == stamp and binding.get("ticket") != ticket:
                 atomic_selection(owner, json.dumps({**binding, "shared": True}).encode(), 0o600)
         return ticket
@@ -260,11 +281,8 @@ def publish_target(directory, expected):
 
     target = directory / "target"
     current = resident_digest()
-    if target.is_symlink() or not target.is_file():
-        raise ValueError("Operator target required")
-    with target.open("rb") as source:
-        selected = source.read(66).decode("ascii").rstrip("\n")
-    age = time.time() - target.stat().st_mtime
+    selected, stamp = read_selection(target)
+    age = time.time() - stamp / 1e9
     if selected == expected and age < 210:
         return
     if (selected != current and age < 210) or age < 30:
@@ -314,12 +332,10 @@ def cancel_transition(command, candidate):
         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if owner.is_symlink() or target.is_symlink():
             raise PermissionError
-        with owner.open("rb") as source:
-            binding = json.loads(source.read(1024), object_pairs_hook=unique)
-        with target.open("rb") as source:
-            selected = source.read(66).decode("ascii").rstrip("\n")
+        binding = read_residency_record(owner)
+        selected, stamp = read_selection(target)
         if (binding.get("ticket") != command.transition_id or binding.get("shared") is not False
-                or selected != candidate.digest or target.stat().st_mtime_ns != binding.get("stamp")):
+                or selected != candidate.digest or stamp != binding.get("stamp")):
             raise PermissionError
         previous = binding["previous"]
         if previous not in configured_pool().split(",") or not any(
@@ -327,8 +343,7 @@ def cancel_transition(command, candidate):
                 and os.getenv("THINKFRAME_LOCAL_DEVICE", "cpu") in item.devices
                 for item in inventory(command.workspace_id)):
             raise PermissionError
-        with Path("/run/thinkframe/residency/current.json").open("rb") as source:
-            state = json.loads(source.read(1024), object_pairs_hook=unique)
+        state = read_residency_record(Path("/run/thinkframe/residency/current.json"))
         if state.get("phase") == "ready" and state.get("digest") == selected:
             raise ValueError("Switch already completed")
         atomic_selection(target, previous.encode("ascii"))
@@ -344,17 +359,16 @@ async def transition_status(command, actor, objective):
     if not candidate:
         raise PermissionError
     target = Path("/run/thinkframe/selection/target")
-    stamp = target.stat().st_mtime_ns
+    selected, stamp = read_selection(target)
+    if selected != candidate.digest:
+        return "superseded"
     expected = transition_id(actor, workspace, command.objective_id, objective.version, candidate.digest, stamp)
     if not hmac.compare_digest(command.transition_id, expected):
         return "superseded"
     if command.cancel:
         return cancel_transition(command, candidate)
     path = Path("/run/thinkframe/residency/current.json")
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("Missing supervisor")
-    with path.open("rb") as source:
-        row = json.loads(source.read(1024), object_pairs_hook=unique)
+    row = read_residency_record(path)
     if not isinstance(row, dict) or row.get("engine") != candidate.engine:
         raise ValueError("Supervisor changed")
     if row.get("selection_ns") != stamp:

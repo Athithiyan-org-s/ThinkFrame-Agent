@@ -3404,3 +3404,5 @@ AAI-07 · S5-07 · In Progress — Pinned Wav2Vec2 now preserves repeated letter
 AAI-06 · S6-01 · In Progress — An isolated Unix socket supervisor ran a real CPU epoch on synthetic data, returned a resumable checkpoint and refused replay. Broker checks with local RPC fixtures rejected malformed scope, mismatched settlement digest and numeric release flags. Erasure refused stale tombstones with output still present.
 
 AAI-06 · S6-02 · In Progress — Built the verified b11199 CPU source with UI, subprocess and TLS disabled. Core matched measured prompt counts for one and two slots, sync and SSE. Isolated pool checks covered guard, auth, malformed inputs, drain and generation with synthetic GGUF. Transformers clean EOF and 16 loopback checks passed. Docker build checks passed. CUDA and approved weights remain open.
+
+AAI-06 · S6-04 · In Progress — Isolated supervisor switched twice between local GGUF fixtures, retained the verified listener after a digest mismatch and drained on malformed selection. Core rejected oversized and duplicate state records. Single and dual slot generation passed again.

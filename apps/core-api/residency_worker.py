@@ -1,16 +1,16 @@
 """Restore a queued, previously selected route on a dedicated operator-scoped pool."""
 import asyncio
 import fcntl
-import json
 import logging
 import os
 from pathlib import Path
 import time
 from uuid import UUID
 
+from execution_json import decode_execution_json
 from durable_worker import WorkerUnavailable
 from local_registry import (active_route, approved_inventory, configured_pool,
-                            publish_target, route_alias)
+                            publish_target, read_selection, route_alias)
 
 
 def scope():
@@ -52,25 +52,25 @@ async def restore(rpc, worker, stop):
     with (directory / ".guard").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         params = scope()
-        stamp = target.stat().st_mtime_ns
+        selected, stamp = read_selection(target)
         if time.time() - stamp / 1e9 < 210:
             return
         start = time.monotonic()
         async with asyncio.timeout(4):
-            ticket = json.loads(await rpc("claim_pinned_residency", dict(params, p_worker=str(worker))))
+            ticket = decode_execution_json(await rpc("claim_pinned_residency", dict(params, p_worker=str(worker))))
         if ticket == {}:
             return
         if (not isinstance(ticket, dict) or ticket.get("route") not in params["p_routes"]
                 or type(ticket.get("fence")) is not int or not 1 <= ticket["fence"] <= 3):
             raise ValueError("Invalid transition claim")
         receipt = dict(p_id=str(UUID(ticket["id"])), p_fence=ticket["fence"], p_worker=str(worker))
-        if (params != scope() or target.stat().st_mtime_ns != stamp or stop.is_set()
+        if (params != scope() or read_selection(target) != (selected, stamp) or stop.is_set()
                 or time.monotonic() - start >= 5):
             return
         publish_target(directory, ticket["route"]["artifact_digest"])
     # This receipt records publication only. Readiness and physical release
     # remain independent observations by the supervisor and listener.
-    if json.loads(await rpc("record_pinned_residency", receipt)) is not True:
+    if decode_execution_json(await rpc("record_pinned_residency", receipt)) is not True:
         raise WorkerUnavailable("Publication outcome unknown")
 
 
