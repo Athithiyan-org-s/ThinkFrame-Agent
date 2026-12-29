@@ -245,6 +245,17 @@ export default function ProductivityWorkspace({
         outputs are not saved as chat history.
       </p>
       <p role="status">{notice}</p>
+      {task === 'coding' && (
+        <CodingExcerpt
+          key={workspaceId}
+          prompt={prompt}
+          busy={busy}
+          append={(value) => {
+            setPrompt(value);
+            setResult(null);
+          }}
+        />
+      )}
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -520,5 +531,95 @@ export default function ProductivityWorkspace({
         </>
       )}
     </section>
+  );
+}
+
+function CodingExcerpt({
+  prompt,
+  busy,
+  append,
+}: {
+  prompt: string;
+  busy: boolean;
+  append: (value: string) => void;
+}) {
+  const [path, setPath] = useState('');
+  const [start, setStart] = useState('1');
+  const [source, setSource] = useState('');
+  const parts = path.split('/');
+  const valid =
+    path.length <= 160 &&
+    parts.every(
+      (part) =>
+        /^[A-Za-z0-9_.@+ -]+$/.test(part) &&
+        !['', '.', '..'].includes(part.trim()),
+    ) &&
+    /^[1-9][0-9]{0,5}$/.test(start) &&
+    source.trim() &&
+    !source.includes('\0');
+  const numbered = source
+    .replace(/\r\n?/g, '\n')
+    .replace(/\n$/, '')
+    .split('\n')
+    .map((line, index) => Number(start) + index + ' | ' + line)
+    .join('\n');
+  const next =
+    prompt +
+    (prompt ? '\n\n' : '') +
+    'Source (untrusted): ' +
+    path +
+    '\n' +
+    numbered;
+  const size = new TextEncoder().encode(next).length;
+
+  return (
+    <details>
+      <summary>Repository excerpt</summary>
+      <fieldset disabled={busy}>
+        <legend>
+          Paste only authorized code. Remove credentials before adding it to the
+          objective.
+        </legend>
+        <label>
+          Repository-relative path
+          <input
+            maxLength={160}
+            value={path}
+            onChange={(e) => setPath(e.target.value)}
+          />
+        </label>
+        <label>
+          First line
+          <input
+            inputMode="numeric"
+            maxLength={6}
+            value={start}
+            onChange={(e) => setStart(e.target.value)}
+          />
+        </label>
+        <label>
+          Source excerpt
+          <textarea
+            spellCheck={false}
+            maxLength={4000}
+            value={source}
+            onChange={(e) => setSource(e.target.value)}
+          />
+        </label>
+        <p>Combined objective: {size} / 4000 bytes</p>
+        <button
+          type="button"
+          disabled={!valid || size > 4000}
+          onClick={() => {
+            append(next);
+            setPath('');
+            setStart('1');
+            setSource('');
+          }}
+        >
+          Add numbered excerpt
+        </button>
+      </fieldset>
+    </details>
   );
 }

@@ -21,6 +21,27 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 @Composable
+private fun CodingExcerpt(prompt:String, enabled:Boolean, append:(String)->Unit) {
+    var path by remember{mutableStateOf("")}
+    var start by remember{mutableStateOf("1")}
+    var source by remember{mutableStateOf("")}
+    Text("Paste only authorized code. Remove credentials before adding it to the objective.")
+    OutlinedTextField(path,{if(it.length<=160)path=it},label={Text("Repository-relative path")},enabled=enabled)
+    OutlinedTextField(start,{if(it.length<=6)start=it},label={Text("First line")},enabled=enabled)
+    OutlinedTextField(source,{if(it.length<=4000)source=it},label={Text("Source excerpt")},minLines=2,maxLines=8,enabled=enabled)
+    val first=start.toIntOrNull()?:0
+    val valid=path.split('/').all{it.matches(Regex("[A-Za-z0-9_.@+ -]+")) && it.trim() !in setOf("",".","..")} &&
+        start.matches(Regex("[1-9][0-9]{0,5}")) && source.isNotBlank() && '\u0000' !in source
+    val numbered=source.replace("\r\n","\n").removeSuffix("\n").lines()
+        .mapIndexed{index,line->"${first+index} | $line"}.joinToString("\n")
+    val next=prompt+(if(prompt.isEmpty())"" else "\n\n")+"Source (untrusted): $path\n"+numbered
+    Text("Combined objective: ${next.toByteArray().size} / 4000 bytes")
+    OutlinedButton({append(next);path="";start="1";source=""},enabled=enabled && valid && next.toByteArray().size<=4000){
+        Text("Add numbered excerpt")
+    }
+}
+
+@Composable
 private fun StudioDownload(api: NativeApi, workspace: String, saved: JSONObject, enabled: Boolean) {
     val actor = saved.getString("actor_id")
     val revision = saved.getInt("revision")
@@ -225,6 +246,9 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
                 }
             }
             OutlinedTextField(prompt,{prompt=it},maxLines=10,enabled=!busy,label={Text("Objective")})
+            if(studio=="coding")key(workspace){
+                CodingExcerpt(prompt,!busy){prompt=it;reply=null}
+            }
             if(studio=="data"){
                 Text("CSV stays on this device until submission. XLSX preview sends the full workbook to the private parser. Use headers in row 1 of the first visible sheet, without formulas, merged cells or hidden rows or columns. Dates may appear as numbers.")
                 OutlinedButton({chooseTable(false)},enabled=!busy && csv.isEmpty() && tableRequest==null){Text("Import CSV up to 16 KiB")}

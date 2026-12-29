@@ -63,7 +63,7 @@ def page(title: str, content: str, *, csrf: str | None = None, private=False, st
         nav = '<nav aria-label="Application navigation">' + " ".join(f'<a class="button secondary" href="{path}">{label}</a>' for path, label in LINKS) + '</nav>'
         nav += form("/auth/signout", csrf or "", "", "Sign out")
     script = '<script defer src="/assets/run-stream.js"></script>' if "data-run-stream=" in content and private else ""
-    if private and "data-import-document=" in content:
+    if private and ("data-import-document=" in content or "data-code-excerpt" in content):
         script += '<script defer src="/assets/import-document.js"></script>'
     if private and "data-media-upload=" in content:
         script += '<script defer src="/assets/media-upload.js"></script>'

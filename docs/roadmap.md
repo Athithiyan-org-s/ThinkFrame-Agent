@@ -1927,3 +1927,5 @@ AAI-04 · S4-01 · In Progress — Bind resource receipts to worker, attempt, sc
 AAI-05 · S5-06 · In Progress — Desktop review binds scope, objective and optional answer tool or branches. Edits invalidate review. Core verifies action state and revision, rejects ambiguous schedule bodies. Chromium with isolated transport, desktop build, 11 ASGI cases and Core 1546 plus 34 subtests passed.
 
 AAI-03 · S3-01 · In Progress — Shared byte and header checks now guard objective, local, routed, Gemini and MCP commands. FastAPI typed bodies are bounded before parsing. Ten ingress cases and 1546 Core tests plus 34 subtests passed.
+
+AAI-05 · S5-07 · In Progress — Number authorized pasted excerpts without accessing or modifying files. Tested Chromium on three surfaces, 42 Python Web tests, Next 402 passed and 16 skipped, TypeScript, desktop build, Kotlin compile, Swift parse and 4 extracted cases. Synthetic Transformers CPU coding request used 98 input and 8 output tokens, with no quality claim.

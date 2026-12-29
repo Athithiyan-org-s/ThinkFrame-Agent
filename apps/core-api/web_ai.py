@@ -1743,6 +1743,13 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         if not enabled('THINKFRAME_LOCAL_INFERENCE_ENABLED') or row['role']=='viewer':
             return ui(request,task_titles[task],'<p>Local model or writable workspace unavailable.</p>',row=row)
         fields=importer(workspace_id)+area('Task or question','prompt',4000)+input_box('Maximum output tokens','max_tokens',512,kind='number',min_value=1,max_value=512)
+        if task=='coding':
+            fields+=('<details data-code-excerpt><summary>Repository excerpt</summary>'
+                     '<p>Paste only authorized code. Remove credentials before adding it to the objective.</p>'
+                     '<label>Repository-relative path<input maxlength="160"></label>'
+                     '<label>First line<input inputmode="numeric" maxlength="6" value="1"></label>'
+                     '<label>Source excerpt<textarea maxlength="4000" spellcheck="false"></textarea></label>'
+                     '<button type="button" disabled>Add numbered excerpt</button><output role="status"></output></details>')
         if task=='data':
             fields+=importer(workspace_id,'data_csv')+area('CSV with headers (up to 250 rows, 12 columns, 16 KiB)','data_csv',16384)
         elif enabled('PYTHON_SEMANTIC_KNOWLEDGE_ENABLED') and not offline_available():

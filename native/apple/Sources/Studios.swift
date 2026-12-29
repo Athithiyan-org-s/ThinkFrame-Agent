@@ -142,6 +142,43 @@ private struct StudioDownloadView: View {
     }
 }
 
+private struct CodingExcerpt: View {
+    let prompt:String
+    let append:(String)->Void
+    @State private var path=""
+    @State private var start="1"
+    @State private var source=""
+    private var valid:Bool {
+        !path.isEmpty && path.utf8.count<=160 &&
+        path.components(separatedBy:"/").allSatisfy {
+            $0.wholeMatch(of:#/[A-Za-z0-9_.@+ -]+/#) != nil &&
+            !["",".",".."].contains($0.trimmingCharacters(in:.whitespaces))
+        } && start.wholeMatch(of:#/[1-9][0-9]{0,5}/#) != nil &&
+        !source.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && !source.contains("\0")
+    }
+    private var combined:String {
+        guard source.utf8.count<=4000 else { return "" }
+        let first=start.utf8.count <= 6 ? Int(start) ?? 0 : 0
+        var lines=source.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n").components(separatedBy:"\n")
+        if lines.last=="" { lines.removeLast() }
+        let numbered=lines.enumerated().map { "\(first+$0.offset) | \($0.element)" }.joined(separator:"\n")
+        return prompt+(prompt.isEmpty ? "" : "\n\n")+"Source (untrusted): \(path)\n"+numbered
+    }
+    var body:some View {
+        DisclosureGroup("Repository excerpt") {
+            Text("Paste only authorized code. Remove credentials before adding it to the objective.")
+            TextField("Repository-relative path",text:$path)
+            TextField("First line",text:$start).keyboardType(.numberPad)
+            TextField("Source excerpt",text:$source,axis:.vertical).lineLimit(2...8)
+            let next=combined
+            Text(next.isEmpty ? "Excerpt exceeds 4000 bytes" : "Combined objective: \(next.utf8.count) / 4000 bytes")
+            Button("Add numbered excerpt") {
+                append(next); path=""; start="1"; source=""
+            }.disabled(!valid || next.isEmpty || next.utf8.count>4000)
+        }.autocorrectionDisabled().textInputAutocapitalization(.never)
+    }
+}
+
 struct Studios: View {
     let api:NativeAPI
     let workspace:UUID
@@ -186,6 +223,9 @@ struct Studios: View {
                     ForEach(choices,id:\.self){ Text($0.capitalized).tag($0) }
                 }.onChange(of:studio){_,_ in documents=false;reply=nil;doi="" }
                 TextField("Objective",text:$prompt,axis:.vertical).lineLimit(3...8)
+                if studio=="coding" {
+                    CodingExcerpt(prompt:prompt){prompt=$0;reply=nil}.disabled(busy)
+                }
                 if studio=="data" {
                     Text("CSV stays on this device until submission. XLSX preview sends the full workbook to the private parser. Use headers in row 1 of the first visible sheet, without formulas, merged cells or hidden rows or columns. Dates may appear as numbers.").font(.caption)
                     Button("Import CSV up to 16 KiB") { workbook=false;choosingTable=true }.disabled(!csv.isEmpty)

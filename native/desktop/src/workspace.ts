@@ -2157,6 +2157,29 @@ function render(){
       workspaceResearch(page,reviewedWorkspace,reviewedActor,call,
         ()=>body.isConnected&&actor===reviewedActor&&space.value===reviewedWorkspace&&tab.value==="Studios",
         draft=>{studio.value="research";body.value=draft;status.textContent="Research answer copied into the draft. Save a version explicitly to retain it.";});
+      const excerpt=document.createElement("details");
+      text(excerpt,"Repository excerpt","summary");
+      text(excerpt,"Paste only authorized code. Remove credentials before adding it to the objective.");
+      const file=field("Repository-relative path"),first=field("First line","1"),code=field("Source excerpt","",true);
+      file.maxLength=160;first.maxLength=6;code.maxLength=4000;
+      for(const input of [file,first,code])excerpt.append(input.parentElement!);
+      button(excerpt,"Add numbered excerpt",async()=>{
+        const path=file.value,start=first.value,source=code.value,prompt=body.value;
+        const parts = path.split('/');
+        const valid = path.length <= 160 && parts.every(part =>
+          /^[A-Za-z0-9_.@+ -]+$/.test(part) && !['', '.', '..'].includes(part.trim())) &&
+          /^[1-9][0-9]{0,5}$/.test(start) && source.trim() && !source.includes('\0');
+        const numbered = source.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n')
+          .map((line, index) => (Number(start) + index) + ' | ' + line).join('\n');
+        const next = prompt + (prompt ? '\n\n' : '') + 'Source (untrusted): ' + path + '\n' + numbered;
+        const size = new TextEncoder().encode("coding objective\n"+next).length;
+        if(!valid||size>2000){
+          status.textContent="Enter a relative path, a positive first line and code within the 2000-byte team objective limit.";return;
+        }
+        body.value=next;studio.value="coding";file.value=code.value="";first.value="1";
+        status.textContent="Review the coding objective before running or saving.";
+      });
+      page.append(excerpt);
       const dataStudio=document.createElement("section");page.append(dataStudio);
       workspaceData(dataStudio,reviewedWorkspace,reviewedActor,payload=>call("dataContext",payload),
         ()=>dataStudio.isConnected&&actor===reviewedActor&&space.value===reviewedWorkspace&&tab.value==="Studios",

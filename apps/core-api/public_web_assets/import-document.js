@@ -128,3 +128,39 @@ for (const picker of document.querySelectorAll('[data-import-document]')) {
     target.focus();
   });
 }
+
+for (const panel of document.querySelectorAll('[data-code-excerpt]')) {
+  const target = panel.closest('form').elements.namedItem('prompt');
+  const [file, first, code] = panel.querySelectorAll('input,textarea');
+  const add = panel.querySelector('button');
+  const status = panel.querySelector('output');
+  function update() {
+    const path = file.value, start = first.value, source = code.value, prompt = target.value;
+    const parts = path.split('/');
+    const valid = path.length <= 160 && parts.every(part =>
+      /^[A-Za-z0-9_.@+ -]+$/.test(part) && !['', '.', '..'].includes(part.trim())) &&
+      /^[1-9][0-9]{0,5}$/.test(start) && source.trim() && !source.includes('\0');
+    const numbered = source.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n')
+      .map((line, index) => (Number(start) + index) + ' | ' + line).join('\n');
+    const next = prompt + (prompt ? '\n\n' : '') + 'Source (untrusted): ' + path + '\n' + numbered;
+    const size = new TextEncoder().encode(next).length;
+    add.disabled = !valid || size > 4000;
+    status.textContent = 'Combined objective: ' + size + ' / 4000 bytes';
+    return next;
+  }
+  panel.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault();
+  });
+  panel.addEventListener('input', update);
+  target.addEventListener('input', update);
+  add.addEventListener('click', () => {
+    const draft = update();
+    if (add.disabled) return;
+    target.value = draft;
+    file.value = code.value = '';
+    first.value = '1';
+    target.dispatchEvent(new Event('input', { bubbles: true }));
+    target.focus();
+  });
+  update();
+}
