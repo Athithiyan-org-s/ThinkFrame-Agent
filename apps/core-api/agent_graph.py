@@ -45,11 +45,13 @@ async def drive_batches(count: int, execute_batch: Callable[[], Awaitable[int]])
             completed = await advance(completed)
         return
     # Do not allow optional cloud tracing to receive agent content.
-    if any(os.getenv(name, "").lower() in {"1", "true", "yes"}
-           for name in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2", "LANGCHAIN_TRACING")):
+    if any(os.getenv(name, "").strip().lower() in {"1", "true", "yes"}
+           for name in ("LANGSMITH_TRACING", "LANGSMITH_TRACING_V2", "LANGCHAIN_TRACING_V2", "LANGCHAIN_TRACING")):
         raise JobFailure("EXTERNAL_AGENT_TRACING_DENIED")
     try:
         from langgraph.graph import StateGraph, START, END
+        from langsmith.run_helpers import tracing_context
+        from langsmith.utils import tracing_is_enabled
     except ImportError:
         raise JobFailure("LANGGRAPH_UNAVAILABLE") from None
 
@@ -65,7 +67,13 @@ async def drive_batches(count: int, execute_batch: Callable[[], Awaitable[int]])
     graph.add_node("step", step)
     graph.add_edge(START, "step")
     graph.add_conditional_edges("step", route, {"step": "step", END: END})
-    result = await graph.compile().ainvoke({"completed": 0},
-                                          config={"recursion_limit": count * 2 + 8})
+    # Context-local and global SDK settings can enable traces independently
+    # of the environment. Never inherit them across the execution boundary.
+    if tracing_is_enabled():
+        raise JobFailure("EXTERNAL_AGENT_TRACING_DENIED")
+    with tracing_context(enabled=False):
+        result = await graph.compile().ainvoke(
+            {"completed": 0}, config={"recursion_limit": count * 2 + 8}
+        )
     if type(result.get("completed")) is not int or result["completed"] != count:
         raise JobFailure("INVALID_AGENT_GRAPH_STATE")

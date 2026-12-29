@@ -1869,3 +1869,5 @@ AAI-01 · S3-02/04 · In Progress — 1,546 Core tests and 34 subtests passed. L
 AAI-05 · S4-04/06 · In Progress — Redis 7.4.7 socket checks passed scoped command denials, transactional wake and consume, workspace separation, refresh, expiry and malformed entry fallback. GETRANGE limits display reads to 49 bytes. Compose config and local HCL parsing passed.
 
 AAI-05 · S3-01/S5-01/05/S8-01 · In Progress — Network-disabled UID 65532 image imports passed for Core (87 routes), Python Web (174 routes and five assets) and the generated gRPC bridge. Installed package sets match pins. Python 3.13 dependency resolution passed with optional integrations. Pydantic AI and LangGraph executed three isolated steps and denied tracing without network calls. Maintenance and semantic image builds remain unverified.
+
+AAI-05 · S5-01/05 · In Progress — Runtime checks with pinned LangGraph and Pydantic AI passed three steps, one failed invocation without replay, tracing refusal via both environment flags and inherited context, and no network calls. Agent suite passed 10 tests and 23 subtests.
