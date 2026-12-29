@@ -379,6 +379,7 @@ const planned = result
   });
 
 export const localResult = z.union([planned, result]);
+const profileDecimal = z.string().regex(/^-?[0-9]{1,12}(?:[.][0-9]{1,8})?$/);
 export const dataProfile = z
   .object({
     rows: z.number().int().min(1).max(250),
@@ -386,21 +387,26 @@ export const dataProfile = z
       .array(
         z
           .object({
-            name: z.string().min(1).max(40),
+            name: z.string().min(1).max(40).refine((name) =>
+              name.trim() === name && !/[\p{Cc}\p{Cs}]/u.test(name) &&
+              new TextEncoder().encode(name).length <= 40),
             missing: z.number().int().min(0).max(250),
             numeric: z.number().int().min(0).max(250),
             other: z.number().int().min(0).max(250),
-            minimum: z.string().nullable().optional(),
-            maximum: z.string().nullable().optional(),
-            mean: z.string().nullable().optional(),
+            minimum: profileDecimal.nullable().optional(),
+            maximum: profileDecimal.nullable().optional(),
+            mean: profileDecimal.nullable().optional(),
           })
-          .strict(),
+          .strict()
+          .refine((column) => [column.minimum, column.maximum, column.mean]
+            .every((value) => (value != null) === (column.numeric > 0))),
       )
       .min(1)
       .max(12),
   })
   .strict()
   .refine((p) =>
+    new Set(p.columns.map((c) => c.name)).size === p.columns.length &&
     p.columns.every((c) => c.missing + c.numeric + c.other === p.rows),
   );
 export const directResult = z

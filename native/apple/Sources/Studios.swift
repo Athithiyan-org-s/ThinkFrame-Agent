@@ -12,10 +12,28 @@ struct StudioReply: Decodable {
         struct Field: Decodable {
             let name: String
             let missing, numeric, other: Int
-            let mean: String?
+            let minimum, maximum, mean: String?
         }
         let rows:Int
         let columns:[Field]
+        var valid: Bool {
+            guard (1...250).contains(rows), (1...12).contains(columns.count),
+                  Set(columns.map { Data($0.name.utf8) }).count == columns.count else { return false }
+            return columns.allSatisfy { field in
+                let counts = [field.numeric, field.other, field.missing]
+                guard (1...40).contains(field.name.utf8.count),
+                      field.name.trimmingCharacters(in: .whitespacesAndNewlines) == field.name,
+                      field.name.rangeOfCharacter(from: .controlCharacters) == nil,
+                      counts.allSatisfy({ (0...rows).contains($0) }),
+                      counts.reduce(0,+) == rows else { return false }
+                return [field.minimum, field.maximum, field.mean].allSatisfy { value in
+                    if field.numeric == 0 { return value == nil }
+                    guard let value else { return false }
+                    return value.range(of: #"^-?[0-9]{1,12}(?:[.][0-9]{1,8})?\z"#,
+                                       options: .regularExpression) != nil
+                }
+            }
+        }
     }
     struct Citation:Decodable {
         struct Record:Decodable {
@@ -215,8 +233,14 @@ struct Studios: View {
                     }
                     if let data=reply.data_profile {
                         Text("\(data.rows) data rows")
-                        ForEach(data.columns,id:\.name){ field in
-                            Text("\(field.name) · \(field.numeric) numeric · \(field.other) other · \(field.missing) missing · mean \(field.mean ?? "–")")
+                        ForEach(data.columns.indices,id:\.self){ index in
+                            let field = data.columns[index]
+                            ProgressView(value: Double(field.missing), total: Double(data.rows)) {
+                                Text("\(field.name) · \(field.numeric) numeric · \(field.other) other · \(field.missing) missing")
+                            }
+                            if let minimum=field.minimum, let maximum=field.maximum, let mean=field.mean {
+                                Text("Min \(minimum) · Max \(maximum) · Mean \(mean)").font(.caption)
+                            }
                         }
                     }
                     Button("Append response to draft") { draft += (draft.isEmpty ? "" : "\n\n") + reply.result.text }

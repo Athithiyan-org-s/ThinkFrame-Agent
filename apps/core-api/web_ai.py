@@ -80,6 +80,32 @@ def bad_core():
     raise HTTPException(502, "Unexpected core response. Reload before retrying.")
 
 
+def table_profile_view(source, profile):
+    from local_tasks import profile_csv
+
+    try:
+        expected = profile_csv(source)
+    except ValueError:
+        bad_core()
+    # The direct command may omit null summary fields. Reject integer-like
+    # booleans and bind every column to the table the user actually submitted.
+    if not any(json.dumps(profile, sort_keys=True, allow_nan=False) ==
+               json.dumps(expected.model_dump(exclude_none=omit), sort_keys=True)
+               for omit in (True, False)):
+        bad_core()
+    body = ""
+    for field in expected.columns:
+        body += (f'<tr><th scope="row">{e(field.name)}</th><td>{field.numeric}</td><td>{field.other}</td>'
+                 f'<td>{field.missing} <meter aria-label="Missing cells in {e(field.name)}" '
+                 f'min="0" max="{expected.rows}" value="{field.missing}"></meter></td>'
+                 f'<td>{e(field.minimum or "–")}</td><td>{e(field.maximum or "–")}</td><td>{e(field.mean or "–")}</td></tr>')
+    return ('<h2>Computed CSV profile</h2><table>'
+            f'<caption>{expected.rows} rows. Minimum, maximum and mean use numeric cells only.</caption>'
+            '<thead><tr><th scope="col">Column</th><th scope="col">Numeric</th><th scope="col">Other</th>'
+            '<th scope="col">Missing</th><th scope="col">Minimum</th><th scope="col">Maximum</th>'
+            '<th scope="col">Mean</th></tr></thead><tbody>'+body+'</tbody></table>')
+
+
 def uid(value: object, *, upstream=False) -> str:
     try:
         if isinstance(value, str) and str(UUID(value)) == value:
@@ -1748,14 +1774,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         elif reply.get("tool_activity") is not None:
             bad_core()
         if task=='data':
-            profile=record(reply.get('data_profile'))
-            if type(profile.get('rows')) is not int or not 1<=profile['rows']<=250:
-                bad_core()
-            columns=rows(profile.get('columns'),12)
-            if not columns or any(any(type(c.get(k)) is not int or c[k]<0 for k in ('missing','numeric','other'))
-                    or sum(c[k] for k in ('missing','numeric','other'))!=profile['rows'] for c in columns):
-                bad_core()
-            content+='<h2>Computed CSV profile</h2><pre>'+e(json.dumps(profile,ensure_ascii=False,indent=2))+'</pre>'
+            content+=table_profile_view(body['data_csv'],record(reply.get('data_profile')))
         elif reply.get('data_profile') is not None:
             bad_core()
         refs=[]

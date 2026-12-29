@@ -142,7 +142,11 @@ export function workspaceData(parent:HTMLElement,workspace:string,actor:string,b
     for(const label of ['Column','Numeric','Other','Missing','Minimum','Maximum','Mean']){const cell=document.createElement('th');cell.scope='col';cell.textContent=label;header.append(cell);}
     const body=document.createElement('tbody');table.append(body);
     for(const row of value.profile.columns){const line=document.createElement('tr'),label=document.createElement('th');body.append(line);label.scope='row';label.textContent=row.name;line.append(label);
-      for(const item of [String(row.numeric),String(row.other),String(row.missing),row.minimum??'No numeric values',row.maximum??'No numeric values',row.mean??'No numeric values'])text(line,item,'td');}
+      text(line,String(row.numeric),'td');text(line,String(row.other),'td');
+      const missing=text(line,String(row.missing),'td');
+      const bar=document.createElement('meter');bar.max=value.profile.rows;bar.value=row.missing;
+      bar.setAttribute('aria-label','Missing cells in '+row.name);missing.append(bar);
+      for(const item of [row.minimum??'No numeric values',row.maximum??'No numeric values',row.mean??'No numeric values'])text(line,item,'td');}
     text(resultPanel,'Minimum, maximum and mean describe parsed finite numeric cells only. Decimal strings are shown as returned, without converting them to browser floating-point values. Missing or text cells are counted separately.');
   }
   async function submit(exact:DataRequest){

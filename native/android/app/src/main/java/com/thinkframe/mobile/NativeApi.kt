@@ -62,6 +62,27 @@ internal fun checkedJson(text: String): String {
 
 class APIConflictException : Exception()
 
+internal fun validateTableProfile(profile: JSONObject) {
+    require(profile.length()==2)
+    val rows=profile.get("rows") as Int
+    val columns=profile.getJSONArray("columns")
+    require(rows in 1..250 && columns.length() in 1..12)
+    val names=mutableSetOf<String>()
+    val decimal=Regex("-?[0-9]{1,12}(?:[.][0-9]{1,8})?")
+    for(index in 0 until columns.length()) {
+        val column=columns.getJSONObject(index)
+        val name=column.get("name") as String
+        require(name.isNotEmpty() && name.trim()==name && name.toByteArray().size<=40 &&
+            name.none { it.isISOControl() } && names.add(name))
+        val counts=listOf("missing","numeric","other").map { column.get(it) as Int }
+        require(counts.all { it in 0..rows } && counts.sum()==rows)
+        for(key in listOf("minimum","maximum","mean")) {
+            if(counts[1]==0) require(column.isNull(key))
+            else require(decimal.matches(column.get(key) as String))
+        }
+    }
+}
+
 val knowledgeTextTypes=listOf("text/plain","text/markdown","text/csv","application/json")
 val previewFormats=mapOf("image/png" to "png","application/pdf" to "pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document" to "docx",
@@ -1437,7 +1458,10 @@ class NativeApi(context: Context) {
             val body=JSONObject().put("workspace_id",workspace).put("mode","chat").put("task",task)
                 .put("max_output_tokens",512).put("use_documents",docs)
                 .put("messages",JSONArray().put(JSONObject().put("role","user").put("content",prompt)))
-            if(task=="data")body.put("data_csv",csv)
+            if(task=="data"){
+                require(!docs && csv.isNotBlank() && csv.toByteArray().size<=16384)
+                body.put("data_csv",csv)
+            }
             if(doi.isNotEmpty()){
                 require(task=="research"&&!docs)
                 body.put("grant",JSONObject().put("agent","answer").put("tool",tool).put("doi",doi).put("consent",true))
@@ -1452,6 +1476,7 @@ class NativeApi(context: Context) {
             require(result.getString("cost_status")=="local_no_provider_charge" &&
                 result.getString("text").toByteArray().size<=12000 && row.getJSONArray("memory_ids").length()==0 &&
                 row.getJSONArray("documents").length()<=(if(docs)4 else 0) && (task=="data")==!row.isNull("data_profile"))
+            if(task=="data")validateTableProfile(row.getJSONObject("data_profile"))
             row
         }
     }

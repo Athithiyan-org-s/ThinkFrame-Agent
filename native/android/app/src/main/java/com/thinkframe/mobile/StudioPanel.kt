@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -273,8 +274,13 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
                     val columns=profile.getJSONArray("columns")
                     for(i in 0 until columns.length()){
                         val field=columns.getJSONObject(i)
+                        val missing=field.getInt("missing")
                         Text(field.getString("name")+" · "+field.getInt("numeric")+" numeric · "+
-                            field.getInt("missing")+" missing · mean "+field.optString("mean","–"))
+                            field.getInt("other")+" other · "+missing+" missing")
+                        LinearProgressIndicator(progress={ missing.toFloat()/profile.getInt("rows") },
+                            modifier=Modifier.fillMaxWidth())
+                        if(field.getInt("numeric")>0) Text("Min "+field.getString("minimum")+" · Max "+
+                            field.getString("maximum")+" · Mean "+field.getString("mean"))
                     }
                 }
                 TextButton({draft+=(if(draft.isBlank())"" else "\n\n")+text},enabled=!busy){Text("Append response to draft")}

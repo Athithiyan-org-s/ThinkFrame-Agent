@@ -1513,7 +1513,11 @@ actor NativeAPI {
         let tool=useDataCite ? "datacite_record" : "crossref_work"
         var body:[String:Any] = ["workspace_id":workspace.uuidString.lowercased(),"task":task,"mode":"chat",
             "messages":[["role":"user","content":prompt]],"max_output_tokens":512,"use_documents":documents]
-        if task == "data" { body["data_csv"] = csv }
+        if task == "data" {
+            guard !documents, !csv.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  csv.utf8.count <= 16384 else { throw APIError.configuration }
+            body["data_csv"] = csv
+        }
         if !doi.isEmpty {
             guard task=="research",!documents else { throw APIError.denied }
             body["grant"]=["agent":"answer","tool":tool,"doi":doi,"consent":true] as [String:Any]
@@ -1527,7 +1531,8 @@ actor NativeAPI {
         } else if response.tool_activity != nil { throw APIError.invalidResponse }
         guard response.result.cost_status == "local_no_provider_charge", response.result.text.utf8.count<=12000,
               response.documents.count<=4, documents || response.documents.isEmpty,
-              (task=="data") == (response.data_profile != nil), response.memory_ids.isEmpty
+              (task=="data") == (response.data_profile != nil), response.data_profile?.valid != false,
+              response.memory_ids.isEmpty
         else { throw APIError.invalidResponse }
         return response
     }

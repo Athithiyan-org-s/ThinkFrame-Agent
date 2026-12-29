@@ -1913,3 +1913,5 @@ AAI-07 · S5-07 · In Progress — Bounded CSV exports include exact column summ
 AAI-07 · S5-07 · S7-04 · In Progress — Added CSV and first visible XLSX worksheet import with explicit private parsing, no automatic inference and access revalidation. Ten workbook and five ASGI checks passed. Chromium covered three UI components with fixture transport. Next typecheck, Tauri frontend build, Kotlin source compile, Swift parse and six extracted Swift checks passed. Native device checks remain open.
 
 AAI-07 · S5-07 · In Progress — The chart sheet includes a read-only SQL example using quoted headers and no input cell values. Isolated PGlite verified counts and means with a quoted identifier, blanks, text and signed numbers. Workbook round trip and authorization checks passed.
+
+AAI-07 · S7-04 · In Progress — Mobile and browser profiles verify counts and decimal receipts. Python Web recomputes the exact CSV profile and renders an accessible table. Web suite passed 402 with 16 skipped. Tauri and Android source builds, seven checks each for Swift and Kotlin, eight Python checks and a network-disabled Python Web image smoke passed.
