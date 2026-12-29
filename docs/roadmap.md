@@ -1815,3 +1815,12 @@ transports reject repeated fields before parsing. Browser writes and Core
 reads use byte limits and strict UTF-8. TypeScript, 14 mutation cases,
 30 activity tests and 402 web tests passed with 16 skipped. Live credentials
 and hosted services were not used.
+
+### PR #90 · Native receipt validation
+
+In Progress · S2-08, S7-01–04 · AAI-07/08/09.
+Desktop, Android and Apple clients reject repeated receipt fields before
+decoding snapshots and run events. Mobile explicit plans get the same
+checks. Fixed the Swift connector confirmation expression. Swift 6 parsed
+the Apple sources. Isolated checks passed for Rust (7), Kotlin (6) and
+Swift (5). Device, signing and full native application builds remain open.

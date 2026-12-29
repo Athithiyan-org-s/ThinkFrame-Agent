@@ -10,6 +10,45 @@ let previewExtensions = ["docx","odt","ods","odp","pdf","png","xlsx","pptx"]
 enum APIError: Error { case configuration, invalidResponse, denied, unavailable }
 struct APIConflict: Error {}
 
+// Foundation decoders discard repeated fields. Check each object before binding
+// a receipt or explicit plan. The typed decoder still validates its schema.
+private func checkedJSON(_ data: Data) throws -> Data {
+    guard String(data: data, encoding: .utf8) != nil else { throw APIError.invalidResponse }
+    let bytes = Array(data)
+    var scopes: [Set<String>] = []
+    var i = 0
+    let decoder = JSONDecoder()
+    while i < bytes.count {
+        switch bytes[i] {
+        case 123, 91:
+            guard scopes.count < 128 else { throw APIError.invalidResponse }
+            scopes.append([])
+        case 125, 93:
+            guard scopes.popLast() != nil else { throw APIError.invalidResponse }
+        case 34:
+            let start = i
+            i += 1
+            while i < bytes.count && bytes[i] != 34 {
+                i += bytes[i] == 92 ? 2 : 1
+            }
+            guard i < bytes.count else { throw APIError.invalidResponse }
+            var next = i + 1
+            while next < bytes.count && [9, 10, 13, 32].contains(bytes[next]) { next += 1 }
+            if next < bytes.count && bytes[next] == 58 {
+                let key = try decoder.decode(String.self, from: Data(bytes[start...i]))
+                guard !scopes.isEmpty else { throw APIError.invalidResponse }
+                let index = scopes.count - 1
+                guard scopes[index].insert(key).inserted else { throw APIError.invalidResponse }
+            }
+        default:
+            break
+        }
+        i += 1
+    }
+    guard scopes.isEmpty else { throw APIError.invalidResponse }
+    return data
+}
+
 struct NativeSession: Codable {
     let access: String
     let refresh: String
@@ -136,7 +175,7 @@ struct LocalMixedPlan: Codable, Equatable {
     }
     static func parse(_ json:String, policy:LocalPolicy) -> LocalMixedPlan? {
         guard json.utf8.count <= 8192,
-              let plan=try? JSONDecoder().decode(Self.self,from:Data(json.utf8)), plan.valid(policy),
+              let plan=try? JSONDecoder().decode(Self.self,from:checkedJSON(Data(json.utf8))), plan.valid(policy),
               let raw=try? JSONSerialization.jsonObject(with:Data(json.utf8)) as? [String:Any],
               Set(raw.keys)==Set(["explicit","tasks"]), let nodes=raw["tasks"] as? [[String:Any]],
               nodes.allSatisfy({Set($0.keys)==Set(($0["role"] as? String)=="tool"
@@ -717,7 +756,8 @@ actor NativeAPI {
             try Task.checkCancellation()
             guard generation==epoch else {throw APIError.denied}
         }
-        return data
+        if status == 204 && data.isEmpty { return data }
+        return try checkedJSON(data)
     }
     private func token(grant: String, body: [String: Any], generation expected: UUID) async throws {
         guard generation == expected else { throw APIError.denied }
@@ -1258,7 +1298,7 @@ actor NativeAPI {
                     switch event {
                     case nil:
                         seen = true
-                        if try await snapshot(payload) { return }
+                        if try await snapshot(checkedJSON(payload)) { return }
                     case "reconnect":
                         guard seen, payload == Data("{}".utf8) else { throw APIError.invalidResponse }
                         return
@@ -1351,7 +1391,8 @@ actor NativeAPI {
             }
             if line.last==13 {line.removeLast()}
             if line.isEmpty {
-                guard let payload=data,let name=event else {throw APIError.invalidResponse}
+                guard let raw=data,let name=event else {throw APIError.invalidResponse}
+                let payload = try checkedJSON(raw)
                 sequence+=1
                 guard sequence<=2049 else {throw APIError.invalidResponse}
                 if name=="delta" {

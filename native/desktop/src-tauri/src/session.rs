@@ -160,7 +160,7 @@ async fn read_response(mut response:reqwest::Response,max:usize)->Result<Value,S
         if bytes.len()+part.len()>max{return Err(UNAVAILABLE.into());}
         bytes.extend_from_slice(&part);
     }
-    serde_json::from_slice(&bytes).map_err(|_|UNAVAILABLE.into())
+    crate::receipt::decode(&bytes).map_err(|_|UNAVAILABLE.into())
 }
 
 impl Service {
@@ -574,7 +574,7 @@ pub(crate) async fn desktop_stream(window:WebviewWindow,state:State<'_,DesktopSe
             if frame==b": heartbeat\n\n"{continue;}
             if frame==b"event: reconnect\ndata: {}\n\n"{return Ok(true);}
             let data=frame.strip_prefix(b"data: ").ok_or(UNAVAILABLE)?;
-            let run:Value=serde_json::from_slice(data).map_err(|_|UNAVAILABLE)?;
+            let run:Value=crate::receipt::decode(data).map_err(|_|UNAVAILABLE)?;
             if run["id"]!=id || run["workspace_id"]!=workspace || run["actor_id"]!=actor || run["kind"]!=kind
                 || (kind=="gemini_chat" && run["answer_state"]!="available"
                     && (!run["answer"].is_null() || !run["usage"].is_null())){

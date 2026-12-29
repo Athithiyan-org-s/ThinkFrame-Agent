@@ -1,6 +1,9 @@
 package com.thinkframe.mobile
 
 import android.content.Context
+import android.util.JsonReader
+import android.util.JsonToken
+import java.io.StringReader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -19,6 +22,43 @@ import java.net.URI
 import java.net.URL
 import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
+
+// Check before JSONObject can overwrite duplicate fields or coerce invalid input.
+private fun checkedJson(text: String): String {
+    fun string(value: String): String {
+        value.encodeToByteArray(throwOnInvalidSequence = true)
+        return value
+    }
+    JsonReader(StringReader(text)).use { reader ->
+        fun read(depth: Int) {
+            require(depth <= 128)
+            when (reader.peek()) {
+                JsonToken.BEGIN_OBJECT -> {
+                    reader.beginObject()
+                    val names = mutableSetOf<String>()
+                    while (reader.hasNext()) {
+                        require(names.add(string(reader.nextName())))
+                        read(depth + 1)
+                    }
+                    reader.endObject()
+                }
+                JsonToken.BEGIN_ARRAY -> {
+                    reader.beginArray()
+                    while (reader.hasNext()) read(depth + 1)
+                    reader.endArray()
+                }
+                JsonToken.NUMBER -> require(reader.nextDouble().isFinite())
+                JsonToken.STRING -> string(reader.nextString())
+                JsonToken.BOOLEAN -> reader.nextBoolean()
+                JsonToken.NULL -> reader.nextNull()
+                else -> throw IllegalArgumentException("Invalid JSON receipt")
+            }
+        }
+        read(0)
+        require(reader.peek() == JsonToken.END_DOCUMENT)
+    }
+    return text
+}
 
 class APIConflictException : Exception()
 
@@ -100,7 +140,7 @@ data class LocalMixedPlan(val tasks:List<LocalMixedNode>){
         }
         fun parse(text:String,policy:LocalPolicy):LocalMixedPlan? = try {
             require(text.encodeToByteArray().size<=8192)
-            decode(JSONObject(text)).takeIf{it.valid(policy)}
+            decode(JSONObject(checkedJson(text))).takeIf{it.valid(policy)}
         }catch(_:Exception){null}
     }
 }
@@ -235,7 +275,8 @@ class NativeApi(context: Context) {
                     output.write(buffer, 0, n)
                 }
                 remaining()
-                output.toByteArray().decodeToString()
+                val text = output.toByteArray().decodeToString(throwOnInvalidSequence = true)
+                if (status == 204 && text.isEmpty()) text else checkedJson(text)
             }
         } finally { timer?.shutdownNow(); connection.disconnect() }
     }
@@ -1164,7 +1205,7 @@ class NativeApi(context: Context) {
                             if(payload!=null){
                                 require(++count<=64)
                                 when(event){
-                                    null->{seen=true;if(snapshot(JSONObject(payload)))return}
+                                    null->{seen=true;if(snapshot(JSONObject(checkedJson(payload))))return}
                                     "reconnect"->{require(seen&&payload=="{}");return}
                                     "unavailable"->throw SecurityException("Run access unavailable")
                                     else->error("Invalid run event")
@@ -1246,7 +1287,7 @@ class NativeApi(context: Context) {
                             line.reset()
                             when{
                                 value.isEmpty()->{
-                                    val row=JSONObject(checkNotNull(data))
+                                    val row=JSONObject(checkedJson(checkNotNull(data)))
                                     require(row.getString("workspace_id")==canonical&&row.getString("request_id")==id&&
                                         row.getInt("sequence")==++sequence&&sequence<=2049)
                                     when(event){

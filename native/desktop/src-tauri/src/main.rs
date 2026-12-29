@@ -4,6 +4,7 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder}
 use tauri::webview::NewWindowResponse;
 use url::Url;
 mod preferences;
+mod receipt;
 mod session;
 #[cfg(feature = "signed-updates")]
 mod updates;

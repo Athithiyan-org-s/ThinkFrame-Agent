@@ -256,10 +256,18 @@ struct ConnectorsView:View {
         let secret=operation=="save" ? key:nil
         if let secret {guard (16...4096).contains(secret.utf8.count),secret.utf8.allSatisfy({(33...126).contains($0)}) else{return}}
         key="";confirmed=false
-        pending=ConnectorDecision(actor:user,entry:entry,operation:operation,profile:profile,secret:secret,cursor:cursor,
-            detail:explanation+"\nActor: "+user.uuidString+"\nWorkspace: "+membership.id.uuidString+"\nConnector: "+entry.definition.name+
-                "\nIdentity: "+(entry.connection.identity_label ?? "Not linked")+"\nConnection revision: \(entry.connection.revision)\nCredential revision: "+(entry.connection.credential_revision.map(String.init) ?? "Not applicable")+
-                "\n"+entry.definition.credential_scope)
+        let detail = [
+            explanation,
+            "Actor: " + user.uuidString,
+            "Workspace: " + membership.id.uuidString,
+            "Connector: " + entry.definition.name,
+            "Identity: " + (entry.connection.identity_label ?? "Not linked"),
+            "Connection revision: \(entry.connection.revision)",
+            "Credential revision: " + (entry.connection.credential_revision.map(String.init) ?? "Not applicable"),
+            entry.definition.credential_scope
+        ].joined(separator: "\n")
+        pending = ConnectorDecision(actor: user, entry: entry, operation: operation, profile: profile,
+                                    secret: secret, cursor: cursor, detail: detail)
     }
 
     private func submit(_ decision:ConnectorDecision){
