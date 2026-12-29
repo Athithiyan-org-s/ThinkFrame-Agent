@@ -11,7 +11,7 @@ import random
 import signal
 import time
 from pathlib import Path
-from provenance import approved_model, approved_dataset, artifacts
+from provenance import approved_model, approved_dataset, artifacts, object_pairs
 from checkpoint import (MAX_RESUME_PARAMETERS,approved_checkpoint,restore_state,
                         runtime_identity,write_state,write_manifest)
 
@@ -33,10 +33,10 @@ def read_dataset(path: Path, digest: str, mode: str, labels: int):
     for line in data.splitlines():
         if not line.strip():
             continue
-        row = json.loads(line)
+        row = json.loads(line.decode("utf-8"), object_pairs_hook=object_pairs)
         if not isinstance(row, dict) or set(row) != ({"text", "label"} if mode == "classification" else {"text"}):
             raise ValueError("Invalid dataset record")
-        if not isinstance(row["text"], str) or not 1 <= len(row["text"].encode()) <= 8192:
+        if not isinstance(row["text"], str) or not row["text"].strip() or len(row["text"].encode()) > 8192:
             raise ValueError("Invalid dataset text")
         if mode == "classification" and (type(row["label"]) is not int or not 0 <= row["label"] < labels):
             raise ValueError("Invalid label")
@@ -220,8 +220,11 @@ def main():
                 inputs["labels"] = torch.tensor([row["label"] for row in batch], device=device)
             else:
                 labels = inputs["input_ids"].clone()
-                labels[inputs["attention_mask"] == 0] = -100
-                if labels.shape[1] < 2:
+                # A target needs a real predecessor, including with left padding.
+                mask = inputs["attention_mask"]
+                labels[mask == 0] = -100
+                labels[:, 1:].masked_fill_(mask[:, :-1] == 0, -100)
+                if bool((labels[:, 1:] == -100).all(dim=1).any()):
                     raise ValueError("Causal LM record needs at least two tokens")
                 inputs["labels"] = labels
             yield inputs
@@ -259,18 +262,24 @@ def main():
             budget()
             write_manifest(checkpoint/"checkpoint-manifest.json",record)
     model.eval()
-    losses = []
+    loss_sum = 0.0
+    target_count = 0
     with torch.no_grad():
         for inputs in batches(val_rows):
             budget()
             loss = model(**inputs).loss
             if not bool(torch.isfinite(loss)):
                 raise RuntimeError("Nonfinite validation loss")
-            losses.append(float(loss))
+            # Each model loss is already a mean over the batch targets.
+            labels = inputs["labels"]
+            count = (labels.shape[0] if args.mode == "classification"
+                     else int((labels[:, 1:] != -100).sum()))
+            loss_sum += float(loss) * count
+            target_count += count
     budget()
     manifest=publish_weights(args.output,args.epochs,complete=True)
     budget()
-    manifest["mean_holdout_loss"]=sum(losses)/len(losses)
+    manifest["mean_holdout_loss"]=loss_sum / target_count
     manifest["elapsed_seconds"]=round(time.monotonic()-start,3)
     if resumed is not None:
         manifest["resumed_from_sha256"]=args.resume_manifest_sha256

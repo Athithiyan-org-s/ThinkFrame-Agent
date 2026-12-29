@@ -3394,3 +3394,5 @@ AAI-05 · S6-02 · In Progress — Core rejects duplicate fields, invalid Unicod
 AAI-07 · S7-03 · In Progress — Android validates private media receipts, lengths and expiry before release. Full Kotlin Compose source compilation passed against API 35 framework classes and six Kotlin wire checks passed. APK and device verification remain open.
 
 AAI-08 · S8-01 · In Progress — BuildKit verified all 30 module copies across five model image contexts including local import dependencies and read-only modes. Promotion modules imported offline under UID 65532. Full Torch builds remain unverified.
+
+AAI-06 · S6-01 · In Progress — CPU Torch 2.9.1 and Transformers 4.57.1 trained a synthetic local two-layer fixture for six steps. Epoch-one resume reproduced all 20 tensors and the holdout loss exactly. Blank and duplicate dataset fields were rejected.
