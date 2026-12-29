@@ -8,6 +8,8 @@ interface ProviderPreferencesProps {
 
 const apiBase = '/api/ai/providers';
 
+const paidProviders = ['openai','anthropic','gemini','openrouter','compatible'];
+
 interface ProviderModel {
   provider_key: string;
   model_id: string;
@@ -48,15 +50,20 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
   const [models, setModels] = useState<ProviderModel[]>([]);
   const [prompt, setPrompt] = useState('');
   const [answer, setAnswer] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(true);
+  const [allowed,setAllowed] = useState<string[]>([]);
+  const [policyReady,setPolicyReady] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
 
   const loadState = useCallback(async () => {
+    setPolicyReady(false);
+    setExplicitConsent(false);
+    setModels([]);setCredentials([]);setReceipts([]);
     try {
       const [polRes, byokRes, usageRes, modelsRes] = await Promise.all([
-        fetch(`${apiBase}/v1/providers/policy`),
-        fetch(`${apiBase}/v1/providers/byok`),
-        fetch(`${apiBase}/v1/providers/usage`),
+        fetch(`${apiBase}/policy`),
+        fetch(`${apiBase}/byok`),
+        fetch(`${apiBase}/usage`),
         fetch(apiBase + '/models'),
       ]);
       if (modelsRes.ok) setModels((await modelsRes.json()).models ?? []);
@@ -67,7 +74,7 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
           policy?: {
             default_mode?: typeof defaultMode;
             paid_enabled?: boolean;
-            explicit_consent_at?: string | null;
+            allowed_providers?: string[];
             daily_spend_limit_usd?: number;
             monthly_spend_limit_usd?: number;
           };
@@ -75,7 +82,8 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
         if (polData.policy) {
           if (polData.policy.default_mode) setDefaultMode(polData.policy.default_mode);
           setPaidEnabled(Boolean(polData.policy.paid_enabled));
-          setExplicitConsent(Boolean(polData.policy.explicit_consent_at));
+          setAllowed(paidProviders.filter(provider=>polData.policy?.allowed_providers?.includes(provider)));
+          setPolicyReady(true);
           setDailyLimit(String(polData.policy.daily_spend_limit_usd ?? 0));
           setMonthlyLimit(String(polData.policy.monthly_spend_limit_usd ?? 0));
         }
@@ -94,40 +102,56 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
   }, []);
 
   useEffect(() => {
-    void loadState();
+    void loadState().finally(()=>setBusy(false));
   }, [loadState]);
 
+  async function change(operation:()=>Promise<void>){
+    if(busy)return;
+    setBusy(true);
+    try {await operation();}
+    catch {setStatus('Change unconfirmed. Refresh settings before trying again.');}
+    finally {setBusy(false);}
+  }
+
   const savePolicy = async () => {
+    if(!policyReady)return;
+    if(paidEnabled && (!explicitConsent || !allowed.length ||
+      ![dailyLimit,monthlyLimit].every(value=>/^\d+(?:\.\d{1,6})?$/.test(value)&&Number(value)>0))){
+      setStatus('Choose paid providers, enter positive USD limits and confirm consent.');
+      return;
+    }
     setStatus(null);
-    const res = await fetch(`${apiBase}/v1/providers/policy`, {
+    const res = await fetch(`${apiBase}/policy`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        default_mode: defaultMode,
+        default_mode: !paidEnabled && defaultMode==='paid_authorized'?'free_local':defaultMode,
         paid_enabled: paidEnabled,
         explicit_consent: explicitConsent,
         allow_fallback_to_paid: false,
         daily_spend_limit_usd: Number(dailyLimit) || 0,
         monthly_spend_limit_usd: Number(monthlyLimit) || 0,
         allowed_providers: paidEnabled
-          ? ['local_llama_cpp', 'gemini_free', 'openai', 'anthropic', 'gemini', 'openrouter', 'compatible']
+          ? ['local_llama_cpp', 'gemini_free', ...allowed]
           : ['local_llama_cpp', 'gemini_free'],
       }),
     });
     const body = (await res.json().catch(() => ({}))) as { detail?: string };
-    setStatus(res.ok ? 'Personal provider policy saved.' : body.detail ?? `Error ${res.status}`);
+    setStatus(res.ok ? 'Personal provider policy saved.' : (typeof body.detail==='string'?body.detail:'Provider request rejected ('+res.status+')'));
     if (res.ok) await loadState();
   };
 
   const saveByok = async () => {
     setStatus(null);
-    const res = await fetch(`${apiBase}/v1/providers/byok`, {
+    const secret=apiKey.trim();
+    setApiKey('');
+    const res = await fetch(`${apiBase}/byok`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         provider_key: providerKey,
         label: label.trim() || `${providerKey} key`,
-        api_key: apiKey,
+        api_key: secret,
         is_paid: true,
       }),
     });
@@ -138,13 +162,13 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
       setStatus('Personal BYOK key saved.');
       await loadState();
     } else {
-      setStatus(body.detail ?? `Error ${res.status}`);
+      setStatus((typeof body.detail==='string'?body.detail:'Provider request rejected ('+res.status+')'));
     }
   };
 
   const revokeByok = async (id: string) => {
     setStatus(null);
-    const res = await fetch(`${apiBase}/v1/providers/byok/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const res = await fetch(`${apiBase}/byok/${encodeURIComponent(id)}`, { method: 'DELETE' });
     setStatus(res.ok ? 'BYOK key revoked.' : `Error ${res.status}`);
     if (res.ok) await loadState();
   };
@@ -182,6 +206,8 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
     <section aria-label="Personal AI provider preferences" style={{ marginTop: '1.5rem', display: 'grid', gap: '0.75rem' }}>
       <h2>Personal AI Providers &amp; Optional Paid Policy</h2>
       <p>Free and local execution is enabled by default. Paid providers require explicit consent and hard USD limits.</p>
+      <button type="button" disabled={busy} onClick={()=>void change(loadState)}>{busy?'Working…':'Refresh provider settings'}</button>
+      <fieldset disabled={busy} style={{minWidth:0}}>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
         <select aria-label="Default routing mode" value={defaultMode} onChange={(e) => setDefaultMode(e.target.value as typeof defaultMode)}>
           <option value="free_local">Free &amp; Local (Default)</option>
@@ -190,14 +216,20 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
           <option value="paid_authorized">Paid Authorized</option>
         </select>
         <label>
-          <input type="checkbox" checked={paidEnabled} onChange={(e) => setPaidEnabled(e.target.checked)} /> Enable Paid Providers
+          <input type="checkbox" checked={paidEnabled} onChange={(e) => {setPaidEnabled(e.target.checked);setExplicitConsent(false);}} /> Enable Paid Providers
         </label>
+        {paidEnabled && paidProviders.map(provider=><label key={provider}>
+          <input type="checkbox" checked={allowed.includes(provider)} onChange={e=>{
+            setAllowed(e.target.checked?[...allowed,provider]:allowed.filter(value=>value!==provider));
+            setExplicitConsent(false);
+          }}/>{provider}
+        </label>)}
         <label>
-          <input type="checkbox" checked={explicitConsent} onChange={(e) => setExplicitConsent(e.target.checked)} /> Explicit Consent
+          <input type="checkbox" disabled={!paidEnabled} checked={explicitConsent} onChange={(e) => setExplicitConsent(e.target.checked)} /> Explicit Consent
         </label>
-        <input aria-label="Daily USD limit" value={dailyLimit} onChange={(e) => setDailyLimit(e.target.value)} placeholder="Daily USD" />
-        <input aria-label="Monthly USD limit" value={monthlyLimit} onChange={(e) => setMonthlyLimit(e.target.value)} placeholder="Monthly USD" />
-        <button type="button" onClick={() => void savePolicy()}>Save Policy</button>
+        <input aria-label="Daily USD limit" value={dailyLimit} onChange={(e) => {setDailyLimit(e.target.value);setExplicitConsent(false);}} placeholder="Daily USD" />
+        <input aria-label="Monthly USD limit" value={monthlyLimit} onChange={(e) => {setMonthlyLimit(e.target.value);setExplicitConsent(false);}} placeholder="Monthly USD" />
+        <button type="button" disabled={!policyReady} onClick={() => void change(savePolicy)}>Save Policy</button>
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
         <select aria-label="BYOK provider" value={providerKey} onChange={(e) => setProviderKey(e.target.value)}>
@@ -208,15 +240,15 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
           <option value="compatible">OpenAI-Compatible</option>
         </select>
         <input aria-label="Key label" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Key label" />
-        <input aria-label="API key" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="sk-..." />
-        <button type="button" onClick={() => void saveByok()} disabled={!apiKey.trim()}>Save Personal BYOK</button>
+        <input autoComplete="off" maxLength={512} aria-label="API key" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="sk-..." />
+        <button type="button" onClick={() => void change(saveByok)} disabled={apiKey.trim().length<8 || apiKey.trim().length>512}>Save Personal BYOK</button>
       </div>
       {credentials.length > 0 && (
         <ul>
           {credentials.map((c) => (
             <li key={c.id}>
               {c.requires_reentry && "Re-enter key · "}{c.provider_key} · {c.label} (****{c.secret_last4}){' '}
-              <button type="button" onClick={() => void revokeByok(c.id)}>Revoke</button>
+              <button type="button" onClick={() => void change(()=>revokeByok(c.id))}>Revoke</button>
             </li>
           ))}
         </ul>
@@ -237,6 +269,7 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
           {' $'}{r.estimated_cost_usd} {r.settlement_status === 'reserved' ? '(held)' :
             '· ' + r.input_tokens + ' in / ' + r.output_tokens + ' out'}</li>)}</ul>
       </details>
+      </fieldset>
       {status && <p role="status">{status}</p>}
     </section>
   );

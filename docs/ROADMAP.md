@@ -2005,3 +2005,5 @@ AAI-08 · AAI-09 · In Progress — Native clients validate caller, workspace an
 Phase 06 · S2-05 · In Progress — Explicit encrypted history, deletion and scoped archive recovery reuse the conversation format. Restored messages grant no execution authority and are excluded from automatic context. Owner validation pending.
 
 Phase 20 · In Progress — GGUF startup and diagnostics enforce CPU allocation, free RAM threshold and estimated VRAM reserve under the server lock. GPU-only policy preserved. Owner validation pending.
+
+Phase 06 · In Progress — Personal policy, BYOK and usage use the authenticated gateway. Provider selection requires fresh consent. Atomic reservation checks credential revocation and settlement requires a matched receipt. Owner validation pending.

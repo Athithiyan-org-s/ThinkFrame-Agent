@@ -72,7 +72,7 @@ def unseal_secret(ciphertext: str, owner: UUID, provider: str, credential: UUID,
         raise HTTPException(503, "Provider credential unavailable") from None
 
 
-async def _load_user_byok_key(user_id: UUID, provider_key: str) -> tuple[str | None, bool]:
+async def _load_user_byok_key(user_id: UUID, provider_key: str) -> tuple[str | None, UUID | None]:
     conn = await _db_conn()
     try:
         row = await conn.fetchrow(
@@ -90,9 +90,9 @@ async def _load_user_byok_key(user_id: UUID, provider_key: str) -> tuple[str | N
         )
     finally:
         await conn.close()
-    if not row:
-        return None, False
-    return unseal_secret(row["secret_ciphertext"], user_id, provider_key, row["id"], row["is_paid"]), bool(row["is_paid"])
+    if not row or not row["is_paid"]:
+        return None, None
+    return unseal_secret(row["secret_ciphertext"], user_id, provider_key, row["id"], row["is_paid"]), row["id"]
 
 
 async def _record_usage_receipt(
@@ -141,7 +141,9 @@ async def discover_available_models(user_id: UUID) -> list[dict[str, Any]]:
     conn = await _db_conn()
     try:
         byok = await conn.fetch(
-            "select distinct provider_key, is_paid from private.provider_byok_credentials where scope_type = 'user' and owner_user_id = $1 and revoked_at is null",
+            "select distinct on (provider_key) provider_key, is_paid, secret_ciphertext like 'v1.%' as sealed "
+            "from private.provider_byok_credentials where scope_type = 'user' and owner_user_id = $1 and revoked_at is null "
+            "order by provider_key,created_at desc,id desc",
             user_id,
         )
     finally:
@@ -153,9 +155,11 @@ async def discover_available_models(user_id: UUID) -> list[dict[str, Any]]:
         return models
     for row in byok:
         pk = row["provider_key"]
-        if not row["is_paid"] or not isinstance(catalog, dict) or not isinstance(catalog.get(pk), dict):
+        if not row["is_paid"] or not row["sealed"] or pk not in {"openai", "anthropic", "gemini", "compatible", "openrouter"} or not isinstance(catalog, dict) or not isinstance(catalog.get(pk), dict):
             continue
         for model in catalog[pk]:
+            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,159}", model) or ".." in model:
+                continue
             try:
                 price = tariff(pk, model)
             except HTTPException:
@@ -235,10 +239,15 @@ async def execute_provider_chat(
         raise HTTPException(403, "Explicit paid consent and a unique request ID are required")
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,159}", model_id) or ".." in model_id:
         raise HTTPException(422, "Invalid model")
-    api_key, key_is_paid = await _load_user_byok_key(user_id, provider_key)
-    if not api_key or not key_is_paid:
+    api_key, credential_id = await _load_user_byok_key(user_id, provider_key)
+    if not api_key or not credential_id:
         raise HTTPException(403, "Active paid personal credential required")
     price = tariff(provider_key, model_id)
+    # Reserve the entire model ceiling. Reject oversized user-controlled
+    # input before any provider call, including function schemas and inline data.
+    encoded = json.dumps([messages, tools, attachments], ensure_ascii=False, separators=(",", ":")).encode()
+    if len(encoded) > price.max_input_tokens:
+        raise HTTPException(422, "Provider input exceeds conservative byte allowance")
     if max_tokens > price.max_output_tokens:
         raise HTTPException(422, "Output exceeds model limit")
     ceiling = price.cost(price.max_input_tokens, price.max_output_tokens)
@@ -258,7 +267,7 @@ async def execute_provider_chat(
             payload: dict[str, Any] = {"model": model_id, "messages": messages, "max_tokens": max_tokens, "temperature": temperature}
             if tools:
                 payload["tools"] = tools
-            receipt = await reserve(user_id, workspace_id, provider_key, model_id, ceiling, request_id)
+            receipt = await reserve(user_id, workspace_id, provider_key, model_id, ceiling, request_id, credential_id=credential_id)
             resp = await client.post(
                 f"{base}/chat/completions",
                 headers={"Authorization": f"Bearer {api_key}"},
@@ -277,7 +286,7 @@ async def execute_provider_chat(
             in_tok = usage.get("prompt_tokens")
             out_tok = usage.get("completion_tokens")
         elif provider_key == "anthropic":
-            receipt = await reserve(user_id, workspace_id, provider_key, model_id, ceiling, request_id)
+            receipt = await reserve(user_id, workspace_id, provider_key, model_id, ceiling, request_id, credential_id=credential_id)
             resp = await client.post(
                 "https://api.anthropic.com/v1/messages",
                 headers={"x-api-key": api_key, "anthropic-version": "2023-06-01"},
@@ -303,7 +312,7 @@ async def execute_provider_chat(
                         if att.get("mime_type") and att.get("data_base64"):
                             parts.append({"inlineData": {"mimeType": att["mime_type"], "data": att["data_base64"]}})
                 contents.append({"role": "user" if m.get("role") != "assistant" else "model", "parts": parts})
-            receipt = await reserve(user_id, workspace_id, provider_key, model_id, ceiling, request_id)
+            receipt = await reserve(user_id, workspace_id, provider_key, model_id, ceiling, request_id, credential_id=credential_id)
             resp = await client.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent",
                 headers={"x-goog-api-key": api_key},

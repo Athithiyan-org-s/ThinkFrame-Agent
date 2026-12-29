@@ -38,7 +38,10 @@ async function handle(request: Request, context: { params: Promise<{ path: strin
       signal: AbortSignal.any([request.signal, AbortSignal.timeout(75000)]),
       headers: { Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' },
     });
-    if (response.status >= 500) return fail(503);
+    if (!response.ok && (response.status >= 500 || path.startsWith('byok'))) {
+      await response.body?.cancel();
+      return fail(response.status >= 500 ? 503 : response.status);
+    }
     if (streaming && response.ok && response.body && response.headers.get('content-type')?.startsWith('text/event-stream'))
       return new Response(response.body, {headers:{...headers,'Content-Type':'text/event-stream','X-Accel-Buffering':'no'}});
     return Response.json(await readTransportJson(response, 524288), { status: response.status, headers });

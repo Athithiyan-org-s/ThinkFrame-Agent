@@ -61,7 +61,7 @@ async def provider_admission(conn, uid, workspace):
     return org
 
 
-async def reserve(uid, workspace, provider, model, amount, request_id):
+async def reserve(uid, workspace, provider, model, amount, request_id, *, credential_id=None):
     conn = await _db_conn()
     try:
         async with conn.transaction():
@@ -99,6 +99,19 @@ async def reserve(uid, workspace, provider, model, amount, request_id):
                     raise HTTPException(403, "Provider budget unavailable")
             if request_id is None:  # Advisory preview only.
                 return
+            # Recheck after waiting on policy locks. A revoked or superseded
+            # personal key must never authorize a fresh reservation.
+            current = await conn.fetchrow("""
+                select id,is_paid from private.provider_byok_credentials
+                where scope_type='user' and owner_user_id=$1 and provider_key=$2
+                  and revoked_at is null
+                order by created_at desc,id desc limit 1 for share
+            """, uid, provider)
+            if not current or current["id"] != credential_id or not current["is_paid"]:
+                raise HTTPException(409, "Personal provider credential changed")
+            price = tariff(provider, model)
+            if price.cost(price.max_input_tokens, price.max_output_tokens) != amount:
+                raise HTTPException(409, "Provider rates changed")
             receipt = await conn.fetchval("""
                 insert into private.provider_usage_receipts
                   (user_id,workspace_id,organization_id,provider_key,model_id,is_paid_execution,
@@ -119,12 +132,14 @@ async def settle(receipt, price, inputs, outputs):
     cost = price.cost(inputs, outputs)
     conn = await _db_conn()
     try:
-        await conn.execute("""
+        updated = await conn.fetchval("""
             update private.provider_usage_receipts set input_tokens=$2,output_tokens=$3,
               estimated_cost_usd=$4,settlement_status=case when $4>reservation_usd
                 then 'overrun' else 'reported' end
-            where id=$1 and settlement_status='reserved'
+            where id=$1 and settlement_status='reserved' returning id
         """, receipt, inputs, outputs, cost)
+        if updated != receipt:
+            raise HTTPException(409, "Provider settlement unconfirmed")
     finally:
         await conn.close()
     return float(cost)
