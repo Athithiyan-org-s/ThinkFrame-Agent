@@ -12,14 +12,14 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException, Request, Response
 
 from web_account import CallerAPI
-from media_render_contracts import parse_design, RenderRow
+from media_render_contracts import parse_design, RenderRow, SpeechJob
 from caption_revisions import CaptionEdit, CaptionView
 from longform_media import LongformView
 from streaming_caption_media import StreamingCaptionView
 from video_interval_media import VideoIntervalView
 from pydantic import ValidationError
 from web_ai import (bad_core, choice, confirm, e, enabled, exact, invalid, link,
-                    rows, text, uid, STATES, TERMINAL, neural_execution_label)
+                    rows, text, uid, TERMINAL, neural_execution_label)
 from web_auth import CSRF_COOKIE, valid_id, web_origin
 
 from media_storage import TYPES, read_file, put_file, remove_file, get_file
@@ -51,10 +51,16 @@ def install_media(app, *, invoke, access, ui, action, hidden, read_form, redirec
             uid(name,upstream=True)
             if extension not in TYPES.values():
                 bad_core()
-            if operation == "speech":
-                uid(item.get("id"),upstream=True)
-                if extension not in ("wav","aiff","mp3","flac","ogg","m4a","mp4","mov","webm","mkv") or item.get("state") not in STATES:
-                    bad_core()
+        if operation == "speech":
+            try:
+                jobs = [SpeechJob.model_validate(item) for item in result]
+            except ValidationError:
+                bad_core()
+            if (len({job.id for job in jobs}) != len(jobs)
+                    or body["action"] == "erase" and any(str(job.id) == body["id"] for job in jobs)
+                    or body["action"] == "submit" and not any(
+                        str(job.id) == body["id"] and job.path == body["path"] for job in jobs)):
+                bad_core()
         return result
 
     @app.get("/app/workspaces/{workspace_id}/media")
@@ -788,7 +794,7 @@ def install_media(app, *, invoke, access, ui, action, hidden, read_form, redirec
             invalid()
         if operation in ("cancel","erase"):
             exact(values,"id")
-            await call(session,workspace,"speech",action=operation,id=uid(values["id"]))
+            await call(session,workspace,"speech",action=operation,id=uid(values["id"]),consent=operation=="erase")
             return redirect(path+"/speech")
         choice(operation,("submit","download","delete"))
         exact(values,"name",*(["id"] if operation=="submit" else []))

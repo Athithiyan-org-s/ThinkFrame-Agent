@@ -7,7 +7,6 @@ from local_run_contracts import local_database
 from redis_coordination import signal_job
 from typing import Annotated, Literal
 from uuid import UUID
-from datetime import datetime
 
 import httpx
 from fastapi import HTTPException, Request
@@ -29,7 +28,7 @@ from streaming_caption_media import StreamingCaptionCommand, StreamingCaptionVie
 from video_interval_media import VideoIntervalCommand, VideoIntervalView, execute_video_intervals
 from root_resources import RootResourceCommand, RootResourceView, read_root_resources
 from private_media import MediaItem, MediaList, MediaReserve, media_library
-from media_render_contracts import RenderCommand, RenderRow
+from media_render_contracts import RenderCommand, RenderRow, SpeechCommand, SpeechJob
 from tool_registry import CAPABILITIES, ToolCapability, ToolName, enabled as tools_enabled
 
 
@@ -80,28 +79,6 @@ class CatalogRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     operation: Literal["catalog"]
     workspace_id: UUID
-
-
-class SpeechCommand(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    operation: Literal["speech"]
-    workspace_id: UUID
-    action: Literal["submit","list","cancel","erase"]
-    id: UUID | None = None
-    path: str | None = Field(default=None,pattern=r"^[a-f0-9-]{36}/[a-f0-9-]{36}/[a-f0-9-]{36}\.(wav|aiff|mp3|flac|ogg|m4a|mp4|mov|webm|mkv)$")
-    consent: bool = Field(default=False,strict=True)
-
-
-class SpeechJob(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    id: UUID
-    workspace_id: UUID
-    actor_id: UUID
-    path: str = Field(pattern=r"^[a-f0-9-]{36}/[a-f0-9-]{36}/[a-f0-9-]{36}\.(wav|aiff|mp3|flac|ogg|m4a|mp4|mov|webm|mkv)$")
-    model: str = Field(pattern=r"^[a-f0-9]{64}$")
-    state: Literal["queued","running","succeeded","failed","cancelled","reconciliation_required"]
-    expires_at: datetime
-    text: str | None = Field(max_length=4096,repr=False)
 
 
 class WorkflowTemplate(WorkflowPlan):
@@ -271,9 +248,8 @@ def install_workflow_routes(app,credentials,authenticated_user,client):
                         "p_path":body.path,"p_model":digest if body.action=="submit" else None,
                         "p_consent":body.consent},list[SpeechJob])
                     if (len(rows)>20 or len({row.id for row in rows})!=len(rows)
-                            or any(row.actor_id!=actor or row.workspace_id!=body.workspace_id
-                                   or not row.path.startswith(prefix) or row.text is not None and row.state!="succeeded"
-                                   for row in rows)):
+                            or body.action=="erase" and any(row.id==body.id for row in rows)
+                            or any(row.actor_id!=actor or row.workspace_id!=body.workspace_id for row in rows)):
                         raise HTTPException(502,"Invalid speech history")
                     if body.action=="submit":
                         if not any((row.id,row.path,row.model)==(body.id,body.path,digest) for row in rows):

@@ -170,3 +170,42 @@ class RenderRow(BaseModel):
                 not validate_artifact(self.artifact) or self.artifact["mime"]!=self.mime):
             raise ValueError("Invalid generated media")
         return self
+
+
+class SpeechCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation: Literal["speech"]
+    workspace_id: UUID
+    action: Literal["submit","list","cancel","erase"]
+    id: UUID | None = None
+    path: str | None = Field(default=None,pattern=r"^[a-f0-9-]{36}/[a-f0-9-]{36}/[a-f0-9-]{36}\.(wav|aiff|mp3|flac|ogg|m4a|mp4|mov|webm|mkv)$")
+    consent: bool = Field(default=False,strict=True)
+
+
+    @model_validator(mode="after")
+    def exact(self):
+        if ((self.action == "list") != (self.id is None)
+                or (self.action == "submit") != (self.path is not None)
+                or self.consent != (self.action in ("submit", "erase"))):
+            raise ValueError("Invalid speech command")
+        return self
+
+
+class SpeechJob(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    workspace_id: UUID
+    actor_id: UUID
+    path: str = Field(pattern=r"^[a-f0-9-]{36}/[a-f0-9-]{36}/[a-f0-9-]{36}\.(wav|aiff|mp3|flac|ogg|m4a|mp4|mov|webm|mkv)$")
+    model: str = Field(pattern=r"^[a-f0-9]{64}$")
+    state: Literal["queued","running","succeeded","failed","cancelled","reconciliation_required"]
+    expires_at: AwareDatetime
+    text: str | None = Field(max_length=4096,repr=False)
+
+    @model_validator(mode="after")
+    def retained(self):
+        if (self.expires_at <= datetime.now(timezone.utc)
+                or self.text is not None and self.state != "succeeded"
+                or not self.path.startswith(f"{self.workspace_id}/{self.actor_id}/")):
+            raise ValueError("Invalid speech receipt")
+        return self
