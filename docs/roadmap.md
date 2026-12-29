@@ -1991,3 +1991,5 @@ Phase 20 · In Progress — Loopback development only session recovery rechecks 
 Phase 20 · In Progress — Dedicated objective and project pages expose their primary controls, with correct Agent Studio intake attribution. Owner validation pending.
 
 Phase 20 · In Progress — Python Web exposes bounded table analysis, artifact editing and versioned workflow and team presets without requiring an inference worker. Owner validation pending.
+
+Phase 20 · In Progress — Transient read failures clear stale telemetry and retry visible read-only views. Permission failures and mutations are excluded. Owner validation pending.

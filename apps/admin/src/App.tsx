@@ -65,6 +65,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
   const [tab, setTab] = useState<TabKey>('overview');
   useEffect(() => { document.title = "ThinkFrame Admin · " + TABS.find(item => item.key === tab)?.label; }, [tab]);
   const [loading, setLoading] = useState(false);
+  const [retryRead,setRetryRead] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [caps, setCaps] = useState<AdminCapabilities | null>(null);
@@ -92,6 +93,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
     if (!token.trim()) return;
     setLoading(true);
     setError(null);
+    setRetryRead(false);
     setRows([]);
     if (tab !== "overview" && tab !== "hardware" && tab !== "infrastructure") setCaps(null);
 
@@ -169,6 +171,10 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
       }
     } catch (err) {
       setCaps(null);
+      setHardware(null);
+      setOverview(null);
+      setServices([]);
+      setRetryRead(err instanceof TypeError || (err instanceof AdminApiError && err.status >= 500));
       if (err instanceof AdminApiError) {
         setError(`[${err.status}] ${err.message}`);
       } else {
@@ -184,12 +190,18 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
   }, [loadActiveTab]);
 
   useEffect(() => {
-    if (!['overview','hardware','infrastructure'].includes(tab) || loading || error) return;
-    const timer = window.setInterval(() => {
+    // Only refresh read-only views. Never replay a failed administrative change.
+    if (!['overview','hardware','infrastructure'].includes(tab) || loading || (error && !retryRead)) return;
+    const refresh = () => {
       if (document.visibilityState === 'visible') void loadActiveTab();
-    }, 15000);
-    return () => window.clearInterval(timer);
-  }, [tab, loadActiveTab, loading, error]);
+    };
+    const timer = window.setInterval(refresh, retryRead ? 5000 : 15000);
+    document.addEventListener('visibilitychange',refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange',refresh);
+    };
+  }, [tab, loadActiveTab, loading, error, retryRead]);
 
   return (
     <div className="shell" data-theme={light?"light":"dark"}>
@@ -251,7 +263,9 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                 {g.vram_total_mib>0 && <meter max={g.vram_total_mib} value={g.vram_total_mib-g.vram_free_mib}/>}</label>)}
             </section>}
 
-          {error && <div className="card error">{error}</div>}
+          {error && <div role="alert" className="card error">{error}
+            {retryRead && ['overview','hardware','infrastructure'].includes(tab) && <p>Waiting for the administration service. This view will reconnect automatically.</p>}
+          </div>}
 
           {caps && tab === 'overview' && (
             <div className="grid">
