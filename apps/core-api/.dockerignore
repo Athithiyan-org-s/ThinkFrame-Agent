@@ -184,6 +184,7 @@
 !semantic_artifacts.py
 
 !aai_capacity.py
+!aai_comparison.py
 !aai_execution.py
 !aai_pipeline.py
 !aai_worker.py
