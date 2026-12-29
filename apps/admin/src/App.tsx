@@ -1,3 +1,4 @@
+import { AdminSession } from './AdminSession';
 import { useCallback, useEffect, useState } from 'react';
 import {
   adminApi,
@@ -42,8 +43,12 @@ const TABS: Array<{ key: TabKey; label: string }> = [
 ];
 
 export function App() {
-  const [apiBase, setApiBase] = useState('http://127.0.0.1:8099');
-  const [token, setToken] = useState('');
+  return <AdminSession>{(apiBase, token, disconnect) =>
+    <Console apiBase={apiBase} token={token} disconnect={disconnect} />}
+  </AdminSession>;
+}
+
+function Console({apiBase, token, disconnect}: {apiBase: string; token: string; disconnect: () => void}) {
   const [tab, setTab] = useState<TabKey>('overview');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -109,6 +114,7 @@ export function App() {
       } else if (tab === 'providers') {
         const res = await adminApi.providerPolicy(apiBase, token);
         setRows([res.policy]);
+        setPaidConsent(false);
         setPaidEnabled(Boolean(res.policy.paid_enabled));
         setDailyLimit(String(res.policy.daily_spend_limit_usd ?? 0));
         setMonthlyLimit(String(res.policy.monthly_spend_limit_usd ?? 0));
@@ -160,22 +166,11 @@ export function App() {
       <header className="topbar">
         <div>
           <h1>ThinkFrame AI Admin</h1>
-          <span className="subtitle">Local Control Plane · Strict Free · AAL2 Enforced</span>
+          <span className="subtitle">Platform controls · AAL2 required</span>
         </div>
         <div className="authbar">
-          <input
-            aria-label="Core API URL"
-            value={apiBase}
-            onChange={(e) => setApiBase(e.target.value)}
-            placeholder="http://127.0.0.1:8099"
-          />
-          <input
-            aria-label="Supabase AAL2 Bearer Token"
-            type="password"
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            placeholder="Paste Supabase AAL2 JWT..."
-          />
+          <span>{apiBase}</span>
+          <button type="button" onClick={disconnect}>Disconnect</button>
           <button type="button" onClick={() => void loadActiveTab()} disabled={loading || !token.trim()}>
             {loading ? 'Loading...' : 'Connect / Refresh'}
           </button>
@@ -197,11 +192,6 @@ export function App() {
         </nav>
 
         <main className="content">
-          {!token.trim() && (
-            <div className="card notice">
-              Enter an authenticated Supabase AAL2 JWT above to inspect real database, Redis, GPU, and AAI state.
-            </div>
-          )}
           {error && <div className="card error">{error}</div>}
 
           {caps && tab === 'overview' && (
@@ -501,7 +491,7 @@ export function App() {
                       daily_spend_limit_usd: Number(dailyLimit) || 0,
                       monthly_spend_limit_usd: Number(monthlyLimit) || 0,
                       allowed_providers: paidEnabled
-                        ? ['local_llama_cpp', 'gemini_free', 'openai', 'anthropic', 'gemini', 'openrouter']
+                        ? ['local_llama_cpp', 'gemini_free', 'openai', 'anthropic', 'gemini', 'openrouter', 'compatible']
                         : ['local_llama_cpp', 'gemini_free'],
                     });
                     await loadActiveTab();

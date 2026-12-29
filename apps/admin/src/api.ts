@@ -72,6 +72,7 @@ async function request<T>(
 ): Promise<T> {
   const res = await fetch(`${baseUrl.replace(/\/$/, '')}${path}`, {
     ...init,
+    redirect: "error", cache: "no-store", credentials: "omit",
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,

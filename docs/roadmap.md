@@ -1955,3 +1955,5 @@ Phase 20 · S2-05 · In Progress — Android masked key input, personal policy r
 Phase 20 · S2-05 · In Progress — Tauri personal provider panel, native bearer handling, paid ceiling confirmation and receipt refresh. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — Python compatibility forms for personal policy, encrypted credentials, paid cost confirmation, messages and receipts. Owner validation pending.
+
+Phase 20 · S2-02 · In Progress — in-memory Admin sign-in, TOTP challenge, expiry cleanup and explicit disconnect. Owner validation pending.
