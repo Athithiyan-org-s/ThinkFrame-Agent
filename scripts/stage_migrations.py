@@ -507,7 +507,9 @@ def prepare_sources(migrations: Path, history: History | None, empty: bool,
             raise ValueError(f"PL/pgSQL source changed: {name}")
         if name.split("_", 1)[0] in recorded:
             continue
-        data, changed = AUTHORIZATION_LOCAL.subn(b"reviewed_authorization", sources[name])
+        data, changed = AUTHORIZATION_LOCAL.subn(
+            b"reviewed_authorization", sources[name].replace(b"\r\n", b"\n")
+        )
         if changed != count:
             raise ValueError(f"Unexpected authorization variable count: {name}")
         for expression in PLPGSQL_CONDITIONS.get(name, ()):

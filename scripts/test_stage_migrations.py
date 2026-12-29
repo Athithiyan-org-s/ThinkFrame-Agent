@@ -21,7 +21,7 @@ class StagedMigrations(unittest.TestCase):
             self.assertEqual(entry.source_repair, "canonical-workspace-rpc-replay-v2")
             self.assertNotIn(b"end if.\n", entry.data)
             self.assertNotRegex(entry.data, rb"errcode='[0-9]{3}'")
-            source = (SOURCE / "migrations" / entry.original).read_bytes()
+            source = (SOURCE / "migrations" / entry.original).read_bytes().replace(b"\r\n", b"\n")
             # Compare the full set of privilege operations and grantees,
             # ignoring only the argument selectors and whitespace.
             acl = rb"^(grant execute|revoke all) on function ([\w.]+)\([^)]*\) ([^;]+);"
@@ -49,7 +49,7 @@ class StagedMigrations(unittest.TestCase):
         for entry in staged:
             if entry.original not in PLPGSQL_SOURCES and entry.original not in HISTORICAL_SOURCE_PATCHES:
                 continue
-            source = (SOURCE / "migrations" / entry.original).read_bytes()
+            source = (SOURCE / "migrations" / entry.original).read_bytes().replace(b"\r\n", b"\n")
             self.assertNotEqual(source, entry.data)
             self.assertIsNotNone(entry.source_repair)
             for pattern in (rb"'(?:''|[^'\n])*'", rb"^(?:grant|revoke) [^;]+;"):
