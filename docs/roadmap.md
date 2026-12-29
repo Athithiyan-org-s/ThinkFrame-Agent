@@ -1911,3 +1911,5 @@ AAI-06 · S6-04 · In Progress — Isolated supervisor switched twice between lo
 AAI-07 · S5-07 · In Progress — Bounded CSV exports include exact column summaries and stacked cell counts. Workbook inspection covered formula and URL safety, decimal precision, literal fallback and chart structure. Six export checks covered scope revocation and changed or deleted revisions.
 
 AAI-07 · S5-07 · S7-04 · In Progress — Added CSV and first visible XLSX worksheet import with explicit private parsing, no automatic inference and access revalidation. Ten workbook and five ASGI checks passed. Chromium covered three UI components with fixture transport. Next typecheck, Tauri frontend build, Kotlin source compile, Swift parse and six extracted Swift checks passed. Native device checks remain open.
+
+AAI-07 · S5-07 · In Progress — The chart sheet includes a read-only SQL example using quoted headers and no input cell values. Isolated PGlite verified counts and means with a quoted identifier, blanks, text and signed numbers. Workbook round trip and authorization checks passed.

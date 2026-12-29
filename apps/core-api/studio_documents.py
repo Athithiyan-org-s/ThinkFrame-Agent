@@ -39,6 +39,37 @@ def table_rows(rows):
     return rows
 
 
+def profile_query(profile):
+    """Example PostgreSQL for a local table populated separately by its owner."""
+    # Identifiers are quoted even for conventional names. No cell values,
+    # credentials, database handles or caller-supplied SQL enter this query.
+    fields = []
+    for number, field in enumerate(profile.columns, 1):
+        name = field.name.replace('"', '""')
+        fields.append(f'({number}, d."{name}"::text)')
+    values = ",\n      ".join(fields)
+    return f"""WITH cells AS (
+  SELECT v.position, NULLIF(regexp_replace(v.raw, '^[[:space:]]+|[[:space:]]+$', '', 'g'), '') AS cell
+  FROM "dataset" AS d
+  CROSS JOIN LATERAL (VALUES
+      {values}
+  ) AS v(position, raw)
+), parsed AS (
+  SELECT position, cell, CASE
+    WHEN cell ~ '^[+-]?([0-9]{{1,12}}([.][0-9]{{1,8}})?|[.][0-9]{{1,8}})$'
+    THEN cell::numeric END AS amount
+  FROM cells
+)
+SELECT position, count(amount) AS numeric_cells,
+       count(cell) - count(amount) AS other_cells,
+       count(*) - count(cell) AS missing_cells,
+       min(amount) AS minimum, max(amount) AS maximum,
+       round(avg(amount), 8) AS mean
+FROM parsed
+GROUP BY position
+ORDER BY position"""
+
+
 def add_profile_sheet(book, profile, header):
     """Chart counts from the same bounded CSV profile used by local analysis."""
     sheet = book.add_worksheet("Column profile")
@@ -72,6 +103,18 @@ def add_profile_sheet(book, profile, header):
     chart.set_legend({"position": "bottom"})
     chart.set_size({"width": 840, "height": max(310, 145 + 36 * count)})
     sheet.insert_chart(count + 4, 0, chart, {"description": "Numeric, other and missing cell counts from the table above."})
+    start = count + 6 + math.ceil(max(310, 145 + 36 * count) / 20)
+    sheet.merge_range(start, 0, start, 6, "PostgreSQL query for review", header)
+    note = book.add_format({"text_wrap": True, "valign": "vcenter"})
+    sheet.merge_range(start + 1, 0, start + 1, 6,
+                      'The query assumes a local table named "dataset" with text columns matching the headers. '
+                      'Position follows the original column order. Database rounding and whitespace rules may differ. '
+                      'The export includes this query as plain text only.', note)
+    sheet.set_row(start + 1, 44)
+    sql = book.add_format({"font_name": "Consolas", "font_size": 10, "text_wrap": True, "valign": "top"})
+    for offset, line in enumerate(profile_query(profile).split("\n"), 2):
+        sheet.merge_range(start + offset, 0, start + offset, 6, line, sql)
+        sheet.set_row(start + offset, 26 if len(line) > 95 else 16)
 
 
 def render_sheet(sheets, *, profile=None):
