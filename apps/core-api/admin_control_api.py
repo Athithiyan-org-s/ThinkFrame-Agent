@@ -220,6 +220,17 @@ def _ram_telemetry() -> dict[str, Any]:
     return {"total_mib": None, "available_mib": None, "used_pct": None}
 
 
+_LLAMA_SERVER_PROC: asyncio.subprocess.Process | None = None
+_LLAMA_SERVER_MODEL: str | None = None
+
+
+class LocalModelLoadRequest(BaseModel):
+    filename: str
+    context_length: int = Field(default=2048, ge=512, le=8192)
+    n_gpu_layers: int = Field(default=99, ge=1, le=200)
+    port: int = Field(default=18088, ge=1024, le=65535)
+
+
 class LocalModelInspectRequest(BaseModel):
     action: str = Field(pattern="^(scan|check_vram)$")
     filename: str | None = None
@@ -430,6 +441,83 @@ def install_admin_routes(app: FastAPI) -> None:
             "reason": reason,
         }
 
+    @router.post("/local-models/load")
+    async def load_local_model(body: LocalModelLoadRequest, authorization: str | None = Header(default=None)):
+        global _LLAMA_SERVER_PROC, _LLAMA_SERVER_MODEL
+        caller = await _require_admin(authorization, "models.manage")
+        model_path = _resolve_approved_gguf(body.filename)
+        exe = _llama_executable("llama-server.exe")
+        if not exe:
+            raise HTTPException(503, "llama-server.exe not found")
+
+        if _LLAMA_SERVER_PROC is not None and _LLAMA_SERVER_PROC.returncode is None:
+            _LLAMA_SERVER_PROC.terminate()
+            try:
+                await asyncio.wait_for(_LLAMA_SERVER_PROC.wait(), timeout=5.0)
+            except asyncio.TimeoutError:
+                _LLAMA_SERVER_PROC.kill()
+                await _LLAMA_SERVER_PROC.wait()
+            _LLAMA_SERVER_PROC = None
+            _LLAMA_SERVER_MODEL = None
+
+        gpu = _gpu_telemetry()
+        vram_avail = gpu["gpus"][0]["vram_free_mib"] if gpu["gpus"] else 0
+        est_mib = int((model_path.stat().st_size / (1024**2)) * 1.15) + int((body.context_length / 2048) * 320)
+        if vram_avail < est_mib:
+            raise HTTPException(409, f"Insufficient VRAM ({vram_avail} MiB < {est_mib} MiB required)")
+
+        _LLAMA_SERVER_PROC = await asyncio.create_subprocess_exec(
+            str(exe),
+            "-m",
+            str(model_path),
+            "-ngl",
+            str(body.n_gpu_layers),
+            "-c",
+            str(body.context_length),
+            "--port",
+            str(body.port),
+            "--host",
+            "127.0.0.1",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        _LLAMA_SERVER_MODEL = body.filename
+        conn = await _db_conn()
+        try:
+            await conn.execute(
+                "insert into public.audit_events (actor_user_id, event_type, metadata) values ($1, 'admin.local_model_loaded', $2::jsonb)",
+                caller.user_id,
+                json.dumps({"filename": body.filename, "port": body.port, "pid": _LLAMA_SERVER_PROC.pid}),
+            )
+        finally:
+            await conn.close()
+        return {"loaded": True, "filename": body.filename, "pid": _LLAMA_SERVER_PROC.pid, "port": body.port}
+
+    @router.post("/local-models/unload")
+    async def unload_local_model(authorization: str | None = Header(default=None)):
+        global _LLAMA_SERVER_PROC, _LLAMA_SERVER_MODEL
+        caller = await _require_admin(authorization, "models.manage")
+        unloaded_model = _LLAMA_SERVER_MODEL
+        if _LLAMA_SERVER_PROC is not None and _LLAMA_SERVER_PROC.returncode is None:
+            _LLAMA_SERVER_PROC.terminate()
+            try:
+                await asyncio.wait_for(_LLAMA_SERVER_PROC.wait(), timeout=5.0)
+            except asyncio.TimeoutError:
+                _LLAMA_SERVER_PROC.kill()
+                await _LLAMA_SERVER_PROC.wait()
+        _LLAMA_SERVER_PROC = None
+        _LLAMA_SERVER_MODEL = None
+        conn = await _db_conn()
+        try:
+            await conn.execute(
+                "insert into public.audit_events (actor_user_id, event_type, metadata) values ($1, 'admin.local_model_unloaded', $2::jsonb)",
+                caller.user_id,
+                json.dumps({"filename": unloaded_model}),
+            )
+        finally:
+            await conn.close()
+        return {"unloaded": True, "filename": unloaded_model}
+
     @router.post("/local-models/infer")
     async def run_local_model_inference(body: LocalModelInferRequest, authorization: str | None = Header(default=None)):
         await _require_admin(authorization, "models.manage")
@@ -595,6 +683,27 @@ def install_admin_routes(app: FastAPI) -> None:
         finally:
             await conn.close()
         return {"objectives": [dict(r) for r in rows]}
+
+    @router.post("/objectives/{objective_id}/cancel")
+    async def cancel_objective(objective_id: UUID, authorization: str | None = Header(default=None)):
+        caller = await _require_admin(authorization, "objectives.cancel")
+        conn = await _db_conn()
+        try:
+            async with conn.transaction():
+                row = await conn.fetchrow(
+                    "update private.objective_intakes set status = 'cancelled' where id = $1 returning id, status",
+                    objective_id,
+                )
+                if not row:
+                    raise HTTPException(404, "Objective not found")
+                await conn.execute(
+                    "insert into public.audit_events (actor_user_id, event_type, metadata) values ($1, 'admin.objective_cancelled', $2::jsonb)",
+                    caller.user_id,
+                    json.dumps({"objective_id": str(objective_id)}),
+                )
+        finally:
+            await conn.close()
+        return {"objective_id": str(objective_id), "status": "cancelled"}
 
     @router.get("/agents")
     async def list_agents(limit: int = Query(default=50, ge=1, le=200), authorization: str | None = Header(default=None)):

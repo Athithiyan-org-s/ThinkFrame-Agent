@@ -115,6 +115,34 @@ export const adminApi = {
       `/v1/admin/users/${encodeURIComponent(userId)}/suspend`,
       { method: 'POST', body: JSON.stringify({ suspended, reason }) },
     ),
+  assignRole: (base: string, token: string, user_id: string, role_key: string) =>
+    request<{ assigned: boolean; user_id: string; role_key: string }>(
+      base,
+      token,
+      '/v1/admin/roles/assign',
+      { method: 'POST', body: JSON.stringify({ user_id, role_key }) },
+    ),
+  cancelObjective: (base: string, token: string, objectiveId: string) =>
+    request<{ objective_id: string; status: string }>(
+      base,
+      token,
+      `/v1/admin/objectives/${encodeURIComponent(objectiveId)}/cancel`,
+      { method: 'POST' },
+    ),
+  loadLocalModel: (base: string, token: string, filename: string, context_length = 2048) =>
+    request<{ loaded: boolean; filename: string; pid: number; port: number }>(
+      base,
+      token,
+      '/v1/admin/local-models/load',
+      { method: 'POST', body: JSON.stringify({ filename, context_length }) },
+    ),
+  unloadLocalModel: (base: string, token: string) =>
+    request<{ unloaded: boolean; filename: string | null }>(
+      base,
+      token,
+      '/v1/admin/local-models/unload',
+      { method: 'POST' },
+    ),
   workspaces: (base: string, token: string) =>
     request<{ workspaces: Array<Record<string, unknown>> }>(base, token, '/v1/admin/workspaces'),
   objectives: (base: string, token: string) =>

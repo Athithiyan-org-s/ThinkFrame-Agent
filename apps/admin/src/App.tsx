@@ -55,6 +55,11 @@ export function App() {
   const [inferPrompt, setInferPrompt] = useState('Summarize ThinkFrame autonomous execution in one sentence.');
   const [inferOutput, setInferOutput] = useState<string | null>(null);
   const [rotatedSecret, setRotatedSecret] = useState<string | null>(null);
+  const [roleUserId, setRoleUserId] = useState('');
+  const [roleKey, setRoleKey] = useState('ops_admin');
+  const [featureKey, setFeatureKey] = useState('');
+  const [featureClient, setFeatureClient] = useState('all');
+  const [featureEnabled, setFeatureEnabled] = useState(true);
 
   const loadActiveTab = useCallback(async () => {
     if (!token.trim()) return;
@@ -261,27 +266,45 @@ export function App() {
                             Check VRAM
                           </button>{' '}
                           {!f.is_mmproj && (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                setLoading(true);
-                                try {
-                                  const res = await adminApi.inferLocalModel(apiBase, token, {
-                                    filename: f.filename,
-                                    prompt: inferPrompt,
-                                    context_length: 2048,
-                                    max_tokens: 48,
-                                  });
-                                  setInferOutput(`${res.model} (${res.elapsed_ms} ms): ${res.output}`);
-                                } catch (e) {
-                                  setError(e instanceof Error ? e.message : 'Inference failed');
-                                } finally {
-                                  setLoading(false);
-                                }
-                              }}
-                            >
-                              Run GPU Inference
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setLoading(true);
+                                  try {
+                                    const res = await adminApi.loadLocalModel(apiBase, token, f.filename, 2048);
+                                    setInferOutput(`Loaded ${res.filename} on port ${res.port} (PID ${res.pid})`);
+                                  } catch (e) {
+                                    setError(e instanceof Error ? e.message : 'Load failed');
+                                  } finally {
+                                    setLoading(false);
+                                  }
+                                }}
+                              >
+                                Load GPU
+                              </button>{' '}
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setLoading(true);
+                                  try {
+                                    const res = await adminApi.inferLocalModel(apiBase, token, {
+                                      filename: f.filename,
+                                      prompt: inferPrompt,
+                                      context_length: 2048,
+                                      max_tokens: 48,
+                                    });
+                                    setInferOutput(`${res.model} (${res.elapsed_ms} ms): ${res.output}`);
+                                  } catch (e) {
+                                    setError(e instanceof Error ? e.message : 'Inference failed');
+                                  } finally {
+                                    setLoading(false);
+                                  }
+                                }}
+                              >
+                                Run GPU Inference
+                              </button>
+                            </>
                           )}
                         </td>
                       </tr>
@@ -295,9 +318,95 @@ export function App() {
                   onChange={(e) => setInferPrompt(e.target.value)}
                   aria-label="Local inference prompt"
                 />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await adminApi.unloadLocalModel(apiBase, token);
+                    setInferOutput(`Unloaded ${res.filename ?? 'active model'}`);
+                  }}
+                >
+                  Unload Active GPU Model
+                </button>
               </div>
               {vramCheck && <p className="notice">{vramCheck.reason}</p>}
               {inferOutput && <pre className="output">{inferOutput}</pre>}
+            </section>
+          )}
+
+          {caps && tab === 'users' && (
+            <section className="card">
+              <h2>Users & RBAC</h2>
+              <div className="authbar">
+                <input
+                  value={roleUserId}
+                  onChange={(e) => setRoleUserId(e.target.value)}
+                  placeholder="User UUID"
+                  aria-label="User UUID for role assignment"
+                />
+                <select value={roleKey} onChange={(e) => setRoleKey(e.target.value)} aria-label="Role key">
+                  {['owner', 'super_admin', 'security_admin', 'ops_admin', 'model_admin', 'billing_admin', 'auditor', 'viewer'].map((r) => (
+                    <option key={r} value={r}>{r}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await adminApi.assignRole(apiBase, token, roleUserId.trim(), roleKey);
+                    await loadActiveTab();
+                  }}
+                  disabled={!roleUserId.trim()}
+                >
+                  Assign Role
+                </button>
+              </div>
+              <pre className="output">{JSON.stringify(rows, null, 2)}</pre>
+            </section>
+          )}
+
+          {caps && tab === 'features' && (
+            <section className="card">
+              <h2>Cross-Client Feature Configuration</h2>
+              <div className="authbar">
+                <input
+                  value={featureKey}
+                  onChange={(e) => setFeatureKey(e.target.value)}
+                  placeholder="config_key (e.g. aai_enabled)"
+                  aria-label="Feature config key"
+                />
+                <select value={featureClient} onChange={(e) => setFeatureClient(e.target.value)} aria-label="Client type">
+                  {['all', 'web', 'desktop', 'android', 'ios', 'admin'].map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={featureEnabled}
+                    onChange={(e) => setFeatureEnabled(e.target.checked)}
+                  />{' '}
+                  Enabled
+                </label>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await adminApi.upsertFeature(apiBase, token, {
+                      scope_type: 'global',
+                      scope_id: 'global',
+                      client_type: featureClient,
+                      role_key: 'all',
+                      config_key: featureKey.trim(),
+                      config_value: { enabled: featureEnabled },
+                      enabled: featureEnabled,
+                    });
+                    setFeatureKey('');
+                    await loadActiveTab();
+                  }}
+                  disabled={!featureKey.trim()}
+                >
+                  Save Feature Config
+                </button>
+              </div>
+              <pre className="output">{JSON.stringify(rows, null, 2)}</pre>
             </section>
           )}
 
@@ -342,7 +451,7 @@ export function App() {
             </section>
           )}
 
-          {caps && !['overview', 'models', 'security', 'maintenance'].includes(tab) && (
+          {caps && !['overview', 'models', 'security', 'maintenance', 'users', 'features'].includes(tab) && (
             <section className="card">
               <h2>{TABS.find((t) => t.key === tab)?.label}</h2>
               {rows.length === 0 ? (
