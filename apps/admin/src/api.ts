@@ -213,6 +213,13 @@ export const adminApi = {
       '/v1/admin/local-models/unload',
       { method: 'POST' },
     ),
+  listings:(base:string,token:string,filter:Search)=>
+    directory<{listings:Array<Record<string,unknown>>}>(base,token,'marketplace',filter),
+  restrictListing:(base:string,token:string,row:Record<string,unknown>,reason:string)=>
+    request<{event_id:string;version:number;blocked:boolean}>(base,token,'/v1/admin/marketplace/restriction',{
+      method:'PUT',body:JSON.stringify({workspace_id:row.workspace_id,publisher:row.publisher,
+        source_id:row.source_id,event_id:row.id,expected_version:row.version,blocked:!row.platform_blocked,reason}),
+    }),
   workspaces: (base:string,token:string,filter:Search) =>
     directory<{workspaces:Array<Record<string,unknown>>}>(base,token,'workspaces',filter),
   objectives: (base: string, token: string) =>

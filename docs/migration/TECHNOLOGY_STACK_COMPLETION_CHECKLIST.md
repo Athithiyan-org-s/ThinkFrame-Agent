@@ -3552,3 +3552,5 @@ Phase 08 · AAI-08 · In Progress — Reuse browser encryption for private Postg
 Phase 20 · S2-05 · In Progress — Preserve the previous envelope until replacement, bound Admin requests and reconnect through fresh MFA assurance and permission checks without replaying mutations. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — Restrictive RLS excludes platform actions from workspace activity. Permission-gated account, workspace and audit searches use bound queries, stable cursors and separate key inventory. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — permission-scoped listing search and audited revision-bound restrictions gate publication and installation. Owner validation pending.

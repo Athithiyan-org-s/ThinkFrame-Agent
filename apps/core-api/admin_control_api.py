@@ -479,6 +479,16 @@ class LocalModelInferRequest(ModelResources):
     n_gpu_layers: int = Field(default=99, ge=1, le=200)
 
 
+class ListingRestriction(BaseModel, extra="forbid"):
+    workspace_id: UUID
+    publisher: UUID
+    source_id: UUID
+    event_id: UUID
+    expected_version: int = Field(strict=True,ge=0,le=2147483646)
+    blocked: StrictBool
+    reason: str = Field(min_length=1,max_length=256)
+
+
 class DirectorySearch(BaseModel, extra="forbid"):
     query: str = Field(default="",max_length=128)
     before_id: UUID | None = None
@@ -1171,6 +1181,77 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         finally:
             await conn.close()
         return {"assigned": True, "user_id": str(body.user_id), "role_key": body.role_key}
+
+    @router.post("/marketplace/search")
+    async def search_marketplace(body: DirectorySearch,limit: int = Query(default=50,ge=1,le=200),
+                                 actor: UUID = Depends(identity)):
+        await _require_admin(actor, "marketplace.read")
+        conn = await _db_conn()
+        try:
+            rows = await conn.fetch("""
+                with current_listings as (
+                    select distinct on (workspace_id,publisher,source_id)
+                        id,workspace_id,publisher,source_id,kind,listing_revision,source_revision,
+                        fingerprint,metadata->>'status' as status,metadata->>'visibility' as audience,
+                        metadata->'blocked'='true'::jsonb as workspace_blocked,created_at
+                    from private.template_events where event_class<>'installation' and publisher is not null
+                    order by workspace_id,publisher,source_id,listing_revision desc
+                ) select e.*,coalesce(r.blocked,false) as platform_blocked,coalesce(r.version,0) as version
+                from current_listings e left join private.platform_template_restrictions r
+                using(workspace_id,publisher,source_id)
+                where ($3::timestamptz is null or (e.created_at,e.id)<($3,$4::uuid))
+                  and ($2::text='' or strpos(lower(concat_ws(' ',e.workspace_id,e.publisher,e.source_id,
+                    e.kind,e.fingerprint,e.status,case when r.blocked then 'restricted' else 'clear' end)),lower($2))>0)
+                order by e.created_at desc,e.id desc limit $1
+            """,*body.parameters(limit))
+            return _page("listings",[dict(row) for row in rows],limit)
+        finally:
+            await conn.close()
+
+    @router.put("/marketplace/restriction")
+    async def restrict_listing(body: ListingRestriction,actor: UUID = Depends(identity)):
+        await _require_admin(actor,"marketplace.restrict")
+        if not body.reason.strip():
+            raise HTTPException(422,"An audit reason is required")
+        conn = await _db_conn()
+        try:
+            async with conn.transaction():
+                scope = (body.workspace_id,body.publisher,body.source_id)
+                await conn.execute("select pg_advisory_xact_lock(hashtextextended($1,39))","".join(map(str,scope)))
+                current = await conn.fetchval("""
+                    select id from private.template_events
+                    where workspace_id=$1 and publisher=$2 and source_id=$3 and event_class<>'installation'
+                    order by listing_revision desc limit 1
+                """,*scope)
+                if current != body.event_id:
+                    raise HTTPException(409,"Listing changed. Review the current revision.")
+                if not await conn.fetchval("""
+                    select 1 from private.admin_role_assignments a join private.admin_role_permissions p using(role_key)
+                    where a.user_id=$1 and a.organization_id is null and a.workspace_id is null
+                      and a.suspended_at is null and a.revoked_at is null and p.permission_key='marketplace.restrict'
+                    for share of a,p
+                """,actor):
+                    raise HTTPException(403,"Listing moderation unavailable")
+                if body.expected_version == 0 and body.blocked:
+                    version = await conn.fetchval("""
+                        insert into private.platform_template_restrictions(workspace_id,publisher,source_id,blocked)
+                        values($1,$2,$3,true) on conflict do nothing returning version
+                    """,*scope)
+                else:
+                    version = await conn.fetchval("""
+                        update private.platform_template_restrictions set blocked=$4,version=version+1,
+                          changed_at=clock_timestamp() where workspace_id=$1 and publisher=$2 and source_id=$3
+                          and blocked<>$4 and version=$5 returning version
+                    """,*scope,body.blocked,body.expected_version)
+                if not version:
+                    raise HTTPException(409,"Restriction changed. Review current policy.")
+                await conn.execute("""
+                    insert into public.audit_events(actor_user_id,workspace_id,event_type,metadata)
+                    values($1,$2,'admin.marketplace_restriction',$3::jsonb)
+                """,actor,body.workspace_id,json.dumps(redact_secrets({**body.model_dump(mode="json"),"version":version})))
+                return {"event_id":current,"version":version,"blocked":body.blocked}
+        finally:
+            await conn.close()
 
     @router.get("/workspaces")
     async def list_workspaces(limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):

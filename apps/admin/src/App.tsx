@@ -19,6 +19,7 @@ type TabKey =
   | 'overview'
   | 'users'
   | 'workspaces'
+  | 'marketplace'
   | 'models'
   | 'hardware'
   | 'providers'
@@ -34,6 +35,7 @@ type TabKey =
 const TABS: Array<{ key: TabKey; label: string }> = [
   { key: 'overview', label: 'Overview' },
   { key: 'users', label: 'Users & Roles' },
+  { key: 'marketplace', label: 'Marketplace' },
   { key: 'workspaces', label: 'Workspaces' },
   { key: 'models', label: 'Model Management' },
   { key: 'hardware', label: 'GPU & Hardware' },
@@ -52,11 +54,11 @@ const categories: {title:string;tabs:TabKey[]}[]=[
   {title:'Platform',tabs:['overview','users','workspaces']},
   {title:'Models & compute',tabs:['models','hardware','training','providers']},
   {title:'Operations',tabs:['objectives','workflows','usage','infrastructure']},
-  {title:'Governance',tabs:['features','security','maintenance']},
+  {title:'Governance',tabs:['marketplace','features','security','maintenance']},
 ];
 
 const required: Record<TabKey, string> = {
-  overview: 'dashboard.read', users: 'users.read', workspaces: 'workspaces.read',
+  marketplace:'marketplace.read',overview: 'dashboard.read', users: 'users.read', workspaces: 'workspaces.read',
   objectives: 'objectives.read', models: 'models.read', training: 'training.read',
   hardware: 'telemetry.read', infrastructure: 'telemetry.read', workflows: 'workflows.read',
   usage: 'usage.read', features: 'features.read', security: 'audit.read',
@@ -154,6 +156,11 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
         if(stale())return;
         setNextPage(res.next);
         setRows(res.users);
+      } else if (tab==='marketplace'){
+        const res=await adminApi.listings(apiBase,token,search);
+        if(stale())return;
+        setNextPage(res.next);
+        setRows(res.listings);
       } else if (tab === 'workspaces') {
         const res = await adminApi.workspaces(apiBase, token,search);
         if(stale())return;
@@ -359,13 +366,13 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
           <div className="section-title"><h2>{TABS.find(t=>t.key===tab)?.label}</h2>
             {['overview','hardware','infrastructure'].includes(tab) && !error && <span role="status">{loading?'Refreshing…':'Refreshes every 15 seconds while visible'}</span>}
           </div>
-          {['users','workspaces','security'].includes(tab)&&<form key={tab} className="card record-controls"
+          {['users','workspaces','security','marketplace'].includes(tab)&&<form key={tab} className="card record-controls"
             onSubmit={event=>{
               event.preventDefault();
               const query=String(new FormData(event.currentTarget).get('q')??'').trim();
               setSearch({query,history:[]});
             }}>
-            <label>{tab==='users'?'Email, name or ID':tab==='security'?'Audit event, actor or workspace ID':'Workspace name, type or ID'}
+            <label>{tab==='marketplace'?'Listing, publisher, workspace ID or status':tab==='users'?'Email, name or ID':tab==='security'?'Audit event, actor or workspace ID':'Workspace name, type or ID'}
               <input type="search" name="q" maxLength={128} autoComplete="off" defaultValue={search.query}/>
             </label>
             <button disabled={loading}>Search all</button>
@@ -535,6 +542,24 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
             <Roles base={apiBase} token={token} capabilities={caps} users={rows} refresh={loadActiveTab} />
           )}
 
+          {caps&&tab==='marketplace'&&<section className="card">
+            <h2>Template distribution</h2>
+            <p>Restricting a source hides it from the catalog and stops new publication, sharing, installation and upgrades across revisions. Existing private copies stay intact. Removing a restriction preserves workspace rules.</p>
+            <Records key={search.query+search.history.length} rows={rows} loading={loading}
+              action={caps.permissions.includes('marketplace.restrict')?row=>
+                <button type="button" disabled={loading} onClick={async()=>{
+                  const reason=window.prompt((row.platform_blocked?'Remove the platform restriction on ':'Restrict ')+
+                    row.kind+' '+row.source_id+' in workspace '+row.workspace_id+'? Enter the audit reason.')?.trim();
+                  if(!reason)return;
+                  setLoading(true);setError(null);
+                  try{
+                    const result=await adminApi.restrictListing(apiBase,token,row,reason);
+                    if(result.event_id!==row.id||result.version!==Number(row.version)+1||result.blocked!==!row.platform_blocked)throw Error();
+                    await loadActiveTab();
+                  }catch(e){setError(e instanceof AdminApiError?e.message:'Restriction unconfirmed. Refresh before retrying.');}
+                  finally{setLoading(false);}
+                }}>{row.platform_blocked?'Remove restriction':'Restrict source'}</button>:undefined}/>
+          </section>}
           {caps && tab==='usage' && <Usage rows={rows} loading={loading}/>}
           {caps && tab === 'features' && (
             <section className="card">
@@ -674,7 +699,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                 </section>
               ))}
 
-          {caps && !['usage', 'overview', 'models', 'security', 'maintenance', 'users', 'features', 'providers', 'hardware', 'infrastructure'].includes(tab) && (
+          {caps && !['marketplace','usage', 'overview', 'models', 'security', 'maintenance', 'users', 'features', 'providers', 'hardware', 'infrastructure'].includes(tab) && (
             <section className="card">
               <h2>{TABS.find((t) => t.key === tab)?.label}</h2>
               <Records key={tab+search.history.length+search.query} rows={rows.filter(r=>!isActiveJob(r))} loading={loading}/>
