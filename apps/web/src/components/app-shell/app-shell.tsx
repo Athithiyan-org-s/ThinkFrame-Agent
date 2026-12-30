@@ -841,7 +841,7 @@ export function AppShell({
             )}
           </div>
           <AccountContext.Provider
-            value={{ userEmail, themeMode, applyTheme, hydrated }}
+            value={{ actor, userEmail, themeMode, applyTheme, hydrated }}
           >
             {children}
           </AccountContext.Provider>

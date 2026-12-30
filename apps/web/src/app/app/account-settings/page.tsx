@@ -1,5 +1,6 @@
 'use client';
 
+import { AccountSecurity } from './security';
 import Link from 'next/link';
 import {
   useAccountSettings,
@@ -74,10 +75,7 @@ export default function AccountSettings() {
           <Link className="button-secondary" href="/forgot-password">
             Request a password reset
           </Link>
-          <p className="muted">
-            Email address changes and multi-factor authentication management are
-            not available yet.
-          </p>
+          <AccountSecurity />
         </section>
 
         <section className={styles.card} aria-labelledby="gemini-heading">
@@ -115,7 +113,7 @@ export default function AccountSettings() {
         </p>
         <form action="/auth/signout" method="post">
           <button className="button-secondary" type="submit">
-            Sign out
+            Sign out of this session
           </button>
         </form>
       </section>

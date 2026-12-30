@@ -2099,3 +2099,5 @@ Phase 20 · S2-05 · In Progress — mobile private CSV summaries bind group nam
 Phase 20 · S2-05 · In Progress — Admin admission and workspace CPU restrictions cover analysis paths across clients. Owner validation pending.
 
 Phase 18 · In Progress — recent activity uses the existing private feed with active workspace and caller checks. Owner validation pending.
+
+Phase 04 · In Progress — scoped local logout, authenticated factor status and TOTP verification, explicit AAL2 revocation of other sessions. Owner validation pending.
