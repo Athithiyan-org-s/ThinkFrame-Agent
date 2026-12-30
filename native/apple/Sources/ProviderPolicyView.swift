@@ -15,6 +15,9 @@ struct PersonalProviders: Sendable {
     struct Receipt: Decodable, Identifiable, Sendable {
         let id: UUID
         let provider_key, model_id, settlement_status: String
+        let created_at:String
+        let workspace_id, request_id:UUID?
+        let input_tokens,output_tokens:Int
         let estimated_cost_usd: Double
     }
     struct Destination:Decodable,Sendable { let origin,revision:String }
@@ -145,9 +148,16 @@ struct ProviderPolicyView: View {
                 }
                 Text(answer).textSelection(.enabled)
             }
-            Section("Recent receipts") {
+            Section("Recent personal receipts · latest 100 across workspaces") {
                 ForEach(report?.receipts ?? []) { item in
-                    Text(item.provider_key + " · " + item.model_id + " · " + item.settlement_status + " $" + String(item.estimated_cost_usd))
+                    DisclosureGroup("\(item.provider_key) · \(item.model_id) · \(item.settlement_status) $\(item.estimated_cost_usd)") {
+                        Text(item.created_at)
+                        Text(item.workspace_id == workspace ? "Current workspace" : (item.workspace_id?.uuidString ?? "Workspace unavailable"))
+                        if item.settlement_status=="reserved" {Text("Held against budget")}
+                        else {Text("\(item.input_tokens) in / \(item.output_tokens) out")}
+                        Text("Receipt "+item.id.uuidString).textSelection(.enabled)
+                        if let request=item.request_id {Text("Request "+request.uuidString).textSelection(.enabled)}
+                    }
                 }
             }
         }

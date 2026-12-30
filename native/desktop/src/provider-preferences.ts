@@ -93,12 +93,19 @@ export function personalProviders(panel: HTMLElement, call: (payload: Row) => Pr
         }
       });
     }
-    line('Recent receipts','h4');
+    line('Recent personal receipts · latest 100 across your account','h4');
+    const query=input('Find request, receipt, model or status','search');
     const list = line('','pre');
     async function usage() {
       const {receipts} = await call({action:'usage'});
-      list.textContent = receipts.map((r:Row) =>
-        [r.provider_key,r.model_id,r.settlement_status,'$'+r.estimated_cost_usd].join(' · ')).join('\n');
+      const lines=receipts.map((r:Row) => [
+        r.created_at,r.provider_key,r.model_id,r.settlement_status,'$'+r.estimated_cost_usd,
+        r.settlement_status==='reserved'?'Held':r.input_tokens+' in / '+r.output_tokens+' out',
+        'Workspace '+(r.workspace_id??'unavailable'),'Receipt '+r.id,r.request_id?'Request '+r.request_id:''
+      ].filter(Boolean).join(' · '));
+      const show=()=>{list.textContent=lines.filter((value:string)=>value.toLowerCase()
+        .includes(query.value.trim().toLowerCase())).join('\n\n')||'No matching receipts.';};
+      query.oninput=show;show();
     }
     await usage();
   }

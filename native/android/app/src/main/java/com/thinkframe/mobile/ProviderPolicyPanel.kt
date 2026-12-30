@@ -207,10 +207,20 @@ fun PersonalProviderScreen(api: NativeApi, workspace: String, back: () -> Unit) 
                 }
             }
             Text(answer)
-            Text("Recent receipts")
+            Text("Recent personal receipts · latest 100 across workspaces")
             for (receipt in value.receipts) {
                 Text(receipt.getString("provider_key") + " · " + receipt.getString("model_id") +
                     " · " + receipt.getString("settlement_status") + " USD " + receipt.getString("estimated_cost_usd"))
+                val location=if(receipt.isNull("workspace_id"))"Workspace unavailable"
+                    else if(receipt.getString("workspace_id")==workspace)"Current workspace"
+                    else receipt.getString("workspace_id")
+                Text(receipt.getString("created_at")+" · "+location)
+                Text(if(receipt.getString("settlement_status")=="reserved")"Held against budget"
+                    else receipt.getString("input_tokens")+" in / "+receipt.getString("output_tokens")+" out")
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text("Receipt "+receipt.getString("id")+
+                        if(receipt.isNull("request_id"))"" else "\nRequest "+receipt.getString("request_id"))
+                }
             }
         }
     }

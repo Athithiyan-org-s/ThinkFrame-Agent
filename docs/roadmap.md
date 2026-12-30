@@ -2115,3 +2115,5 @@ AAI-08 · Phase 13 · In Progress — older pages bind the cursor to an unexpire
 Phase 08 · In Progress — history supports answer search and quoted drafts, clears passphrases on hide and rejects changed archive selections. Owner validation pending.
 
 Phase 08 · AAI-07 · In Progress — local releases recheck the published endpoint and membership while paid releases follow committed settlement and current policy. Owner validation pending.
+
+Phase 19 · AAI-07 · In Progress — local usage references, active membership filtering for workspace identifiers and receipt details across five clients. Owner validation pending.

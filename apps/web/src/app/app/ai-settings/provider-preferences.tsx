@@ -28,6 +28,10 @@ interface ByokCredential {
 }
 
 interface UsageReceipt {
+  workspace_id: string|null;
+  request_id: string|null;
+  created_at: string;
+  reservation_usd: number|null;
   settlement_status: string;
   id: string;
   provider_key: string;
@@ -49,7 +53,15 @@ export default function ProviderPreferences({ actorId,workspaceId }: ProviderPre
   const [label, setLabel] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [credentials, setCredentials] = useState<ByokCredential[]>([]);
+  useEffect(()=>{
+    if (location.hash==='#receipts') document.querySelector('details#receipts')?.setAttribute('open','');
+  },[]);
+  const [receiptQuery,setReceiptQuery]=useState('');
+  const [here,setHere]=useState(false);
   const [receipts, setReceipts] = useState<UsageReceipt[]>([]);
+  const shown=receipts.filter(r=>(!here||r.workspace_id===workspaceId) &&
+    [r.id,r.request_id,r.provider_key,r.model_id,r.settlement_status,r.workspace_id].join(' ')
+      .toLowerCase().includes(receiptQuery.trim().toLowerCase()));
   const [models, setModels] = useState<ProviderModel[]>([]);
   const [prompt, setPrompt] = useState('');
   const [answer, setAnswer] = useState('');
@@ -281,11 +293,22 @@ export default function ProviderPreferences({ actorId,workspaceId }: ProviderPre
         </button>
       ))}
       {answer && <p style={{whiteSpace: 'pre-wrap'}}>{answer}</p>}
-      <details>
-        <summary>Recent usage receipts ({receipts.length})</summary>
-        <ul>{receipts.map(r => <li key={r.id}>{r.provider_key} · {r.model_id} · {r.settlement_status}
-          {' $'}{r.estimated_cost_usd} {r.settlement_status === 'reserved' ? '(held)' :
-            '· ' + r.input_tokens + ' in / ' + r.output_tokens + ' out'}</li>)}</ul>
+      <details id="receipts">
+        <summary>Recent personal usage receipts ({receipts.length})</summary>
+        <p>Latest 100 requests across your account. Held amounts count against budgets while usage is unconfirmed.</p>
+        <label>Find a receipt <input type="search" value={receiptQuery} placeholder="Request, receipt, model or status"
+          onChange={e=>setReceiptQuery(e.target.value)}/></label>
+        <label><input type="checkbox" checked={here} onChange={e=>setHere(e.target.checked)}/>Current workspace only</label>
+        {!shown.length&&<p>No matching receipts.</p>}
+        <ul>{shown.map(r => <li key={r.id} style={{overflowWrap:'anywhere'}}>
+          <strong>{r.provider_key} · {r.model_id}</strong> · {new Date(r.created_at).toLocaleString()}
+          <p>{r.settlement_status} · ${r.estimated_cost_usd}
+            {r.settlement_status==='reserved' ? ' held' : ' · '+r.input_tokens+' in / '+r.output_tokens+' out'}
+            {r.reservation_usd!=null && r.settlement_status!=='reserved' && ' · originally reserved $'+r.reservation_usd}</p>
+          <p>Workspace {r.workspace_id===workspaceId?'· Current':r.workspace_id??'unavailable'}</p>
+          {r.request_id&&<p>Request <code>{r.request_id}</code></p>}
+          <p>Receipt <code>{r.id}</code></p>
+        </li>)}</ul>
       </details>
       </fieldset>
       {status && <p role="status">{status}</p>}

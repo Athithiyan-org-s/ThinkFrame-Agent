@@ -220,10 +220,14 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
         try:
             rows = await conn.fetch(
                 """
-                select id, provider_key, model_id, is_paid_execution, input_tokens, output_tokens, estimated_cost_usd, created_at, request_id, reservation_usd, settlement_status
-                from private.provider_usage_receipts
-                where user_id = $1
-                order by created_at desc
+                select r.id,r.provider_key,r.model_id,r.is_paid_execution,r.input_tokens,r.output_tokens,
+                       r.estimated_cost_usd,r.created_at,r.request_id,r.reservation_usd,r.settlement_status,
+                       case when exists(select 1 from public.workspace_members m
+                           where m.workspace_id=r.workspace_id and m.user_id=$1 and m.status='active')
+                            then r.workspace_id end as workspace_id
+                from private.provider_usage_receipts r
+                where r.user_id = $1
+                order by r.created_at desc,r.id desc
                 limit 100
                 """,
                 uid,
@@ -240,7 +244,7 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
             events = await stream_provider_chat(
                 user_id=uid, workspace_id=body.workspace_id, provider_key=body.provider_key,
                 model_id=body.model_id, messages=body.messages, max_tokens=body.max_tokens,
-                temperature=body.temperature)
+                temperature=body.temperature,request_id=body.request_id)
             return StreamingResponse(events, media_type="text/event-stream",
                                      headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
         result = await execute_provider_chat(

@@ -131,37 +131,23 @@ async def _load_user_byok_key(user_id: UUID, provider_key: str) -> tuple[str | N
     return unseal_secret(row["secret_ciphertext"], user_id, provider_key, row["id"], row["is_paid"]), row["id"]
 
 
-async def _record_usage_receipt(
-    *,
-    user_id: UUID,
-    workspace_id: UUID | None,
-    provider_key: str,
-    model_id: str,
-    is_paid: bool,
-    input_tokens: int,
-    output_tokens: int,
-) -> float:
-    actual_cost = 0.0
+async def _record_local_usage(*, user_id:UUID, workspace_id:UUID, model_id:str,
+                              input_tokens:int, output_tokens:int, request_id:UUID | None) -> UUID:
     conn = await _db_conn()
     try:
-        await conn.execute(
-            """
+        receipt = await conn.fetchval("""
             insert into private.provider_usage_receipts
-              (user_id, workspace_id, provider_key, model_id, is_paid_execution, input_tokens, output_tokens, estimated_cost_usd)
-            values ($1, $2, $3, $4, $5, $6, $7, $8)
-            """,
-            user_id,
-            workspace_id,
-            provider_key,
-            model_id,
-            is_paid,
-            input_tokens,
-            output_tokens,
-            actual_cost,
-        )
+              (user_id,workspace_id,organization_id,provider_key,model_id,is_paid_execution,
+               input_tokens,output_tokens,estimated_cost_usd,request_id)
+            select $1,w.id,w.organization_id,'local_llama_cpp',$3,false,$4,$5,0,$6
+              from public.workspaces w where w.id=$2
+            on conflict (user_id,request_id) do nothing returning id
+        """, user_id,workspace_id,model_id,input_tokens,output_tokens,request_id)
+        if not receipt:
+            raise HTTPException(409, "Local usage receipt unconfirmed")
+        return receipt
     finally:
         await conn.close()
-    return actual_cost
 
 
 async def discover_available_models(user_id: UUID, workspace_id: UUID | None = None) -> list[dict[str, Any]]:
@@ -336,17 +322,16 @@ async def execute_provider_chat(
         model_id = local.model_id
         text,in_tok,out_tok = await _local_response(local, {
             "model":local.alias,"messages":messages,"max_tokens":max_tokens,"temperature":temperature})
-        await _record_usage_receipt(
+        receipt = await _record_local_usage(
             user_id=user_id,
             workspace_id=workspace_id,
-            provider_key="local_llama_cpp",
+            request_id=request_id,
             model_id=model_id,
-            is_paid=False,
             input_tokens=in_tok,
             output_tokens=out_tok,
         )
         await _current_local(user_id, workspace_id, model_id, local)
-        return {"provider_key": "local_llama_cpp", "model_id": model_id, "content": text, "input_tokens": in_tok, "output_tokens": out_tok, "cost_usd": 0.0}
+        return {"receipt_id":str(receipt), "provider_key": "local_llama_cpp", "model_id": model_id, "content": text, "input_tokens": in_tok, "output_tokens": out_tok, "cost_usd": 0.0}
 
     if workspace_id is None:
         raise HTTPException(403, "Paid execution requires a workspace")
@@ -478,6 +463,7 @@ async def stream_provider_chat(
     messages: list[dict[str, str]],
     max_tokens: int = 256,
     temperature: float = 0.2,
+    request_id: UUID | None = None,
 ) -> AsyncIterator[str]:
     if provider_key != "local_llama_cpp" or is_provider_in_cooldown(provider_key):
         raise HTTPException(403, "Local stream unavailable")
@@ -487,10 +473,10 @@ async def stream_provider_chat(
     ):
         raise HTTPException(422, "Invalid local conversation")
     local = await _current_local(user_id, workspace_id, model_id)
-    return _local_events(user_id, workspace_id, local.model_id, messages, max_tokens, temperature,local)
+    return _local_events(user_id, workspace_id, local.model_id, messages, max_tokens, temperature,local,request_id)
 
 
-async def _local_events(user_id, workspace_id, model_id, messages, max_tokens, temperature,local) -> AsyncIterator[str]:
+async def _local_events(user_id, workspace_id, model_id, messages, max_tokens, temperature,local,request_id) -> AsyncIterator[str]:
     url = f"http://127.0.0.1:{local.port}/v1/chat/completions"
     payload = {"model": local.alias, "messages": messages, "max_tokens": max_tokens,
                "temperature": temperature, "stream": True, "stream_options": {"include_usage": True}}
@@ -527,11 +513,10 @@ async def _local_events(user_id, workspace_id, model_id, messages, max_tokens, t
         incoming, outgoing = usage.get("prompt_tokens"), usage.get("completion_tokens")
         if not size or any(type(n) is not int or not 0<=n<=100000000 for n in (incoming, outgoing)):
             raise ValueError
-        await _record_usage_receipt(user_id=user_id, workspace_id=workspace_id,
-                                    provider_key="local_llama_cpp", model_id=model_id,
-                                    is_paid=False, input_tokens=incoming, output_tokens=outgoing)
+        receipt = await _record_local_usage(user_id=user_id,workspace_id=workspace_id,model_id=model_id,
+                                            request_id=request_id,input_tokens=incoming,output_tokens=outgoing)
         await _current_local(user_id,workspace_id,model_id,local)
-        yield "data: " + json.dumps({"output_tokens": outgoing, "input_tokens": incoming, "cost_usd": 0}) + "\n\n"
+        yield "data: " + json.dumps({"receipt_id":str(receipt),"output_tokens": outgoing, "input_tokens": incoming, "cost_usd": 0}) + "\n\n"
         yield "data: [DONE]\n\n"
     except (httpx.HTTPError, HTTPException, TimeoutError, ValueError, TypeError, AttributeError, IndexError, KeyError):
         yield 'data: {"error":"Local generation interrupted"}\n\n'

@@ -12,7 +12,7 @@ import workspaceStyles from '@/app/app/[module]/workspace.module.css';
 import styles from './chat-studio.module.css';
 
 import {discoverModels, withLocal, key, type Model} from '@/lib/chat-models';
-type Reply = {model: string; answer: string; state: 'waiting'|'complete'|'interrupted'|'imported'; usage?: string};
+type Reply = {model: string; answer: string; state: 'waiting'|'complete'|'interrupted'|'imported'; usage?: string;requestId?:string;receipt?:string};
 type Turn = {prompt: string; replies: Reply[]; excluded?:boolean; preferred: number};
 type Thread = {title: string; turns: Turn[]};
 const blank = (): Thread => ({title:'New conversation',turns:[]});
@@ -260,13 +260,15 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
             abort.signal,answer=>patch(i,{answer}));
           patch(i,{answer:result.result.text,state:'complete',usage:result.result.completion_tokens+' output tokens · Local'});
         } else {
+          patch(i,{requestId:request_id});
           const response=await fetch('/api/ai/providers/chat',{method:'POST',signal:abort.signal,cache:'no-store',
             headers:{'Content-Type':'application/json','X-ThinkFrame-Actor':actor,'X-ThinkFrame-Workspace':workspace},body:JSON.stringify({provider_key:model.provider_key,model_id:model.model_id,maximum_cost_usd:model.maximum_cost_usd,workspace_id:workspace,
               request_id,messages,stream:model.provider_key==="local_llama_cpp",max_tokens:Math.min(512,model.max_output_tokens??512),paid_consent:model.maximum_cost_usd!==undefined})});
           const result=response.ok && response.headers.get('content-type')?.startsWith('text/event-stream')
             ? await readGeneration(response,answer=>patch(i,{answer})) : await response.json();
-          if(!response.ok || !result.content?.trim()) throw Error();
-          patch(i,{answer:result.content,state:'complete',usage:result.output_tokens+' output tokens · $'+result.cost_usd});
+          if(!response.ok || !result.content?.trim() || typeof result.receipt_id!=='string' ||
+             !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(result.receipt_id)) throw Error();
+          patch(i,{answer:result.content,receipt:result.receipt_id,state:'complete',usage:result.output_tokens+' output tokens · $'+result.cost_usd});
         }
       } catch {
         patch(i,{state:'interrupted',usage:abort.signal.aborted?'Stopped waiting. Execution may still finish.':
@@ -388,6 +390,12 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
           <strong>{r.model}</strong>
           <div className={styles.answer}>{r.answer || (r.state==='waiting'?'Generating…':'')}</div>
           <small>{r.usage || r.state}</small>
+          {r.requestId && <details>
+            <summary>Usage reference</summary>
+            <p>Request <code>{r.requestId}</code></p>
+            {r.receipt && <p>Receipt <code>{r.receipt}</code></p>}
+            <Link href="/app/ai-settings#receipts" target="_blank" rel="noopener">Review personal receipts in a new tab</Link>
+          </details>}
           {r.answer && <button onClick={()=>void navigator.clipboard.writeText(r.answer).catch(()=>setNotice('Clipboard unavailable.'))}>Copy</button>}
           {r.state==='complete' && r.answer && <button disabled={busy} onClick={()=>editAnswer(r)}>Edit as artifact</button>}
           {r.state==='complete' && turn.replies.length>1 && <button disabled={busy} aria-pressed={turn.preferred===j}
@@ -444,7 +452,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
 async function readGeneration(response:Response,update:(answer:string)=>void) {
   if (!response.body) throw Error();
   const reader=response.body.pipeThrough(new TextDecoderStream('utf-8',{fatal:true})).getReader();
-  let buffer='',content='',tokens:number|undefined,bytes=0;
+  let buffer='',content='',tokens:number|undefined,receipt:string|undefined,bytes=0;
   try {
     while(true){
       const {done,value}=await reader.read();
@@ -456,11 +464,11 @@ async function readGeneration(response:Response,update:(answer:string)=>void) {
       while((boundary=buffer.indexOf('\n\n'))>=0){
         const frame=buffer.slice(0,boundary);
         buffer=buffer.slice(boundary+2);
-        if(frame==='data: [DONE]' && tokens!==undefined) return {content,output_tokens:tokens,cost_usd:0};
+        if(frame==='data: [DONE]' && tokens!==undefined) return {content,output_tokens:tokens,cost_usd:0,receipt_id:receipt};
         if(!frame.startsWith('data: ') || tokens!==undefined) throw Error();
         const row=JSON.parse(frame.slice(6));
         if(typeof row.delta==='string'){content+=row.delta;update(content);}
-        else if(Number.isSafeInteger(row.output_tokens) && row.output_tokens>=0) tokens=row.output_tokens;
+        else if(Number.isSafeInteger(row.output_tokens) && row.output_tokens>=0) {tokens=row.output_tokens;receipt=row.receipt_id;}
         else throw Error();
       }
     }

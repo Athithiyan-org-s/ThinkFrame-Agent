@@ -137,10 +137,18 @@ def install_provider_forms(app, invoke, access, ui, action, hidden, read_form, r
                 fields += (hidden("maximum", cost) + '<label><input type="checkbox" name="consent" '
                            'value="yes" required>Reserve up to $' + e(cost) + ' using my key</label>')
             content += form("chat", fields, "Send to " + e(provider) + " · " + e(model["model_id"]))
-        content += "<h2>Recent receipts</h2>"
+        content += "<h2>Recent personal receipts</h2><p>Latest 100 across your account. Reserved amounts are held against budgets.</p>"
         for item in rows((await invoke(session, "GET", core + "usage"))["receipts"]):
-            content += "<p>" + " · ".join(e(item[k]) for k in (
-                "provider_key", "model_id", "settlement_status", "estimated_cost_usd")) + " USD</p>"
+            scope = item.get("workspace_id")
+            location = "Current workspace" if scope == str(workspace_id) else scope or "Workspace unavailable"
+            content += "<details><summary>" + " · ".join(e(item[k]) for k in (
+                "created_at", "provider_key", "model_id", "settlement_status", "estimated_cost_usd")) + " USD</summary>"
+            content += "<p>"+e(location)+" · Receipt "+e(item["id"])+"</p>"
+            if item.get("request_id"):
+                content += "<p>Request "+e(item["request_id"])+"</p>"
+            if item["settlement_status"] != "reserved":
+                content += "<p>"+e(item["input_tokens"])+" in / "+e(item["output_tokens"])+" out</p>"
+            content += "</details>"
         return ui(request, "Personal providers", content, row=row)
 
     @app.post(route + "/{operation}")
@@ -185,6 +193,7 @@ def install_provider_forms(app, invoke, access, ui, action, hidden, read_form, r
                 "maximum_cost_usd": fields.get("maximum"), "max_tokens":int(fields["max_tokens"]),
                 "messages": [{"role": "user", "content": text(fields["prompt"], 8000)}]})
             return ui(request, "Provider response", "<pre>" + e(answer["content"]) + "</pre>"
+                      + "<p>Receipt " + e(uid(answer["receipt_id"],upstream=True)) + "</p>"
                       + link(path, "Review usage and settings"), row=row)
         else:
             invalid()
