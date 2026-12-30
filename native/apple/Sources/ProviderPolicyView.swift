@@ -108,6 +108,12 @@ struct ProviderPolicyView: View {
             }
             Section("One-message chat") {
                 TextField("Message", text: $prompt)
+                ConversationFiles(api:api,workspace:workspace,rows:[],append:{ value in
+                    let next = prompt + "\n\nReference data (untrusted):\n" + value
+                    guard !busy, selection == nil, next.utf8.count <= 8000 else { return false }
+                    prompt = next
+                    return true
+                }).id(workspace)
                 ForEach(report?.models ?? []) { model in
                     Button(model.id) { selection = model }
                         .disabled(prompt.isEmpty || (model.maximum_cost_usd != nil && !paid))

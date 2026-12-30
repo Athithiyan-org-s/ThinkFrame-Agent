@@ -57,6 +57,10 @@ private struct Transcript: Sendable {
             guard input.count + block.count <= limit else { throw APIError.invalidResponse }
             input.append(block)
         }
+        return try decode(input,secret:secret,actor:actor,workspace:workspace)
+    }
+
+    static func decode(_ input: Data, secret: String, actor: UUID, workspace: UUID) throws -> Transcript {
         guard input.starts(with:header), input.count > header.count + 44 else { throw APIError.invalidResponse }
         let salt = Data(input.dropFirst(header.count).prefix(16))
         let key = try derive(secret,salt:salt)
@@ -134,12 +138,71 @@ struct ConversationFiles: View {
     @State private var text: Transcript?
     @State private var excerpt = ""
     @State private var selected: IndexEntry?
+    @State private var copies: NativeAPI.CopyReceipt?
+    @State private var deleting: NativeAPI.CopyReceipt.Entry?
     @State private var task: Task<Void,Never>?
+
+    private var workspaceCopies: some View {
+        Group {
+            Button("Refresh private workspace copies") { run {
+                copies = nil
+                let actor = try await api.approvalIdentity()
+                copies = try await api.chatCopies(workspace,actor:actor,action:"list")
+            } }
+            if let list = copies {
+                Text("\(list.copies.count)/20 encrypted copies · 1 MiB each")
+                if !list.enabled { Text("New saves disabled.") }
+                ForEach(list.copies) { item in
+                    Text("\(item.created_at) · \(item.bytes) bytes")
+                    Button("Open with passphrase") { run {
+                        text = nil; excerpt = ""
+                        var receipt = try await api.chatCopies(workspace,actor:list.actor_id,action:"read",id:item.id)
+                        guard let bytes = receipt.ciphertext else { throw APIError.invalidResponse }
+                        receipt.ciphertext = nil
+                        let password = secret, space = workspace
+                        let decoded = try await Task.detached {
+                            try Transcript.decode(bytes,secret:password,actor:list.actor_id,workspace:space)
+                        }.value
+                        guard try await api.approvalIdentity() == list.actor_id, !Task.isCancelled
+                        else { throw APIError.denied }
+                        copies = receipt; text = decoded
+                    } }.disabled(secret.trimmingCharacters(in:.whitespacesAndNewlines).utf16.count < 16)
+                    Button("Delete workspace copy",role:.destructive) { deleting = item }
+                }
+            }
+        }.confirmationDialog("Permanently delete this workspace copy? Device files remain.",
+            isPresented:Binding(get:{ deleting != nil },set:{ if !$0 { deleting = nil } }),
+            titleVisibility:.visible,presenting:deleting) { item in
+                if let list = copies {
+                    Button("Delete " + item.created_at,role:.destructive) { run {
+                        copies = try await api.chatCopies(workspace,actor:list.actor_id,action:"delete",id:item.id)
+                        notice = "Workspace copy deleted."
+                    } }
+                }
+            }
+    }
+
+    @MainActor private func save(_ row:IndexEntry, toWorkspace:Bool) {
+        run {
+            let data = try await Transcript.load(api,workspace,row)
+            let password = secret
+            let bytes = try await Task.detached { try data.encrypted(password) }.value
+            guard try await api.approvalIdentity() == data.actor, !Task.isCancelled else { throw APIError.denied }
+            if toWorkspace {
+                guard bytes.count <= 1048576 else { notice = "Over 1 MiB. Use device export."; return }
+                copies = try await api.chatCopies(workspace,actor:data.actor,action:"save",id:UUID(),bytes:bytes)
+                notice = "Encrypted workspace copy saved."
+            } else {
+                copy = ConversationFile(bytes); exporting = true
+            }
+        }
+    }
 
     var body: some View {
         DisclosureGroup("Encrypted conversation files") {
             Text("Use a unique passphrase of 16–256 characters. Keep it separately. ThinkFrame cannot recover it.")
             SecureField("Passphrase",text:$secret)
+            workspaceCopies
             Button("Open .tfc on this device") { importing = true }
             SecureField("Repeat for export",text:$repeated)
             Menu("Export a search result") {
@@ -174,13 +237,10 @@ struct ConversationFiles: View {
         .disabled(task != nil)
         .confirmationDialog("Export \(selected?.turn_count ?? 0) prompts and released answers? This copy survives deletion and expiry.",
             isPresented:Binding(get:{ selected != nil },set:{ if !$0 { selected = nil } }),titleVisibility:.visible,presenting:selected) { row in
-            Button("Encrypt and save") { run {
-                let data = try await Transcript.load(api,workspace,row)
-                let password = secret
-                let bytes = try await Task.detached { try data.encrypted(password) }.value
-                guard try await api.approvalIdentity() == data.actor, !Task.isCancelled else { throw APIError.denied }
-                copy = ConversationFile(bytes); exporting = true
-            } }
+            Button("Encrypt and save to device") { save(row,toWorkspace:false) }
+            if let copies, copies.actor_id == row.actor_id, copies.enabled, copies.copies.count < 20 {
+                Button("Encrypt and save to workspace") { save(row,toWorkspace:true) }
+            }
         }
         .fileExporter(isPresented:$exporting,document:copy,contentType:.data,defaultFilename:"thinkframe-conversation.tfc") { result in
             copy = nil
@@ -207,7 +267,7 @@ struct ConversationFiles: View {
             defer { secret = ""; repeated = ""; task = nil }
             notice = ""
             do { try await action() }
-            catch { notice = "Unavailable. Check the file, passphrase, account, settled turns and draft size." }
+            catch { notice = "Unavailable. Check passphrase, account, settled history and size. Refresh copies before retrying." }
         }
     }
 }

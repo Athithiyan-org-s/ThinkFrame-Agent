@@ -741,7 +741,8 @@ actor NativeAPI {
         if let bearer { request.setValue("Bearer " + bearer, forHTTPHeaderField: "Authorization") }
         if let key { request.setValue(key, forHTTPHeaderField: "apikey") }
         if let body {
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            request.httpBody = try JSONSerialization.data(withJSONObject: body,
+                options:url.path == "/v1/chat/copies" ? [.withoutEscapingSlashes] : [])
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         let (bytes, response) = try await transport.bytes(for: request)
@@ -1018,6 +1019,47 @@ actor NativeAPI {
         return try await request(endpoint("ThinkFrameAPIOrigin", path: "/v1/gemini/chats"),
                                  method: "POST", bearer: access(), body: body)
     }
+    struct CopyReceipt: Decodable, Sendable {
+        struct Entry: Decodable, Identifiable, Sendable {
+            let id: UUID
+            let bytes: Int
+            let created_at: String
+        }
+        let workspace_id, actor_id: UUID
+        let id: UUID?
+        let action: String
+        let copies: [Entry]
+        let enabled: Bool
+        var ciphertext: Data?
+    }
+
+    func chatCopies(_ workspace:UUID, actor:UUID, action:String, id:UUID? = nil,
+                    bytes:Data? = nil) async throws -> CopyReceipt {
+        guard ["list","save","read","delete"].contains(action), (action == "list") == (id == nil),
+              (action == "save") == (bytes != nil) else { throw APIError.denied }
+        var body:[String:Any] = ["workspace_id":workspace.uuidString.lowercased(),
+            "actor_id":actor.uuidString.lowercased(),"action":action,"confirm":action == "save" || action == "delete"]
+        if let id { body["id"] = id.uuidString.lowercased() }
+        if let bytes {
+            guard (80...1048576).contains(bytes.count) else { throw APIError.denied }
+            body["ciphertext"] = bytes.base64EncodedString()
+        }
+        try Task.checkCancellation()
+        let data = try await request(endpoint("ThinkFrameAPIOrigin",path:"/v1/chat/copies"),
+                                     method:"POST",bearer:access(),body:body)
+        let result = try JSONDecoder().decode(CopyReceipt.self,from:data)
+        let item = result.copies.first(where:{ $0.id == id })
+        guard result.actor_id == actor, result.workspace_id == workspace, result.action == action,
+              result.id == id, result.copies.count <= 20, Set(result.copies.map(\.id)).count == result.copies.count,
+              result.copies.allSatisfy({ (80...1048576).contains($0.bytes) }),
+              (action == "read") == (result.ciphertext != nil),
+              action != "read" || item?.bytes == result.ciphertext?.count,
+              action != "save" || item?.bytes == bytes?.count,
+              action != "delete" || item == nil else { throw APIError.invalidResponse }
+        try Task.checkCancellation()
+        return result
+    }
+
     func searchIndex(workspace:UUID,query:String,archived:Bool) async throws -> [IndexEntry] {
         let data = try await geminiRequest(workspace:workspace,values:["operation":"browse","query":query,"archived":archived])
         let rows = try JSONDecoder().decode([IndexEntry].self,from:data)

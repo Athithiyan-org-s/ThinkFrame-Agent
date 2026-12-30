@@ -3564,3 +3564,5 @@ Phase 06 · In Progress — correct the discovery guard to inspect each tariff k
 Phase 20 · S2-05 · In Progress — paged flag history and privileged state restoration preserve other settings, check the current version and record provenance. Owner validation pending.
 
 Phase 18 · In Progress — authenticated Android copy browsing, decryption, consented saves from settled history, deletion and manual reference selection reuse the conversation archive. Owner validation pending.
+
+Phase 19 · In Progress — iOS validates copy receipts, encrypts settled exports before upload and opens scoped copies for user-selected references or deletion. Owner validation pending.
