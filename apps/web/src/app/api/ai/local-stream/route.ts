@@ -1,3 +1,4 @@
+import { getActiveWorkspaceId } from '@/server/workspaces/active-workspace';
 import { z } from 'zod';
 import { boundedText, sessionToken } from '@/server/ai/python-offline';
 import { configuredSameOrigin } from '@/server/request-origin';
@@ -6,6 +7,7 @@ import { localMode } from '@/server/ai/python-local';
 
 const input = z
   .object({
+    actor_id:z.string().uuid(),
     workspace_id: z.string().uuid(),
     request_id: z.string().uuid(),
     image: z.string().min(4).max(700000).regex(/^[A-Za-z0-9+/]+={0,2}$/).optional(),
@@ -60,7 +62,9 @@ export async function POST(request: Request) {
     return failure(400);
   }
   try {
-    const token = await sessionToken();
+    if(command.image&&process.env.THINKFRAME_LOCAL_VISION!=='true')return failure(403);
+    if(command.workspace_id!==await getActiveWorkspaceId())return failure(403);
+    const token = await sessionToken(command.actor_id);
     if (!token) return failure(401);
     const response = await fetch(
       new URL(

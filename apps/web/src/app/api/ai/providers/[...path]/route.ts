@@ -19,6 +19,11 @@ async function handle(request: Request, context: { params: Promise<{ path: strin
     if (error || !user?.email_confirmed_at) return fail(401);
     const { data: { session }, error: sessionError } = await client.auth.getSession();
     if (sessionError || session?.user.id !== user.id) return fail(401);
+    const actor=request.headers.get('X-ThinkFrame-Actor');
+    const expected=request.headers.get('X-ThinkFrame-Workspace');
+    if(actor!==user.id) return fail(409);
+    const workspace=await getActiveWorkspaceId();
+    if(!workspace||workspace!==expected) return fail(409);
     let streaming = false;
     let body: string | undefined;
     if (method === 'POST' || method === 'PUT') {
@@ -26,7 +31,6 @@ async function handle(request: Request, context: { params: Promise<{ path: strin
       const parsed = await readMutationBody(request);
       if (!parsed.ok) return parsed.response;
       if (path === 'chat') {
-        const workspace = await getActiveWorkspaceId();
         if (!workspace || parsed.body.workspace_id !== workspace) return fail(409);
         streaming = parsed.body.provider_key === 'local_llama_cpp' && parsed.body.stream === true;
         parsed.body.stream = streaming;
@@ -35,8 +39,6 @@ async function handle(request: Request, context: { params: Promise<{ path: strin
     }
     const target = new URL('/v1/providers/' + path, privateCoreOrigin(process.env.PYTHON_CORE_URL ?? ''));
     if(path==='models'){
-      const workspace=await getActiveWorkspaceId();
-      if(!workspace)return fail(409);
       target.searchParams.set('workspace_id',workspace);
     }
     const response = await fetch(target, {

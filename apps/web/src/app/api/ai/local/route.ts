@@ -65,6 +65,8 @@ export async function POST(request: Request) {
       error: identityError,
     } = await supabase.auth.getUser();
     if (identityError || !user?.email_confirmed_at) return error(401);
+    const expected=request.headers.get('X-ThinkFrame-Actor');
+    if(expected!==null&&expected!==user.id)return error(409);
     const {
       data: { session },
       error: sessionError,

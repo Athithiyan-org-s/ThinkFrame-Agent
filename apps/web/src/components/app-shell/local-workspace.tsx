@@ -47,11 +47,11 @@ function RunUsage({ row }: { row: LocalRun }) {
   );
 }
 
-async function command(input: LocalCommand, signal?: AbortSignal) {
+async function command(actorId:string,input: LocalCommand, signal?: AbortSignal) {
   const response = await fetch('/api/ai/local', {
     method: 'POST',
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json','X-ThinkFrame-Actor':actorId },
     body: JSON.stringify(input),
     cache: 'no-store',
     signal,
@@ -108,6 +108,7 @@ function Result({ result }: { result: DirectResult['result'] }) {
 }
 
 export default function LocalWorkspace({
+  actorId,
   workspaceId,
   mode,
   durable,
@@ -115,6 +116,7 @@ export default function LocalWorkspace({
   vision,
 }: {
   workspaceId: string;
+  actorId:string;
   mode: Mode;
   durable: boolean;
   semantic: boolean;
@@ -178,7 +180,7 @@ export default function LocalWorkspace({
     async function read() {
       try {
         const rows = localHistory.parse(
-          await command(
+          await command(actorId,
             { operation: 'list', workspace_id: workspaceId },
             abort.signal,
           ),
@@ -227,7 +229,7 @@ export default function LocalWorkspace({
       abort.abort();
       clearTimeout(timer);
     };
-  }, [workspaceId, durable, busy, reload]);
+  }, [actorId,workspaceId, durable, busy, reload]);
 
   async function send(input: LocalCommand) {
     if (inFlight.current) return;
@@ -237,7 +239,7 @@ export default function LocalWorkspace({
     const abort = new AbortController();
     controller.current = abort;
     try {
-      const raw = await command(input, abort.signal);
+      const raw = await command(actorId,input, abort.signal);
       if (abort.signal.aborted) return;
       if (input.operation === 'direct') {
         setDirect(directResult.parse(raw));
@@ -296,6 +298,7 @@ export default function LocalWorkspace({
       }
       const result = await streamLocalChat(
         {
+          actor_id:actorId,
           workspace_id: workspaceId,
           request_id: crypto.randomUUID(),
           image,

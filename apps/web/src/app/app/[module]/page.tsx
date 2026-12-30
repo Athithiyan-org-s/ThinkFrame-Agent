@@ -155,7 +155,7 @@ export default async function WorkspaceModule({
       return <p role="alert">An active writable workspace is required.</p>;
     const chooser = (localMode()?.durable || geminiChatAvailable()) && (
       <RouteChooser
-        key={member.workspace_id + '-routes'}
+        key={member.workspace_id+user.id+'-routes'}
         workspace={member.workspace_id}
       />
     );
@@ -171,7 +171,7 @@ export default async function WorkspaceModule({
       || (['agents','agent-teams'].includes(module) && !geminiAgent && !local && !(module==='agents' && offlineUiEnabled())))
       return <LibraryStudio key={identity} workspace={member.workspace_id} section={module}/>;
     if (marketplace)
-      return <MarketplaceWorkspace key={member.workspace_id} workspace={member.workspace_id} />;
+      return <MarketplaceWorkspace key={identity} workspace={member.workspace_id} />;
     if (training)
       return <TrainingWorkspace key={member.workspace_id + user.id} workspace={member.workspace_id} actor={user.id}
         canStart={['owner', 'admin'].includes(member.role) && process.env.THINKFRAME_TRAINING_ENABLED === 'true'} />;
@@ -182,7 +182,7 @@ export default async function WorkspaceModule({
       return (
         <IntegrationsWorkspace
           {...connections}
-          key={member.workspace_id}
+          key={identity}
           workspaceId={member.workspace_id}
           actorId={user.id}
           handoff={handoff}
@@ -194,7 +194,7 @@ export default async function WorkspaceModule({
         {process.env.THINKFRAME_RUST_TOOLS_ENABLED === 'true' && member.role !== 'viewer' &&
           <ToolConsents key={member.workspace_id + user.id} workspace={member.workspace_id} actor={user.id} role={member.role} />}
         <ApprovalWorkspace
-          key={member.workspace_id}
+          key={identity}
           workspaceId={member.workspace_id}
           actorId={user.id}
           role={member.role}
@@ -213,7 +213,7 @@ export default async function WorkspaceModule({
           }
           storage={process.env.THINKFRAME_MEDIA_STORAGE_ENABLED === 'true'}
           objectives={Boolean(localMode()?.durable)}
-          key={member.workspace_id}
+          key={identity}
           workspaceId={member.workspace_id}
           schedules={module === 'workflows' && schedulesAvailable()}
           mediaOnly={module === 'media'}
@@ -222,7 +222,7 @@ export default async function WorkspaceModule({
     if (geminiContext)
       return (
         <GeminiContextWorkspace
-          key={member.workspace_id}
+          key={identity}
           workspaceId={member.workspace_id}
         />
       );
@@ -233,14 +233,14 @@ export default async function WorkspaceModule({
           <GeminiWorkspace
             hybrid={process.env.THINKFRAME_HYBRID_RECOVERY === 'true'}
             localEvidence={Boolean(localMode()?.durable)}
-            key={member.workspace_id + '-objectives'}
+            key={identity+'-objectives'}
             workspaceId={member.workspace_id}
             compare={false}
           />
           <details>
             <summary>Existing staged plans</summary>
             <GeminiAgentWorkspace
-              key={member.workspace_id}
+              key={identity}
               workspaceId={member.workspace_id}
             />
           </details>
@@ -266,7 +266,7 @@ export default async function WorkspaceModule({
           <GeminiWorkspace
             hybrid={process.env.THINKFRAME_HYBRID_RECOVERY === 'true'}
             localEvidence={Boolean(localMode()?.durable)}
-            key={member.workspace_id + module}
+            key={identity}
             workspaceId={member.workspace_id}
             compare={module === 'compare'}
           />
@@ -280,7 +280,7 @@ export default async function WorkspaceModule({
       )}
 
           {!gemini && chooser}
-          {runtime && <LocalWorkspace workspaceId={member.workspace_id} mode="chat"
+          {runtime && <LocalWorkspace key={identity} actorId={user.id} workspaceId={member.workspace_id} mode="chat"
             durable={runtime.durable} semantic={runtime.semantic}
             vision={process.env.THINKFRAME_LOCAL_VISION === 'true'} />}
           {offlineUiEnabled() && <OfflineWorkspace workspaceId={member.workspace_id} compare={module === 'compare'} />}
@@ -293,7 +293,7 @@ export default async function WorkspaceModule({
           {chooser}
           <ProductivityWorkspace
             orcid={process.env.THINKFRAME_ORCID_ENABLED === 'true'}
-            key={member.workspace_id + task}
+            key={identity}
             workspaceId={member.workspace_id}
             task={task}
             semantic={local?.semantic ?? false}
@@ -305,9 +305,9 @@ export default async function WorkspaceModule({
       return (
         <>
           {chooser}
-          <LocalWorkspace
+          <LocalWorkspace actorId={user.id}
             vision={process.env.THINKFRAME_LOCAL_VISION === 'true'}
-            key={member.workspace_id + module}
+            key={identity}
             workspaceId={member.workspace_id}
             mode={
               module === 'agents' || module === 'agent-teams' ? 'team' : 'chat'
@@ -320,7 +320,7 @@ export default async function WorkspaceModule({
     if (module === 'agents')
       return (
         <AgentWorkspace
-          key={member.workspace_id}
+          key={identity}
           workspaceId={member.workspace_id}
         />
       );
@@ -336,7 +336,7 @@ export default async function WorkspaceModule({
       );
     return (
       <OfflineWorkspace
-        key={member.workspace_id + module}
+        key={identity}
         workspaceId={member.workspace_id}
         compare={module === 'compare'}
       />

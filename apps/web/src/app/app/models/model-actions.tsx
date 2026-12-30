@@ -4,7 +4,7 @@ import Link from 'next/link';
 import {useEffect,useState} from 'react';
 import {discoverModels,key,withLocal,type Model} from '@/lib/chat-models';
 
-export default function ModelActions({stream}:{stream:boolean}) {
+export default function ModelActions({stream,actor,workspace}:{stream:boolean;actor:string;workspace:string}) {
   const [models,setModels]=useState<Model[]>([]);
   const [chosen,setChosen]=useState<string[]>([]);
   const [revision,setRevision]=useState(0);
@@ -14,7 +14,7 @@ export default function ModelActions({stream}:{stream:boolean}) {
     setChosen([]);
     setModels([]);
     setStatus('Discovering chat models…');
-    discoverModels(controller.signal).then(values=>{
+    discoverModels(controller.signal,{actor,workspace}).then(values=>{
       if(controller.signal.aborted)return;
       const options=withLocal(stream,values);
       setModels(options);
@@ -25,7 +25,7 @@ export default function ModelActions({stream}:{stream:boolean}) {
       setStatus('Provider discovery unavailable. Refresh to retry.');
     });
     return ()=>controller.abort();
-  },[stream,revision]);
+  },[stream,revision,actor,workspace]);
   const params=new URLSearchParams();
   for(const id of chosen)params.append('model',id);
   return <section className="dashboard-welcome">

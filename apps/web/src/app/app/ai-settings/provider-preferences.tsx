@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 interface ProviderPreferencesProps {
+  actorId: string;
   workspaceId: string;
 }
 
@@ -37,7 +38,7 @@ interface UsageReceipt {
   estimated_cost_usd: number;
 }
 
-export default function ProviderPreferences({ workspaceId }: ProviderPreferencesProps) {
+export default function ProviderPreferences({ actorId,workspaceId }: ProviderPreferencesProps) {
   const [defaultMode, setDefaultMode] = useState<'free_local' | 'free_cloud' | 'hybrid' | 'paid_authorized'>('free_local');
   const [paidEnabled, setPaidEnabled] = useState(false);
   const [explicitConsent, setExplicitConsent] = useState(false);
@@ -58,6 +59,13 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
   const [policyReady,setPolicyReady] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
 
+  const scopedFetch=useCallback((path:string,options?:RequestInit)=>{
+    const headers=new Headers(options?.headers);
+    headers.set('X-ThinkFrame-Actor',actorId);
+    headers.set('X-ThinkFrame-Workspace',workspaceId);
+    return fetch(path,{...options,headers,cache:'no-store'});
+  },[actorId,workspaceId]);
+
   const loadState = useCallback(async () => {
     setPolicyReady(false);
     setDestination(null);
@@ -65,10 +73,10 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
     setModels([]);setCredentials([]);setReceipts([]);
     try {
       const [polRes, byokRes, usageRes, modelsRes] = await Promise.all([
-        fetch(`${apiBase}/policy`),
-        fetch(`${apiBase}/byok`),
-        fetch(`${apiBase}/usage`),
-        fetch(apiBase + '/models'),
+        scopedFetch(`${apiBase}/policy`),
+        scopedFetch(`${apiBase}/byok`),
+        scopedFetch(`${apiBase}/usage`),
+        scopedFetch(apiBase + '/models'),
       ]);
       if (modelsRes.ok) setModels((await modelsRes.json()).models ?? []);
       if (!polRes.ok || !byokRes.ok || !usageRes.ok || !modelsRes.ok)
@@ -107,7 +115,7 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
     } catch {
       setStatus('Provider settings unavailable.');
     }
-  }, []);
+  }, [scopedFetch]);
 
   useEffect(() => {
     void loadState().finally(()=>setBusy(false));
@@ -129,7 +137,7 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
       return;
     }
     setStatus(null);
-    const res = await fetch(`${apiBase}/policy`, {
+    const res = await scopedFetch(`${apiBase}/policy`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -154,7 +162,7 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
     setStatus(null);
     const secret=apiKey.trim();
     setApiKey('');
-    const res = await fetch(`${apiBase}/byok`, {
+    const res = await scopedFetch(`${apiBase}/byok`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -178,7 +186,7 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
 
   const revokeByok = async (id: string) => {
     setStatus(null);
-    const res = await fetch(`${apiBase}/byok/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const res = await scopedFetch(`${apiBase}/byok/${encodeURIComponent(id)}`, { method: 'DELETE' });
     setStatus(res.ok ? 'BYOK key revoked.' : `Error ${res.status}`);
     if (res.ok) await loadState();
   };
@@ -194,7 +202,7 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
     setAnswer('');
     setStatus(null);
     try {
-      const response = await fetch(apiBase + '/chat', {
+      const response = await scopedFetch(apiBase + '/chat', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ provider_key: model.provider_key, model_id: model.model_id,
           workspace_id: workspaceId, max_tokens:Math.min(256,model.max_output_tokens??256), messages: [{ role: 'user', content: prompt }],

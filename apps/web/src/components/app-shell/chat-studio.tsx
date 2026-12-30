@@ -86,7 +86,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
     const abort = new AbortController();
     setLoading(true);
     setNotice('');
-    void discoverModels(abort.signal).catch(() => {
+    void discoverModels(abort.signal,{actor,workspace}).catch(() => {
         if(!abort.signal.aborted) setNotice('Model discovery failed. Refresh models to retry.');
         return [] as Model[];
       }).then(values => {
@@ -110,7 +110,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
         setLoading(false);
       });
     return () => abort.abort();
-  },[stream,refresh,compare]);
+  },[actor,workspace,stream,refresh,compare]);
 
   useEffect(() => () => controller.current?.abort(),[]);
   useEffect(() => {
@@ -218,12 +218,12 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
             for(let pos=0;pos<bytes.length;pos+=8192) raw+=String.fromCharCode(...bytes.subarray(pos,pos+8192));
             encoded=btoa(raw);
           }
-          const result=await streamLocalChat({workspace_id:workspace,request_id,prompt:message,history:prior,max_output:512,image:encoded},
+          const result=await streamLocalChat({actor_id:actor,workspace_id:workspace,request_id,prompt:message,history:prior,max_output:512,image:encoded},
             abort.signal,answer=>patch(i,{answer}));
           patch(i,{answer:result.result.text,state:'complete',usage:result.result.completion_tokens+' output tokens · Local'});
         } else {
           const response=await fetch('/api/ai/providers/chat',{method:'POST',signal:abort.signal,cache:'no-store',
-            headers:{'Content-Type':'application/json'},body:JSON.stringify({provider_key:model.provider_key,model_id:model.model_id,maximum_cost_usd:model.maximum_cost_usd,workspace_id:workspace,
+            headers:{'Content-Type':'application/json','X-ThinkFrame-Actor':actor,'X-ThinkFrame-Workspace':workspace},body:JSON.stringify({provider_key:model.provider_key,model_id:model.model_id,maximum_cost_usd:model.maximum_cost_usd,workspace_id:workspace,
               request_id,messages,stream:model.provider_key==="local_llama_cpp",max_tokens:Math.min(512,model.max_output_tokens??512),paid_consent:model.maximum_cost_usd!==undefined})});
           const result=response.ok && response.headers.get('content-type')?.startsWith('text/event-stream')
             ? await readGeneration(response,answer=>patch(i,{answer})) : await response.json();

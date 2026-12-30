@@ -15,6 +15,7 @@ export async function POST(request: Request) {
     const supabase = await createSupabaseServerClient();
     const { data: { user }, error } = await supabase.auth.getUser();
     if (error || !user?.email_confirmed_at) return unavailable(401);
+    if(request.headers.get('X-ThinkFrame-Actor')!==user.id)return unavailable(409);
     const { data: { session }, error: sessionError } = await supabase.auth.getSession();
     if (sessionError || session?.user.id !== user.id) return unavailable(401);
 

@@ -7,7 +7,7 @@ type Model = {
   context_length?: number; size_bytes: number; quantization?: string; projectors: number;
 };
 
-export default function LocalCatalog() {
+export default function LocalCatalog({actor}:{actor:string}) {
   const [rows, setRows] = useState<Model[]>([]);
   const [query, setQuery] = useState('');
   const [message, setMessage] = useState('');
@@ -24,7 +24,7 @@ export default function LocalCatalog() {
     setMessage('Reading the local catalog…');
     try {
       const result = await fetch('/api/ai/local-catalog', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json','X-ThinkFrame-Actor':actor },
         body: '{}', cache: 'no-store', signal: controller.signal,
       });
       if (result.status === 403) return setMessage('Your account needs local catalog access.');
