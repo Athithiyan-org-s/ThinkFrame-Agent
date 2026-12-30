@@ -3628,3 +3628,5 @@ AAI-06 · Phase 12 · In Progress — current scoped admission for local and Gem
 AAI-03 · AAI-05 · In Progress — recompute media contract totals and levels before admission and derive per-device overlap and path ceilings for all review clients. Owner validation pending.
 
 AAI-03 · AAI-05 · In Progress — review dependency levels and shared support budgets and align recommendations with the launch concurrency requirement. Owner validation pending.
+
+AAI-02 · AAI-08 · In Progress — expose plan and step accounting, isolate attachments from planning intent and omit partial replies from future context. Owner validation pending.

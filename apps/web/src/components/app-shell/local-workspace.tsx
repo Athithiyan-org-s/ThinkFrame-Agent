@@ -3,6 +3,7 @@
 import ObjectiveIntakePanel from './objective-intake-panel';
 import ProjectLibrary from './project-library';
 import type { ToolAgent, AnswerTool } from '@/lib/local-ai';
+import { LocalActivity } from './local-activity';
 import { ContextReferences } from './context-references';
 import { AnswerGrant, ToolReceipt } from './answer-tool';
 
@@ -68,42 +69,7 @@ function Result({ result }: { result: DirectResult['result'] }) {
       <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
         {result.text}
       </pre>
-      <p>
-        {result.completion_tokens} output tokens · No hosted provider charge
-      </p>
-      {'steps' in result && (
-        <>
-          <h4>Agent activity</h4>
-          {result.structured && (
-            <p>
-              Explicit deliverables supplied the plan. No planning inference was
-              used.
-            </p>
-          )}
-          {result.planning?.interpretation && <details>
-            <summary>Objective interpretation</summary>
-            <ul>{result.planning.interpretation.map((item) => <li key={item.anchor}>
-              {item.intent.replaceAll('_', ' ')} · {item.anchor}
-              {item.task_ids.length ? ' · ' + item.task_ids.join(', ') : ''}
-            </li>)}</ul>
-          </details>}
-          {result.incomplete_tasks && (
-            <p role="status">
-              {result.incomplete_tasks.length} assignments could not be
-              completed.
-            </p>
-          )}
-          {result.steps.map((step) => (
-            <section key={step.task_id ?? step.role}>
-              <h5>{step.role}</h5>
-              <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                {step.text}
-              </pre>
-            </section>
-          ))}
-          <p>Recorded output tokens: {result.total_completion_tokens}</p>
-        </>
-      )}
+      <LocalActivity result={result}/>
     </div>
   );
 }

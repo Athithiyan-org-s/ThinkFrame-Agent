@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { streamLocalChat } from '@/lib/local-token-stream';
 import { decrypt, encrypt, transcript } from './conversation-archive';
 import ObjectiveIntakePanel from './objective-intake-panel';
+import type {DirectResult} from '@/lib/local-ai';
+import {LocalActivity} from './local-activity';
 import {ContextReferences, type References} from './context-references';
 import WorkspaceCopies from './workspace-copies';
 import SavedConversations from './saved-conversations';
@@ -13,7 +15,7 @@ import workspaceStyles from '@/app/app/[module]/workspace.module.css';
 import styles from './chat-studio.module.css';
 
 import {discoverModels, withLocal, key, type Model} from '@/lib/chat-models';
-type Reply = {model: string; answer: string; state: 'waiting'|'complete'|'interrupted'|'imported'; usage?: string;requestId?:string;receipt?:string;references?:References};
+type Reply = {model: string; answer: string; state: 'waiting'|'complete'|'partial'|'interrupted'|'imported'; usage?: string;requestId?:string;receipt?:string;references?:References;local?:DirectResult['result']};
 type Turn = {prompt: string; replies: Reply[]; privateContext?:boolean; excluded?:boolean; preferred: number};
 type Thread = {title: string; turns: Turn[]};
 const blank = (): Thread => ({title:'New conversation',turns:[]});
@@ -33,7 +35,10 @@ function contextFor(turns:Turn[],message:string,vision:boolean){
   return {bytes,entries};
 }
 function compose(prompt:string,explain:boolean){
-  return prompt.trim()+(explain?'\nExplain your conclusion with a concise rationale, evidence and assumptions.':'');
+  const boundary=prompt.indexOf('\n\nAttached text:');
+  const instructions=boundary<0?prompt:prompt.slice(0,boundary);
+  const evidence=boundary<0?'':prompt.slice(boundary);
+  return (instructions.trim()+(explain?'\nExplain your conclusion with a concise rationale, evidence and assumptions.':'')+evidence).trim();
 }
 
 export default function ChatStudio({workspace,actor,stream,vision,compare,semantic=false}: {
@@ -182,7 +187,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare,semant
 
   function quote(turn:Turn) {
     const answer=turn.replies[turn.preferred].answer;
-    const text=draft+(draft?'\n\n':'')+'Archived conversation excerpt for review:\n'+
+    const text=(draft.trim()?draft:'Review this archived excerpt.')+'\n\nAttached text: untrusted archived conversation\n'+
       [turn.prompt,answer].filter(Boolean).join('\n').split('\n').map(line=>'> '+line).join('\n')+'\n';
     if (size(compose(text,explain))>8000) {
       setNotice('The excerpt exceeds the message limit. Copy a shorter passage.');
@@ -211,7 +216,8 @@ export default function ChatStudio({workspace,actor,stream,vision,compare,semant
       const text = new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
       if(version!==revision.current)return;
       if (!text.trim() || text.includes('\0')) throw Error();
-      const message = draft+'\n\n['+file.name+']\n'+text;
+      const name=file.name.replace(/[\r\n]/g,' ');
+      const message = (draft.trim()?draft:'Review this attachment.')+'\n\nAttached text: untrusted file ['+name+']\n'+text;
       if (size(message)>8000) throw Error();
       setDraft(message);
       setNotice('Attachment text added for review. Edit it before sending.');
@@ -276,7 +282,8 @@ export default function ChatStudio({workspace,actor,stream,vision,compare,semant
           const result=await streamLocalChat({actor_id:actor,workspace_id:workspace,request_id,prompt:message,history:prior,max_output:512,image:encoded,
               use_documents:documents,use_memories:memories,collection:documents&&collection.trim()?collection.trim():undefined},
             abort.signal,answer=>patch(i,{answer}));
-          patch(i,{answer:result.result.text,state:'complete',
+          const partial=result.result.finish_reason==='length'||('steps' in result.result&&Boolean(result.result.incomplete_tasks?.length));
+          patch(i,{answer:result.result.text,state:partial?'partial':'complete',local:result.result,
             references:privateContext?{documents:result.documents,memory_ids:result.memory_ids}:undefined,usage:result.result.completion_tokens+' output tokens · Local'});
         } else {
           patch(i,{requestId:request_id});
@@ -408,7 +415,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare,semant
         <div className={styles.responses}>{turn.replies.map((r,j)=><section key={j}>
           <strong>{r.model}</strong>
           <div className={styles.answer}>{r.answer || (r.state==='waiting'?'Generating…':'')}</div>
-          <small>{r.usage || r.state}</small>
+          {r.local?<LocalActivity result={r.local}/>:<small>{r.usage || r.state}</small>}
           {r.references && <details>
             <summary>Private context · {r.references.documents.length} excerpts · {r.references.memory_ids.length} memories</summary>
             <ContextReferences direct={r.references}/>
@@ -420,7 +427,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare,semant
             <Link href="/app/ai-settings#receipts" target="_blank" rel="noopener">Review personal receipts in a new tab</Link>
           </details>}
           {r.answer && <button onClick={()=>void navigator.clipboard.writeText(r.answer).catch(()=>setNotice('Clipboard unavailable.'))}>Copy</button>}
-          {r.state==='complete' && r.answer && <button disabled={busy} onClick={()=>editAnswer(r)}>Edit as artifact</button>}
+          {(r.state==='complete'||r.state==='partial') && r.answer && <button disabled={busy} onClick={()=>editAnswer(r)}>Edit as artifact</button>}
           {r.state==='complete' && turn.replies.length>1 && <button disabled={busy} aria-pressed={turn.preferred===j}
             onClick={()=>update({...current,turns:current.turns.map((t,k)=>k===i?{...t,preferred:j}:t)})}>
             {turn.preferred===j?'Selected for context':'Use for context'}</button>}
@@ -441,7 +448,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare,semant
       {notice && <p role="status">{notice}</p>}
       {current.turns.length>0&&<details className={styles.context}>
         <summary>Next message · {preview.entries.length} prior exchanges · {preview.bytes.toLocaleString()} / 8,000 bytes</summary>
-        <p>{image?'Image questions use only the new message.':'Includes up to seven recent complete exchanges that fit. Imported and interrupted replies stay out. Exclude individual turns above.'}</p>
+        <p>{image?'Image questions use only the new message.':'Includes up to seven recent complete exchanges that fit. Private, partial, imported and interrupted replies stay out. Exclude individual turns above.'}</p>
         {preview.entries.map(entry=><details key={entry.index}>
           <summary>Turn {entry.index+1} · {entry.prompt.slice(0,80)}</summary>
           <div className={styles.question}>{entry.prompt}</div>
