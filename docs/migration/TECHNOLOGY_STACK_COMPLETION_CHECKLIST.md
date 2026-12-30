@@ -3534,3 +3534,5 @@ Phase 20 · S2-05 · In Progress — Native navigation separates productivity, r
 Phase 20 · S2-05 · In Progress — Usage permission gates 30-day UTC aggregates, reported token charts, outstanding liability, account inventory and provider health without exposing caller prompts or keys. Owner validation pending.
 
 Phase 20 · AAI-07 · In Progress — Read active durable jobs and schedules with no payloads, guard cancellation by grant, workspace, kind and attempt fence, and retain worker reconciliation. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — Reject inactive administrator identities and ineligible assignees. Require independent queue read access and fresh review after a grant interruption. Owner validation pending.

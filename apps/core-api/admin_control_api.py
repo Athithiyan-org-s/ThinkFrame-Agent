@@ -115,7 +115,7 @@ async def _require_admin(uid: UUID, permission: str) -> AdminCaller:
             select a.role_key, rp.permission_key
             from private.admin_role_assignments a
             join private.admin_role_permissions rp on rp.role_key = a.role_key
-            where a.user_id = $1
+            where a.user_id = $1 and private.admin_account_active(a.user_id)
               and a.revoked_at is null
               and a.suspended_at is null
               and a.organization_id is null and a.workspace_id is null
@@ -1020,6 +1020,8 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         try:
             async with conn.transaction():
                 await _guard_role_change(conn, actor, body.user_id, "roles.assign", body.role_key)
+                if not await conn.fetchval("select private.admin_account_active($1)",body.user_id):
+                    raise HTTPException(409,"An active, confirmed account is required")
                 if body.role_key == "owner" and (body.organization_id or body.workspace_id):
                     raise HTTPException(422, "Ownership requires platform scope")
                 if body.organization_id and body.workspace_id and not await conn.fetchval(
@@ -1438,13 +1440,14 @@ def install_admin_routes(app: FastAPI, identity) -> None:
 
     @router.get("/training")
     async def list_training_runs(limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
-        await _require_admin(actor, "models.read")
+        await _require_admin(actor, "training.read")
         conn = await _db_conn()
         try:
             rows = await conn.fetch("""
                 select r.id,j.workspace_id,j.state,j.created_at,j.deadline,j.attempt,j.cancel_requested_at,
                   j.finished_at,r.dispatched_at,r.retained_until,r.profile_sha256,r.decision_digest,
                   r.route->>'device' as device, a.approved_at,
+                  private.training_reviewer_active(j.id) as reviewer_active,
                   case when r.retained_until>now() and r.erase_requested_at is null then r.profile->>'model_id' end as model_id,
                   case when r.retained_until>now() and r.erase_requested_at is null then r.profile->>'max_steps' end as max_steps,
                   private.training_execution_allowed(j.id) as approved,
@@ -1496,7 +1499,11 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                         raise HTTPException(409, "Training admission unavailable")
                     if not await conn.fetchval("""
                         insert into private.training_execution_approvals(job_id,decision_digest,reviewer)
-                        values($1,$2,$3) on conflict(job_id) do nothing returning job_id
+                        values($1,$2,$3) on conflict(job_id) do update
+                          set reviewer=excluded.reviewer,approved_at=clock_timestamp(),
+                              decision_digest=excluded.decision_digest
+                          where not private.training_reviewer_active($1)
+                        returning job_id
                     """,job_id,body.decision_digest,caller.user_id):
                         raise HTTPException(409, "Training request already reviewed")
                 else:

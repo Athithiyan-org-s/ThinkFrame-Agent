@@ -57,7 +57,7 @@ const categories: {title:string;tabs:TabKey[]}[]=[
 
 const required: Record<TabKey, string> = {
   overview: 'dashboard.read', users: 'users.read', workspaces: 'workspaces.read',
-  objectives: 'objectives.read', models: 'models.read', training: 'models.read',
+  objectives: 'objectives.read', models: 'models.read', training: 'training.read',
   hardware: 'telemetry.read', infrastructure: 'telemetry.read', workflows: 'workflows.read',
   usage: 'usage.read', features: 'features.read', security: 'audit.read',
   providers: 'providers.read', maintenance: 'maintenance.manage',
@@ -587,8 +587,8 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                 <p>Workspace {String(r.workspace_id)} · {String(r.device)} · Up to {String(r.max_steps)} steps</p>
                 <p>Deadline {String(r.deadline)} · Profile {String(r.profile_sha256)}</p>
                 <p>Decision {String(r.decision_digest)}</p>
-                {r.approved_at ? <p>{r.approved?'Approved':'Approval currently inactive'}</p>:
-                  <button disabled={loading||!trainingEnabled||!r.reviewable} onClick={()=>void decide('approve')}>Approve execution</button>}
+                {r.approved_at && r.reviewer_active ? <p>{r.approved?'Approved':'Approval currently inactive'}</p>:
+                  <button disabled={loading||!trainingEnabled||!r.reviewable} onClick={()=>void decide('approve')}>{r.approved_at?'Renew approval':'Approve execution'}</button>}
                 <button disabled={loading} onClick={()=>void decide('cancel')}>Request cancellation</button>
               </details>;
             })}
