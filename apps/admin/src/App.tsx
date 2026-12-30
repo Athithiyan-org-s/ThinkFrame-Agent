@@ -1,5 +1,6 @@
 import { ProviderLimits } from './ProviderLimits';
 import { WorkloadControls } from './WorkloadControls';
+import { Usage } from './Usage';
 import { Records } from './Records';
 import { Catalog } from './Catalog';
 import { Roles } from './Roles';
@@ -188,7 +189,9 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
       } else if (tab === 'usage') {
         const res = await adminApi.usage(apiBase, token);
         if(stale())return;
-        setRows(res.provider_health);
+        setRows([...res.daily.map(item=>({...item,kind:'receipt'})),
+          ...res.free_accounts.map(item=>({...item,kind:'account'})),
+          ...res.provider_health.map(item=>({...item,kind:'health'}))]);
       } else if (tab === 'features') {
         const res = await adminApi.features(apiBase, token);
         if(stale())return;
@@ -473,6 +476,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
             <Roles base={apiBase} token={token} capabilities={caps} users={rows} refresh={loadActiveTab} />
           )}
 
+          {caps && tab==='usage' && <Usage rows={rows} loading={loading}/>}
           {caps && tab === 'features' && (
             <section className="card">
               <h2>Workload admission</h2>
@@ -596,7 +600,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                 </section>
               ))}
 
-          {caps && !['overview', 'models', 'security', 'maintenance', 'users', 'features', 'providers', 'hardware', 'infrastructure'].includes(tab) && (
+          {caps && !['usage', 'overview', 'models', 'security', 'maintenance', 'users', 'features', 'providers', 'hardware', 'infrastructure'].includes(tab) && (
             <section className="card">
               <h2>{TABS.find((t) => t.key === tab)?.label}</h2>
               {rows.length === 0 ? (

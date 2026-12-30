@@ -2031,3 +2031,5 @@ Phase 20 · S2-05 · In Progress — Core handles key material, rotation retains
 Phase 20 · S2-05 · In Progress — Admin checks live grants and exact maintenance revision before changing drain state, requires audit reason and discards obsolete dashboard reads. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — Native navigation separates productivity, requests and workspace activity. Tauri adds allowlisted Projects, Library, Objectives and Templates destinations. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — Usage permission gates 30-day UTC aggregates, reported token charts, outstanding liability, account inventory and provider health without exposing caller prompts or keys. Owner validation pending.

@@ -1141,9 +1141,22 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         try:
             accounts = await conn.fetch("select id,provider_id,enabled,verified_at,expires_at from public.ai_free_accounts limit 50")
             health = await conn.fetch("select account_id,provider_id,observed_at,last_successful,failures,circuit_until,rate_limit_until from public.ai_provider_account_health limit 50")
+            daily = await conn.fetch("""
+                select (created_at at time zone 'UTC')::date as day,provider_key,
+                    is_paid_execution as paid,settlement_status,count(*) as receipts,
+                    case when settlement_status in ('reported','overrun') then sum(input_tokens) end as input_tokens,
+                    case when settlement_status in ('reported','overrun') then sum(output_tokens) end as output_tokens,
+                    case when settlement_status in ('reported','overrun') then sum(estimated_cost_usd)::text end as estimated_usd,
+                    case when settlement_status in ('reserved','unreported') then sum(reservation_usd)::text end as unresolved_usd
+                from private.provider_usage_receipts
+                where created_at >= (date_trunc('day',now() at time zone 'UTC')-interval '29 days') at time zone 'UTC'
+                  and created_at<=now()
+                group by 1,2,3,4 order by 1 desc,2,3,4
+            """)
         finally:
             await conn.close()
         return {
+            "daily":[dict(r) for r in daily],
             "free_accounts": redact_secrets([dict(r) for r in accounts]),
             "provider_health": [dict(r) for r in health],
         }

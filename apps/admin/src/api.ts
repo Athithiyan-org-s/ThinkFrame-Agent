@@ -234,7 +234,7 @@ export const adminApi = {
       { method: 'POST', body: JSON.stringify(payload) },
     ),
   usage: (base: string, token: string) =>
-    request<{ free_accounts: Array<Record<string, unknown>>; provider_health: Array<Record<string, unknown>> }>(
+    request<{ daily:Array<Record<string,unknown>>; free_accounts: Array<Record<string, unknown>>; provider_health: Array<Record<string, unknown>> }>(
       base,
       token,
       '/v1/admin/usage',
