@@ -13,13 +13,16 @@ export async function GET(request: Request, context: Context) {
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  if (!user) return activityError('Unauthorized', 401);
+  if (!user?.email_confirmed_at) return activityError('Unauthorized', 401);
   const {
     data: { session },
   } = await supabase.auth.getSession();
   if (!session || session.user.id !== user.id)
     return activityError('Unauthorized', 401);
   const { workspaceId } = await context.params;
+  if (request.headers.has('X-ThinkFrame-Actor') &&
+      request.headers.get('X-ThinkFrame-Actor') !== user.id)
+    return activityError('Account changed', 403);
   return readPythonWorkspaceActivity(
     process.env.PYTHON_CORE_URL ?? '',
     session.access_token,

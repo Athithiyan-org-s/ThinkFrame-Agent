@@ -16,5 +16,5 @@ export default async function AppLayout({
   if (!user) redirect('/login');
   if (!user.email_confirmed_at) redirect('/auth/error?reason=unverified');
 
-  return <AppShell capabilities={workspaceCapabilities()} userEmail={user.email || ''}>{children}</AppShell>;
+  return <AppShell key={user.id} actor={user.id} capabilities={workspaceCapabilities()} userEmail={user.email || ''}>{children}</AppShell>;
 }

@@ -2097,3 +2097,5 @@ Phase 20 · S2-05 · In Progress — desktop private data analysis supports grou
 Phase 20 · S2-05 · In Progress — mobile private CSV summaries bind group names, measures and row counts. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — Admin admission and workspace CPU restrictions cover analysis paths across clients. Owner validation pending.
+
+Phase 18 · In Progress — recent activity uses the existing private feed with active workspace and caller checks. Owner validation pending.

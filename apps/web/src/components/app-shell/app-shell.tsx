@@ -20,6 +20,7 @@ import {
   navigationItems,
 } from './routes';
 import { ShellIcon } from './icons';
+import { WorkspaceUpdates } from './workspace-updates';
 import { WorkspaceSelector } from './workspace-selector';
 import { AccountContext, type ThemeMode } from './account-context';
 const sidebarPreferenceKey = 'ai-platform-sidebar-collapsed';
@@ -122,7 +123,7 @@ const commands: Command[] = [
     detail:
       item.availability === 'planned'
         ? item.label + ' · Planned'
-        : item.label + ' · Available',
+        : item.label + (item.availability === 'conditional' ? ' · Access required' : ' · Available'),
     href: item.href,
   })),
   {
@@ -367,7 +368,7 @@ function CommandPalette({
   );
 }
 
-function Notifications({ open, close }: { open: boolean; close: () => void }) {
+function Notifications({ open, close, actor }: { actor: string; open: boolean; close: () => void }) {
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (open) closeButtonRef.current?.focus();
@@ -390,26 +391,19 @@ function Notifications({ open, close }: { open: boolean; close: () => void }) {
           <ShellIcon name="close" />
         </button>
       </div>
-      <div className="notification-empty" role="status">
-        <span className="notification-icon">
-          <ShellIcon name="bell" size={22} />
-        </span>
-        <strong>Notifications aren&apos;t available yet</strong>
-        <p>
-          Notification delivery is not connected. No activity is being tracked
-          or hidden here.
-        </p>
-      </div>
+      <WorkspaceUpdates actor={actor} close={close} />
     </div>
   );
 }
 
 export function AppShell({
+  actor = '',
   capabilities = {},
   children,
   userEmail,
 }: {
   children: ReactNode;
+  actor?: string;
   capabilities?: Record<string,string>;
   userEmail: string;
 }) {
@@ -776,7 +770,7 @@ export function AppShell({
               >
                 <ShellIcon name="bell" />
               </button>
-              <Notifications
+              <Notifications actor={actor}
                 open={notificationsOpen}
                 close={closeNotifications}
               />
