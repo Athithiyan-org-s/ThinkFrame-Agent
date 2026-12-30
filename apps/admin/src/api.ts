@@ -201,14 +201,19 @@ export const adminApi = {
     request<{ workspaces: Array<Record<string, unknown>> }>(base, token, '/v1/admin/workspaces'),
   objectives: (base: string, token: string) =>
     request<{ objectives: Array<Record<string, unknown>> }>(base, token, '/v1/admin/objectives'),
+  cancelJob:(base:string,token:string,row:Record<string,unknown>,reason:string)=>
+    request<{job_id:string;status:'cancelled'|'cancel_requested'}>(base,token,
+      '/v1/admin/jobs/'+encodeURIComponent(String(row.id))+'/cancel',{
+        method:'POST',body:JSON.stringify({workspace_id:row.workspace_id,kind:row.kind,fence:row.fence,reason}),
+      }),
   agents: (base: string, token: string) =>
-    request<{ agents: Array<Record<string, unknown>>; teams: Array<Record<string, unknown>> }>(
+    request<{ jobs:Array<Record<string, unknown>>; agents: Array<Record<string, unknown>>; teams: Array<Record<string, unknown>> }>(
       base,
       token,
       '/v1/admin/agents',
     ),
   workflows: (base: string, token: string) =>
-    request<{ definitions: Array<Record<string, unknown>>; executions: Array<Record<string, unknown>> }>(
+    request<{ jobs:Array<Record<string, unknown>>; schedules:Array<Record<string, unknown>>; definitions: Array<Record<string, unknown>>; executions: Array<Record<string, unknown>> }>(
       base,
       token,
       '/v1/admin/workflows',

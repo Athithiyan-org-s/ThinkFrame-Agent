@@ -152,10 +152,10 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
       } else if (tab === 'objectives') {
         const [objRes, agRes] = await Promise.all([
           adminApi.objectives(apiBase, token),
-          c.permissions.includes('agents.read') ? adminApi.agents(apiBase, token) : { agents: [], teams: [] },
+          c.permissions.includes('agents.read') ? adminApi.agents(apiBase, token) : { agents: [], teams: [], jobs: [] },
         ]);
         if(stale())return;
-        setRows([...objRes.objectives.map(item => ({ ...item, kind: 'objective' })),
+        setRows([...agRes.jobs,...objRes.objectives.map(item => ({ ...item, kind: 'objective' })),
           ...agRes.agents.map(item => ({ ...item, kind: 'agent' })),
           ...agRes.teams.map(item => ({ ...item, kind: 'team' }))]);
       } else if (tab === 'hardware') {
@@ -178,7 +178,8 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
       } else if (tab === 'workflows') {
         const res = await adminApi.workflows(apiBase, token);
         if(stale())return;
-        setRows([...res.definitions, ...res.executions]);
+        setRows([...res.jobs,...res.schedules.map(r=>({...r,kind:'schedule'})),
+          ...res.definitions.map(r=>({...r,kind:'definition'})),...res.executions.map(r=>({...r,kind:'execution'}))]);
       } else if (tab === 'models') {
         const scan = await adminApi.inspectLocalModels(apiBase, token, {
           action: 'scan',
@@ -243,6 +244,20 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
       document.removeEventListener('visibilitychange',refresh);
     };
   }, [tab, loadActiveTab, loading, error, retryRead]);
+
+  const isActiveJob=(r:Record<string,unknown>)=>['agent_run','team_run','workflow_run'].includes(String(r.kind));
+  async function cancelJob(row:Record<string,unknown>){
+    const reason=window.prompt('Request cancellation of '+row.kind+' '+row.id+' in '+row.workspace_id+
+      '? This does not reverse external actions. Enter an audit reason.')?.trim();
+    if(!reason||loading)return;
+    setError(null);setLoading(true);
+    try{
+      const receipt=await adminApi.cancelJob(apiBase,token,row,reason);
+      if(receipt.job_id!==row.id)throw Error();
+      await loadActiveTab();
+    }catch(e){setError(e instanceof AdminApiError?e.message:'Cancellation unconfirmed. Refresh to read current status.');}
+    finally{setLoading(false);}
+  }
 
   async function changeMaintenance(field:'maintenance_mode'|'draining'){
     if(!overview||loading)return;
@@ -579,6 +594,16 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
             })}
           </section>}
 
+          {caps && (tab==='workflows'||(tab==='objectives'&&caps.permissions.includes('agents.read'))) &&
+            <section className="card">
+              <h2>{tab==='workflows'?'Active workflow jobs':'Active agent and team jobs'}</h2>
+              <p>Up to 50 jobs by deadline. Running workers acknowledge cancellation at safe checkpoints.</p>
+              <Records key={tab+'-jobs'} rows={rows.filter(isActiveJob)} loading={loading}
+                action={caps.permissions.includes(tab==='workflows'?'workflows.manage':'agents.cancel')?
+                  row=>row.cancel_requested_at?'Cancellation requested':<button disabled={loading}
+                    type="button" onClick={()=>void cancelJob(row)}>Request cancellation</button>:undefined}/>
+            </section>}
+
           {caps && tab === 'objectives' && caps.permissions.includes('objectives.cancel') &&
             rows.filter(row => row.kind === 'objective' && (row.status === 'active' || Number(row.active_requests) > 0))
               .map(row => (
@@ -603,11 +628,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
           {caps && !['usage', 'overview', 'models', 'security', 'maintenance', 'users', 'features', 'providers', 'hardware', 'infrastructure'].includes(tab) && (
             <section className="card">
               <h2>{TABS.find((t) => t.key === tab)?.label}</h2>
-              {rows.length === 0 ? (
-                <p>No records returned from backend.</p>
-              ) : (
-                <Records key={tab} rows={rows} loading={loading}/>
-              )}
+              <Records key={tab} rows={rows.filter(r=>!isActiveJob(r))} loading={loading}/>
             </section>
           )}
         </main>

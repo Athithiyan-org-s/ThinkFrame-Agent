@@ -349,6 +349,38 @@ def _resource_arguments(body, model_path):
     return ["--threads", str(body.threads), "--threads-batch", str(body.threads)] if body.threads else []
 
 
+class JobCancellation(BaseModel, extra="forbid"):
+    workspace_id: UUID
+    kind: str = Field(pattern="^(agent_run|team_run|workflow_run)$")
+    fence: int = Field(strict=True, ge=0, le=9007199254740991)
+    reason: str = Field(min_length=1, max_length=256)
+
+
+async def _request_job_cancellation(conn, job_id):
+    # Called with the exact authorized job locked. Retain running leases and
+    # let workers reconcile effects rather than manufacturing a terminal result.
+    await conn.execute("""
+        with changed as (
+          update private.durable_jobs set cancel_requested_at=clock_timestamp(),
+            updated_at=clock_timestamp(),
+            state=case when state='queued' then 'cancelled' else state end,
+            finished_at=case when state='queued' then clock_timestamp() else null end,
+            error_code=case when state='queued' then 'CANCELLED' else null end
+          where id=$1 and cancel_requested_at is null and state in ('queued','running')
+          returning durable_jobs as job
+        ) select private.record_job_event(job,'CANCEL_REQUESTED') from changed
+    """, job_id)
+
+
+async def _active_jobs(conn, kinds, limit):
+    return [dict(row) for row in await conn.fetch("""
+        select id,workspace_id,kind,state,fence,attempt,created_at,deadline,
+            heartbeat_at,cancel_requested_at,effect_started_at
+        from private.durable_jobs where kind=any($1::text[]) and state in ('queued','running')
+        order by deadline,id limit $2
+    """, kinds,limit)]
+
+
 class TrainingDecision(BaseModel, extra="forbid"):
     workspace_id: UUID
     decision_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -1092,16 +1124,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                     order by j.id for update of j
                 """, *scope)
                 for job in jobs:
-                    await conn.execute("""
-                        with changed as (
-                          update private.durable_jobs set cancel_requested_at=clock_timestamp(),
-                            updated_at=clock_timestamp(),
-                            state=case when state='queued' then 'cancelled' else state end,
-                            finished_at=case when state='queued' then clock_timestamp() else null end,
-                            error_code=case when state='queued' then 'CANCELLED' else null end
-                          where id=$1 and cancel_requested_at is null returning durable_jobs as job
-                        ) select private.record_job_event(job,'CANCEL_REQUESTED') from changed
-                    """, job["id"])
+                    await _request_job_cancellation(conn, job["id"])
                 status = "cancel_requested" if any(j["state"] == "running" for j in jobs) else "cancelled"
                 await conn.execute(
                     "insert into public.audit_events (actor_user_id, event_type, metadata) values ($1, 'admin.objective_cancel_requested', $2::jsonb)",
@@ -1112,27 +1135,65 @@ def install_admin_routes(app: FastAPI, identity) -> None:
             await conn.close()
         return {"objective_id": str(objective_id), "status": status}
 
+    @router.post("/jobs/{job_id}/cancel")
+    async def cancel_active_job(job_id: UUID, body: JobCancellation, actor: UUID = Depends(identity)):
+        permission = "workflows.manage" if body.kind == "workflow_run" else "agents.cancel"
+        await _require_admin(actor, permission)
+        if not body.reason.strip():
+            raise HTTPException(422, "An audit reason is required")
+        conn = await _db_conn()
+        try:
+            async with conn.transaction():
+                state = await conn.fetchval("""
+                    select state from private.durable_jobs
+                    where id=$1 and workspace_id=$2 and kind=$3 and fence=$4
+                      and state in ('queued','running') and cancel_requested_at is null
+                      and exists(select from private.admin_role_assignments a
+                        join private.admin_role_permissions p using(role_key)
+                        where a.user_id=$5 and p.permission_key=$6 and a.organization_id is null
+                          and a.workspace_id is null and a.revoked_at is null and a.suspended_at is null)
+                    for update
+                """,job_id,body.workspace_id,body.kind,body.fence,actor,permission)
+                if not state:
+                    raise HTTPException(409,"Job or permission changed. Refresh before retrying.")
+                await _request_job_cancellation(conn,job_id)
+                await conn.execute("""
+                    insert into public.audit_events(actor_user_id,workspace_id,event_type,metadata)
+                    values ($1,$2,'admin.job_cancellation_requested',$3::jsonb)
+                """,actor,body.workspace_id,json.dumps({"job_id":str(job_id),"kind":body.kind,
+                    "fence":body.fence,"reason":redact_secrets(body.reason.strip())}))
+                return {"job_id":job_id,"status":"cancelled" if state=="queued" else "cancel_requested"}
+        finally:
+            await conn.close()
+
     @router.get("/agents")
     async def list_agents(limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
         await _require_admin(actor, "agents.read")
         conn = await _db_conn()
         try:
+            jobs = await _active_jobs(conn, ["agent_run","team_run"],limit)
             agents = await conn.fetch("select id,workspace_id,plan_id,role,budget_tokens,budget_vram_mb,created_at from private.aai_agent_identities order by created_at desc limit $1", limit)
             teams = await conn.fetch("select id,workspace_id,total_step_limit,allow_parallel,state,created_at,expires_at from private.agent_teams order by created_at desc limit $1", limit)
         finally:
             await conn.close()
-        return {"agents": [dict(r) for r in agents], "teams": [dict(r) for r in teams]}
+        return {"jobs":jobs,"agents": [dict(r) for r in agents], "teams": [dict(r) for r in teams]}
 
     @router.get("/workflows")
     async def list_workflows(limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
         await _require_admin(actor, "workflows.read")
         conn = await _db_conn()
         try:
+            jobs = await _active_jobs(conn, ["workflow_run"],limit)
+            schedules = await conn.fetch("""
+                select id,workspace_id,trigger_kind,interval_minutes,max_runs,runs_created,
+                  state,revision,next_at,last_outcome,created_at from private.workflow_schedules
+                order by (state='active') desc,created_at desc limit $1
+            """,limit)
             defs = await conn.fetch("select id,workspace_id,trigger_type,schedule_frequency,created_at from private.workflow_definitions order by created_at desc limit $1", limit)
             execs = await conn.fetch("select id,workspace_id,workflow_id,status,current_step,total_steps,attempt,created_at from private.workflow_executions order by created_at desc limit $1", limit)
         finally:
             await conn.close()
-        return {"definitions": [dict(r) for r in defs], "executions": [dict(r) for r in execs]}
+        return {"jobs":jobs,"schedules":[dict(r) for r in schedules],"definitions": [dict(r) for r in defs], "executions": [dict(r) for r in execs]}
 
     @router.get("/usage")
     async def get_usage(actor: UUID = Depends(identity)):
@@ -1439,16 +1500,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                     """,job_id,body.decision_digest,caller.user_id):
                         raise HTTPException(409, "Training request already reviewed")
                 else:
-                    await conn.execute("""
-                        with changed as (
-                          update private.durable_jobs set cancel_requested_at=clock_timestamp(),
-                            updated_at=clock_timestamp(),
-                            state=case when state='queued' then 'cancelled' else state end,
-                            finished_at=case when state='queued' then clock_timestamp() else null end,
-                            error_code=case when state='queued' then 'CANCELLED' else null end
-                          where id=$1 returning durable_jobs as job
-                        ) select private.record_job_event(job,'CANCEL_REQUESTED') from changed
-                    """,job_id)
+                    await _request_job_cancellation(conn, job_id)
                 await conn.execute("""
                     insert into public.audit_events(actor_user_id,workspace_id,event_type,metadata)
                     values($1,$2,'admin.training_decision',$3::jsonb)

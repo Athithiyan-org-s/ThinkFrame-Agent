@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 
 function display(value:unknown):string {
   if(value==null) return '—';
@@ -6,7 +6,7 @@ function display(value:unknown):string {
   return String(value);
 }
 
-export function Records({rows,loading}:{rows:Record<string,unknown>[];loading:boolean}){
+export function Records({rows,loading,action}:{rows:Record<string,unknown>[];loading:boolean;action?:(row:Record<string,unknown>)=>ReactNode}){
   const [query,setQuery]=useState('');
   const [field,setField]=useState('');
   const [sort,setSort]=useState('');
@@ -30,10 +30,12 @@ export function Records({rows,loading}:{rows:Record<string,unknown>[];loading:bo
     </div>
     {!filtered.length?<p>No matching records. Try another column or search term.</p>:
       <div className="table-wrap" tabIndex={0}><table><thead><tr>
+        {action&&<th scope="col">Action</th>}
         {fields.map(f=><th key={f} scope="col" aria-sort={sort!==f?'none':descending?'descending':'ascending'}>
           <button onClick={()=>{setDescending(sort===f&&!descending);setSort(f);setPage(0);}}>{f.replaceAll('_',' ')} {sort===f?(descending?'↓':'↑'):''}</button>
         </th>)}
       </tr></thead><tbody>{filtered.slice(start,start+20).map((row,i)=><tr key={i}>
+        {action&&<td>{action(row)}</td>}
         {fields.map(f=><td key={f}>{display(row[f])}</td>)}
       </tr>)}</tbody></table></div>}
   </>;

@@ -2033,3 +2033,5 @@ Phase 20 · S2-05 · In Progress — Admin checks live grants and exact maintena
 Phase 20 · S2-05 · In Progress — Native navigation separates productivity, requests and workspace activity. Tauri adds allowlisted Projects, Library, Objectives and Templates destinations. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — Usage permission gates 30-day UTC aggregates, reported token charts, outstanding liability, account inventory and provider health without exposing caller prompts or keys. Owner validation pending.
+
+Phase 20 · AAI-07 · In Progress — Read active durable jobs and schedules with no payloads, guard cancellation by grant, workspace, kind and attempt fence, and retain worker reconciliation. Owner validation pending.
