@@ -19,6 +19,9 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
+data class CopyItem(val id:String,val created:String,val size:Int)
+data class CopyIndex(val actor:String,val enabled:Boolean,val entries:List<CopyItem>,val encrypted:ByteArray?=null)
+
 private const val limit=4*1024*1024
 private val header="ThinkFrame private conversation v1\n".encodeToByteArray()
 private data class FileTurn(val prompt:String,val answer:String?,val model:String)
@@ -133,6 +136,8 @@ fun ConversationFiles(api:NativeApi,workspace:String,entries:List<IndexEntry>,en
     val resolver=LocalContext.current.contentResolver
     var password by remember{mutableStateOf("")}
     var repeat by remember{mutableStateOf("")}
+    var copies by remember{mutableStateOf<CopyIndex?>(null)}
+    var deleting by remember{mutableStateOf<CopyItem?>(null)}
     var selected by remember{mutableStateOf<IndexEntry?>(null)}
     var result by remember{mutableStateOf<OpenedConversation?>(null)}
     var encrypted by remember{mutableStateOf<Pair<String,ByteArray>?>(null)}
@@ -151,7 +156,7 @@ fun ConversationFiles(api:NativeApi,workspace:String,entries:List<IndexEntry>,en
             try{withTimeout(60000){action()}}
             catch(e:TimeoutCancellationException){notice="Operation timed out."}
             catch(e:CancellationException){throw e}
-            catch(_:Exception){notice="Check file, passphrase, account, draft size and settled history."}
+            catch(_:Exception){notice="Check passphrase, account, size and settled history. Refresh copies before retrying."}
             finally{password="";repeat="";busy=false}
         }
     }
@@ -180,11 +185,44 @@ fun ConversationFiles(api:NativeApi,workspace:String,entries:List<IndexEntry>,en
             result=text;index=0;notice="Imported text is unverified. Review excerpts before sending."
         }
     }
-    OutlinedButton({show=!show;result=null;excerpt="";password="";repeat="";notice=""},enabled=ready){
+    OutlinedButton({show=!show;copies=null;result=null;excerpt="";password="";repeat="";notice=""},enabled=ready){
         Text(if(show)"Close encrypted files" else "Encrypted conversation files")
     }
     if(!show)return
     Text("Use a unique passphrase of 16–256 characters. Keep it separately. ThinkFrame cannot recover it.")
+    Button({run{
+        copies=null
+        val actor=api.approvalIdentity()
+        copies=api.chatCopies(workspace,actor,"list")
+        notice=""
+    }},enabled=ready){Text("Refresh private workspace copies")}
+    copies?.let{list->
+        Text("${list.entries.size}/20 encrypted copies · 1 MiB each. "+if(list.enabled)"Keep your passphrase separately." else "New saves disabled.")
+        list.entries.forEach{item->
+            Text("${item.created} · ${item.size} bytes")
+            TextButton({run{
+                result=null;excerpt=""
+                val secret=password
+                val receipt=api.chatCopies(workspace,list.actor,"read",item.id)
+                val decoded=withContext(Dispatchers.Default){
+                    openFile(requireNotNull(receipt.encrypted),secret,list.actor,workspace)
+                }
+                require(api.approvalIdentity()==list.actor)
+                copies=receipt.copy(encrypted=null)
+                result=decoded;index=0;notice="Unverified text. Review before sending."
+            }},enabled=ready && password.trim().length>=16){Text("Open with passphrase")}
+            TextButton({deleting=item},enabled=ready){Text("Delete workspace copy")}
+        }
+        deleting?.let{item->
+            AlertDialog(onDismissRequest={deleting=null},title={Text("Permanently delete this encrypted copy?")},
+                text={Text(item.created+" · Device files will remain.")},
+                confirmButton={TextButton({deleting=null;run{
+                    copies=api.chatCopies(workspace,list.actor,"delete",item.id)
+                    notice="Workspace copy deleted."
+                }},enabled=ready){Text("Delete")}},
+                dismissButton={TextButton({deleting=null}){Text("Cancel")}})
+        }
+    }
     OutlinedTextField(password,{if(it.length<=256)password=it},label={Text("Passphrase")},enabled=ready,
         visualTransformation=PasswordVisualTransformation(),singleLine=true)
     Button({result=null;excerpt="";open.launch(arrayOf("*/*"))},enabled=ready&&password.trim().length>=16){
@@ -208,8 +246,20 @@ fun ConversationFiles(api:NativeApi,workspace:String,entries:List<IndexEntry>,en
                     try{save.launch("thinkframe-conversation.tfc");notice=""}
                     catch(e:Exception){encrypted=null;throw e}
                 }
-            },enabled=ready){Text("Save")}},
-            dismissButton={TextButton({selected=null}){Text("Cancel")}})
+            },enabled=ready){Text("Save to device")}},
+            dismissButton={
+                val list=copies
+                if(list!=null && list.actor==row.actor && list.enabled && list.entries.size<20){
+                    TextButton({selected=null;run{
+                        val secret=password
+                        val bytes=withContext(Dispatchers.IO){exportFile(api,workspace,row,secret)}
+                        require(bytes.size<=1048576 && api.approvalIdentity()==list.actor)
+                        copies=api.chatCopies(workspace,list.actor,"save",UUID.randomUUID().toString(),bytes)
+                        notice="Encrypted workspace copy saved."
+                    }},enabled=ready){Text("Save encrypted to workspace")}
+                }
+                TextButton({selected=null}){Text("Cancel")}
+            })
     }
     Text(notice)
     result?.let{data->

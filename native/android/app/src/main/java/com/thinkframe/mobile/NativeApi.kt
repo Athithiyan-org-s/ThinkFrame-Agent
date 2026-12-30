@@ -276,7 +276,9 @@ class NativeApi(context: Context) {
             remaining()
             if (body != null) {
                 connection.doOutput = true
-                val bytes = body.toString().encodeToByteArray()
+                val json = body.toString()
+                // Keep standard base64 within the copy endpoint's encoded byte ceiling.
+                val bytes = (if (url.path=="/v1/chat/copies") json.replace("\\/","/") else json).encodeToByteArray()
                 connection.setRequestProperty("Content-Type", "application/json")
                 connection.setFixedLengthStreamingMode(bytes.size)
                 connection.outputStream.use { it.write(bytes) }
@@ -833,6 +835,40 @@ class NativeApi(context: Context) {
             if(row.isNull("title")) "" else row.getString("title"),row.getString("preview"),
             row.getBoolean("pinned"),row.getBoolean("archived"),row.getBoolean("objective"))
     }
+
+    suspend fun chatCopies(workspace:String,actor:String,action:String,id:String?=null,bytes:ByteArray?=null):CopyIndex =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                require(action in setOf("list","read","save","delete") && (action=="list")== (id==null))
+                require((action=="save")== (bytes!=null))
+                val body=JSONObject().put("workspace_id",workspace).put("actor_id",actor)
+                    .put("action",action).put("confirm",action=="save" || action=="delete")
+                if(id!=null)body.put("id",id)
+                if(bytes!=null){
+                    require(bytes.size in 80..1048576)
+                    body.put("ciphertext",android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP))
+                }
+                val receipt=JSONObject(contextPost("/v1/chat/copies",access(),body))
+                require(receipt.getString("actor_id")==actor && receipt.getString("workspace_id")==workspace &&
+                    receipt.getString("action")==action && (if(id==null)receipt.isNull("id") else receipt.getString("id")==id))
+                val rows=receipt.getJSONArray("copies")
+                require(rows.length()<=20)
+                val entries=List(rows.length()){i->
+                    val row=rows.getJSONObject(i)
+                    CopyItem(UUID.fromString(row.getString("id")).toString(),row.getString("created_at"),
+                        row.getInt("bytes").also{require(it in 80..1048576)})
+                }
+                require(entries.distinctBy{it.id}.size==entries.size)
+                val item=entries.find{it.id==id}
+                val encrypted=if(action=="read"){
+                    android.util.Base64.decode(receipt.getString("ciphertext"),android.util.Base64.NO_WRAP)
+                        .also{require(it.size==item?.size)}
+                }else null
+                if(action=="save")require(item!=null && item.size==bytes?.size)
+                if(action=="delete")require(item==null)
+                CopyIndex(actor,receipt.get("enabled") as Boolean,entries,encrypted)
+            }
+        }
 
     suspend fun searchIndex(workspace:String,query:String,archived:Boolean):List<IndexEntry> = withContext(Dispatchers.IO) {
         mutex.withLock {

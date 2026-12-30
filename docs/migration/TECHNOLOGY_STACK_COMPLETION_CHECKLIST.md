@@ -3562,3 +3562,5 @@ Phase 07 · In Progress — explicit model IDs must match the active endpoint, w
 Phase 06 · In Progress — correct the discovery guard to inspect each tariff key before price lookup. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — paged flag history and privileged state restoration preserve other settings, check the current version and record provenance. Owner validation pending.
+
+Phase 18 · In Progress — authenticated Android copy browsing, decryption, consented saves from settled history, deletion and manual reference selection reuse the conversation archive. Owner validation pending.

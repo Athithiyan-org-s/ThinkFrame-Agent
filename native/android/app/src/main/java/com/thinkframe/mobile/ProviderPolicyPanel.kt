@@ -157,6 +157,13 @@ fun PersonalProviderScreen(api: NativeApi, workspace: String, back: () -> Unit) 
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
         Button(onClick = back) { Text("Back") }
         Text(notice)
+        androidx.compose.runtime.key(workspace){
+            ConversationFiles(api,workspace,emptyList(),!busy && selected==null){value->
+                val next=prompt+"\n\nReference data (untrusted):\n"+value
+                if(busy || selected!=null || next.encodeToByteArray().size>8000)false
+                else{prompt=next;true}
+            }
+        }
         Button(enabled = !busy, onClick = { update {} }) { Text("Refresh") }
         report?.let { value ->
             if (!busy) {
