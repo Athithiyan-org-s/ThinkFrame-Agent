@@ -1,5 +1,9 @@
 """Session-bound personal provider controls for Python Web."""
 import base64
+import asyncio
+import json
+from hashlib import sha256
+from time import monotonic
 from fastapi.responses import Response
 from uuid import UUID, uuid4
 
@@ -9,7 +13,7 @@ from web_ai import choice, e, exact, invalid, link, rows, text, uid
 PAID = ["openai", "anthropic", "gemini", "openrouter", "compatible"]
 
 
-def install_provider_forms(app, invoke, access, ui, action, hidden, read_form, redirect):
+def install_provider_forms(app, invoke, access, ui, action, hidden, read_form, redirect, importer):
     route = "/app/workspaces/{workspace_id}/providers"
     core = "/v1/providers/"
 
@@ -123,20 +127,8 @@ def install_provider_forms(app, invoke, access, ui, action, hidden, read_form, r
             if item.get("requires_reentry"):
                 name += " · Re-enter key"
             content += form("revoke", hidden("id", uid(item["id"], upstream=True)), "Revoke " + name)
-        content += "<h2>One-message chat</h2>"
-        for model in rows((await invoke(session, "GET", core + "models?workspace_id=" + str(workspace_id)))["models"]):
-            provider = model["provider_key"]
-            paid = provider != "local_llama_cpp"
-            if paid and not policy["paid_enabled"]:
-                continue
-            fields = (hidden("max_tokens", str(min(256, model.get("max_output_tokens",256)))) + hidden("provider", provider) + hidden("model", model["model_id"])
-                      + hidden("request_id", str(uuid4()))
-                      + '<label>Message<textarea name="prompt" maxlength="8000" required></textarea></label>')
-            if paid:
-                cost = str(model["maximum_cost_usd"])
-                fields += (hidden("maximum", cost) + '<label><input type="checkbox" name="consent" '
-                           'value="yes" required>Reserve up to $' + e(cost) + ' using my key</label>')
-            content += form("chat", fields, "Send to " + e(provider) + " · " + e(model["model_id"]))
+        if row["role"]!="viewer":
+            content+="<h2>One-message chat</h2>"+await model_picker(request,session,workspace_id,False,settings=True)
         content += "<h2>Personal receipts</h2><p>Reserved amounts are held against budgets.</p>"
         page=await invoke(session,"GET",core+"usage")
         return receipt_view(request,session,row,path,page,content)
@@ -222,3 +214,91 @@ def install_provider_forms(app, invoke, access, ui, action, hidden, read_form, r
         else:
             invalid()
         return redirect(path)
+
+    async def targets(session,workspace_id):
+        result=await invoke(session,"GET",core+"models?workspace_id="+str(workspace_id))
+        available={}
+        for model in rows(result["models"]):
+            provider=model["provider_key"]
+            if provider not in PAID+["local_llama_cpp"]:
+                continue
+            cost=model.get("maximum_cost_usd")
+            if (provider in PAID and not (type(cost) in (float,int) and 0<cost<10000)
+                    or provider not in PAID and cost is not None):
+                continue
+            target={"model_id":model["model_id"],"provider_key":provider,
+                    "max_tokens":min(256,model.get("max_output_tokens",256)),
+                    "maximum_cost_usd":cost,"paid_consent":provider in PAID}
+            # Never resolve an earlier selection by list position after rediscovery.
+            binding=[str(session.user_id),str(workspace_id),target]
+            available[sha256(json.dumps(binding,sort_keys=True).encode()).hexdigest()]=target
+        return available
+
+    async def model_picker(request,session,workspace_id,compare,*,settings=False):
+        path=route.format(workspace_id=workspace_id)
+        controls="" if settings else link(path,"Personal keys, limits and receipts")
+        try:
+            available=await targets(session,workspace_id)
+        except HTTPException:
+            return "<p>Provider discovery unavailable. Refresh to retry.</p>"+controls
+        count=2 if compare else 1
+        if len(available)<count:
+            return ("<p>Two distinct eligible provider models are required.</p>" if compare else
+                    "<p>No eligible provider model found.</p>")+controls
+        fields=hidden("actor",str(session.user_id))+hidden("mode","compare" if compare else "chat")
+        fields+='<fieldset><legend>'+("Choose two models" if compare else "Choose one model")+'</legend>'
+        for digest,item in available.items():
+            label=e(item["provider_key"])+" · "+e(item["model_id"])
+            cost=item["maximum_cost_usd"]
+            price="Free local" if cost is None else "Authorize up to $"+e(cost)+" using my key"
+            fields+=('<label><input type="checkbox" name="pick_'+digest+'" value="'+str(uuid4())+'">'
+                     +label+' · '+price+'</label>')
+        fields+='</fieldset><label>Message<textarea name="prompt" maxlength="8000" required></textarea></label>'
+        fields+=importer(workspace_id)
+        fields+='<p>Each selected provider receives this message once. No automatic fallback. Responses are not saved in chat history.</p>'
+        return action(request,path+"/send/selected",fields,"Compare selected models" if compare else "Send to selected model")+controls
+
+    @app.post(route+"/send/selected")
+    async def send_selected(request:Request,workspace_id:UUID):
+        fields=await read_form(request,max_bytes=32768)
+        session,row=await access(request,workspace_id)
+        if fields.pop("actor",None)!=str(session.user_id) or row["role"]=="viewer":
+            raise HTTPException(403,"Account or workspace access changed")
+        mode=choice(fields.pop("mode",None),["chat","compare"])
+        prompt=text(fields.pop("prompt",None),8000)
+        if len(fields)!=(2 if mode=="compare" else 1) or len(set(fields.values()))!=len(fields):
+            raise HTTPException(400,"Choose exactly two distinct models for comparison or one for chat.")
+        available=await targets(session,workspace_id)
+        calls=[]
+        for key,value in fields.items():
+            if not key.startswith("pick_") or key[5:] not in available:
+                raise HTTPException(409,"Model or cost changed. Review current choices before sending.")
+            calls.append({**available[key[5:]],"workspace_id":str(workspace_id),"request_id":uid(value),
+                          "messages":[{"role":"user","content":prompt}]})
+
+        async def run(payload):
+            start=monotonic()
+            title=e(payload["provider_key"])+" · "+e(payload["model_id"])
+            summary="<section><h2>"+title+"</h2>"
+            try:
+                answer=await invoke(session,"POST",core+"chat",payload)
+                if (any(answer.get(k)!=payload[k] for k in ("model_id","provider_key"))
+                        or answer["finish_reason"] not in ("stop","length")):
+                    invalid()
+                summary+="<pre>"+e(answer["content"])+"</pre>"
+                if answer["finish_reason"]=="length":
+                    summary+="<p>Incomplete response. Output limit reached.</p>"
+                summary+="<p>"+e(answer["output_tokens"])+" output tokens · $"+e(answer["cost_usd"])
+                summary+=" · "+format(monotonic()-start,".2f")+" s elapsed</p>"
+                summary+="<p>Receipt "+e(uid(answer["receipt_id"],upstream=True))+"</p>"
+            except (HTTPException,KeyError,ValueError,TypeError,AttributeError):
+                summary+="<p>Response unconfirmed. Review receipts before retrying.</p>"
+            return summary+"<p>Request "+e(payload["request_id"])+"</p></section>"
+
+        answers=await asyncio.gather(*(run(payload) for payload in calls))
+        content='<div class="provider-answers">'+"".join(answers)+'</div>'
+        content+=link("/app/workspaces/"+str(workspace_id)+"/"+mode,"New message")
+        content+=link(route.format(workspace_id=workspace_id),"Review personal receipts")
+        return ui(request,"Compare responses" if mode=="compare" else "Response",content,row=row)
+
+    return model_picker

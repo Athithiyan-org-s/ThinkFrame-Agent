@@ -2145,3 +2145,5 @@ Phase 19 · S2-05 · In Progress — Owner-scoped receipt keysets, workspace red
 Phase 13 · AAI-03–07 · In Progress — Validate grouped instructions and dependency edges, exact tool and media inputs, approved synthesis and aggregate hosted and local ceilings across review boundaries. Owner validation pending.
 
 Phase 09 · S2-05 · In Progress — Stop either response independently, show observed first text and elapsed time, exclude image-derived replies from automatic follow-ups. Owner validation pending.
+
+Phase 08–09 · AAI-08 · In Progress — Reuse workspace provider discovery and local streams, bind per-model paid selections to reviewed ceilings, expose independent results, receipt references and measured local step usage. Owner validation pending.

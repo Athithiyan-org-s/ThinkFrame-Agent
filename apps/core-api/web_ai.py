@@ -403,9 +403,17 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
     async def chat(request: Request, workspace_id: UUID):
         session, row = await access(request, workspace_id)
         if not offline_available():
+            content=""
+            if row["role"]!="viewer":
+                if enabled("THINKFRAME_LOCAL_INFERENCE_ENABLED"):
+                    content+=live_chat(request,workspace_id,session)
+                    content+=link(workspace_path(workspace_id,"local-ai"),"Local context and team options")
+                content+="<h2>Provider chat</h2>"+await model_picker(request,session,workspace_id,False)
+            else:
+                content+="<p>Workspace execution requires a contributing role.</p>"
             if gemini_chat_enabled():
-                return redirect(workspace_path(workspace_id, 'gemini-chat'))
-            return offline_notice(request, 'Chat', row)
+                content+=link(workspace_path(workspace_id,"gemini-chat"),"Gemini chat and history")
+            return ui(request,"Chat",content,row=row)
         workspace = str(workspace_id)
         path = workspace_path(workspace, 'chat')
         threads = rows(await invoke(session, 'GET', query('/v1/offline/threads', workspace_id=workspace), array=True))
@@ -457,9 +465,11 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
     async def compare(request: Request, workspace_id: UUID):
         session, row = await access(request, workspace_id)
         if not offline_available():
+            content=(await model_picker(request,session,workspace_id,True) if row["role"]!="viewer"
+                     else "<p>Workspace execution requires a contributing role.</p>")
             if gemini_chat_enabled():
-                return redirect(workspace_path(workspace_id, 'gemini-compare'))
-            return offline_notice(request, 'Compare', row)
+                content+=link(workspace_path(workspace_id,"gemini-compare"),"Gemini comparison and history")
+            return ui(request,"Compare",content,row=row)
         workspace = str(workspace_id)
         runs = rows(await invoke(session, 'GET', query('/v1/offline/runs', workspace_id=workspace), array=True), 50)
         content = '<p>Compare synthetic models only; no hosted inference.</p>' + action(request, workspace_path(workspace, 'compare'), hidden('id', str(uuid4())) + select('First model', 'first', MODELS, MODELS[0]) + select('Second model', 'second', MODELS, MODELS[1]) + select('Third model (optional)', 'third', ('none', *MODELS)) + area('Prompt', 'prompt', 4000), 'Compare models')
@@ -895,8 +905,13 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
     @app.get('/app/models')
     async def models(request: Request):
         session = await auth.current(request)
+        memberships=await visible(session)
+        discovery="<h2>Workspace models</h2>"+listing([
+            e(row["workspaces"]["name"])+" · "+link(workspace_path(workspace,"chat"),"Discover and chat")
+            +" · "+link(workspace_path(workspace,"compare"),"Compare") for workspace,row in memberships.items()
+        ]) if memberships else link("/app/workspaces","Select a workspace")
         if not catalog_enabled():
-            return ui(request, 'Models', '<p>Google Gemini is the single configured hosted provider. No live inference is enabled.</p>' + link('/app/ai-settings', 'Manage Gemini connection'))
+            return ui(request,"Models",discovery)
         values = dict(request.query_params)
         if len(values) != len(request.query_params.multi_items()) or set(values) - {'provider', 'search', 'offset', 'candidates_only', 'input_modality', 'output_modality'}:
             invalid()
@@ -916,7 +931,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         # Search controls submit GET only. No secret values or inference paths.
         controls = select('Provider', 'provider', PROVIDERS, provider) + '<label>Search models<input name="search" maxlength="160" value="' + e(search) + '"></label>' + select('Free candidates only', 'candidates_only', ('true', 'false'), candidates)
         controls += select('Input capability', 'input_modality', ('any', *MODALITIES), values.get('input_modality', 'any')) + select('Output capability', 'output_modality', ('any', *MODALITIES), values.get('output_modality', 'any'))
-        content = '<p>Legacy read-only catalog. Zero price is not verification; inference is disabled.</p><form class="web-form" method="get" action="/app/models">' + controls + '<button class="button primary">Search catalog</button></form>'
+        content = discovery+'<p>Legacy read-only catalog. Zero price is not verification; inference is disabled.</p><form class="web-form" method="get" action="/app/models">' + controls + '<button class="button primary">Search catalog</button></form>'
         entries = []
         for item in rows(result.get('models'), 25):
             if item.get('providerId') != provider:
@@ -1054,7 +1069,7 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
     install_entitlements(app,invoke=invoke,access=access,ui=ui,action=action,hidden=hidden,
                          read_form=read_form,redirect=redirect)
     from web_providers import install_provider_forms
-    install_provider_forms(app, invoke, access, ui, action, hidden, read_form, redirect)
+    model_picker=install_provider_forms(app, invoke, access, ui, action, hidden, read_form, redirect, importer)
     from web_training import install_training_forms
     install_training_forms(app,invoke=invoke,access=access,ui=ui,action=action,hidden=hidden,read_form=read_form)
     from web_knowledge_lifecycle import install_knowledge_lifecycle_forms
@@ -1957,19 +1972,28 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
             content+='<p role="status">No team execution mode is enabled.</p>'
         return ui(request,'Agent teams',content,row=row)
 
+    def live_chat(request,workspace_id,session):
+        content=""
+        if invoke_local_stream is not None and not offline_available():
+            path=workspace_path(workspace_id,'local-ai/stream')
+            content += '<section data-local-token-stream="'+e(str(workspace_id))+'"><h2>Live local chat</h2><p>Text only. Messages are not saved in history. Cancel ends the connection, and incomplete output is discarded.</p>'
+            inputs=hidden("actor",str(session.user_id))+hidden("request_id",str(uuid4()))
+            inputs+=area("Message","prompt",8000)+importer(workspace_id)
+            inputs+=input_box("Final output token limit","max_tokens",256,kind="number",min_value=1,max_value=512)
+            inputs+='<label><input type="checkbox" name="adaptive" value="yes" checked>Allow local planning and specialists for complex messages (up to 768 additional output tokens)</label>'
+            content+=action(request,path,inputs,"Start live response")
+            content += '<p data-local-status role="status">Ready.</p><pre data-local-output></pre><button type="button" data-local-cancel disabled>Cancel streaming</button><noscript>Live output requires JavaScript; open Local AI for a standard request.</noscript></section>'
+        return content
+
     @app.get('/app/workspaces/{workspace_id}/local-ai')
     async def local_ai(request: Request, workspace_id: UUID):
-        _, row = await access(request, workspace_id)
+        session, row = await access(request, workspace_id)
         content = '<p role="status">Local inference is not enabled.</p>'
         if enabled('THINKFRAME_LOCAL_INFERENCE_ENABLED'):
             content = '<p>Uses the configured local model only. Nothing is sent to a hosted provider by this operation.</p>'
             if row['role'] != 'viewer':
                 content += route_controls(request,workspace_id)+direct_local_form(request,workspace_id)
-                if invoke_local_stream is not None and not offline_available():
-                    path=workspace_path(workspace_id,'local-ai/stream')
-                    content += '<section data-local-token-stream="'+e(str(workspace_id))+'"><h2>Live local chat</h2><p>Direct text-only generation; not saved. Cancel ends the connection, and incomplete output is discarded.</p>'
-                    content += action(request,path,hidden('request_id',str(uuid4()))+area('Message','prompt',8000)+input_box('Output token limit','max_tokens',256,kind='number',min_value=1,max_value=512),'Start live response')
-                    content += '<p data-local-status role="status">Ready.</p><pre data-local-output></pre><button type="button" data-local-cancel disabled>Cancel streaming</button><noscript>Live output requires JavaScript; use the ordinary local model form above instead.</noscript></section>'
+                content+=live_chat(request,workspace_id,session)
         if durable_local_available():
             content += '<p>'+link(workspace_path(workspace_id,'local-runs'),'Open saved local AI and team runs')+'</p>'
         return ui(request,'Local AI',content,row=row)
@@ -1981,11 +2005,12 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         if request.query_params:
             invalid()
         values=await read_form(request,max_bytes=32*1024)
-        exact(values,'request_id','prompt','max_tokens')
+        adaptive=choice(values.pop('adaptive','no'),('yes','no'))=='yes'
+        exact(values,'actor','request_id','prompt','max_tokens')
         session,row=await access(request,workspace_id)
-        if row['role']=='viewer':
+        if values['actor']!=str(session.user_id) or row['role']=='viewer':
             raise HTTPException(403,'Local inference not permitted')
-        return await invoke_local_stream(request,session,{'workspace_id':str(workspace_id),
+        return await invoke_local_stream(request,session,{'workspace_id':str(workspace_id),'adaptive':adaptive,
             'request_id':uid(values['request_id']),'messages':[{'role':'user','content':text(values['prompt'],8000)}],
             'max_output_tokens':integer(values['max_tokens'],1,512)})
 

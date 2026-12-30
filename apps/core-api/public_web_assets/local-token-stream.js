@@ -122,10 +122,26 @@ for (const panel of document.querySelectorAll('[data-local-token-stream]')) {
               result.prompt_tokens + result.completion_tokens > 4096
             )
               throw Error();
+            let usage=result.completion_tokens;
+            let activity='';
+            if (result.steps!==undefined) {
+              if (values.get('adaptive')!=='yes' || !Array.isArray(result.steps) ||
+                  result.steps.length<1 || result.steps.length>4) throw Error();
+              const calls=result.planning?[result.planning,...result.steps]:result.steps;
+              if(calls.some(call=>!Number.isInteger(call.prompt_tokens)||call.prompt_tokens<0||
+                 !Number.isInteger(call.completion_tokens)||call.completion_tokens<1||
+                 call.prompt_tokens+call.completion_tokens>4096)) throw Error();
+              usage=calls.reduce((sum,call)=>sum+call.completion_tokens,0);
+              if (usage!==result.total_completion_tokens || usage>maximum+768 ||
+                  calls.reduce((sum,call)=>sum+call.prompt_tokens,0)!==result.total_prompt_tokens ||
+                  result.steps.at(-1).completion_tokens!==result.completion_tokens) throw Error();
+              activity=' · '+(result.planning?'Planning → ':'')+
+                result.steps.map(step=>step.role+' ('+step.completion_tokens+')').join(' → ');
+            }
             status.textContent =
-              'Complete. ' +
-              result.completion_tokens +
-              ' output tokens. No hosted provider charge.';
+              (result.finish_reason==='length'?'Incomplete. Output limit reached. ':
+                result.incomplete_tasks?.length?'Partial response. Unfinished tasks: '+result.incomplete_tasks.join(', ')+'. ':'Complete. ')+
+              usage+' output tokens. No hosted provider charge.'+activity;
             finished = true;
             break;
           }
