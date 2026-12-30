@@ -13,7 +13,7 @@ import styles from './chat-studio.module.css';
 
 import {discoverModels, withLocal, key, type Model} from '@/lib/chat-models';
 type Reply = {model: string; answer: string; state: 'waiting'|'complete'|'interrupted'|'imported'; usage?: string};
-type Turn = {prompt: string; replies: Reply[]; preferred: number};
+type Turn = {prompt: string; replies: Reply[]; excluded?:boolean; preferred: number};
 type Thread = {title: string; turns: Turn[]};
 const blank = (): Thread => ({title:'New conversation',turns:[]});
 const size = (text: string) => new TextEncoder().encode(text).length;
@@ -41,11 +41,21 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
   const [threads,setThreads] = useState<Thread[]>([blank()]);
   const [index,setIndex] = useState(0);
   const current = threads[index];
-  const [draft,setDraft] = useState('');
+  const drafts = useRef<Array<{text:string;image?:File}|undefined>>([]);
+  const revision = useRef(0);
+  const [draft,changeText] = useState('');
+  function setDraft(text:string){
+    revision.current++;
+    changeText(text);
+  }
   const [models,setModels] = useState<Model[]>([]);
   const [selection,setSelection] = useState('');
   const [second,setSecond] = useState('');
-  const [image,setImage] = useState<File>();
+  const [image,changeImage] = useState<File>();
+  function setImage(file?:File){
+    revision.current++;
+    changeImage(file);
+  }
   const [explain,setExplain] = useState(false);
   const [notice,setNotice] = useState('');
   const [busy,setBusy] = useState(false);
@@ -107,8 +117,17 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
     if (busy && feed.current) feed.current.scrollTop = feed.current.scrollHeight;
   },[busy,current]);
 
-  function selectThread(which:number) {
-    setIndex(which);setPassphrase('');setDraft('');setImage(undefined);setNotice('');setHistory(false);
+  function selectThread(which:number, removing=false) {
+    if(removing) drafts.current.splice(index,1);
+    else drafts.current[index]={text:draft,image};
+    const saved=drafts.current[which];
+    drafts.current[which]=undefined;
+    setIndex(which);
+    setPassphrase('');
+    setDraft(saved?.text??'');
+    setImage(saved?.image);
+    setNotice('');
+    setHistory(false);
   }
   function start(thread:Thread = blank()) {
     setThreads(old => [...old,thread]);selectThread(threads.length);
@@ -117,7 +136,6 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
     function newChat(){
       if(busy || controller.current)return;
       if(artifact && !window.confirm('Close this artifact draft and open a new chat? Unsaved edits will be lost.')) return;
-      if(draft && !window.confirm('Discard the unsent message and start a new chat?'))return;
       setArtifact(undefined);
       setPlanner(previous=>previous && {...previous,visible:false});
       start();
@@ -136,6 +154,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
   }
 
   async function attach(file:File) {
+    const version=revision.current;
     try {
       if (file.type.startsWith('image/')) {
         if (!vision || file.size > 524288 || !['image/png','image/jpeg'].includes(file.type)) throw Error();
@@ -143,17 +162,17 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
       }
       if (file.size>4000) throw Error();
       const text = new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
+      if(version!==revision.current)return;
       if (!text.trim() || text.includes('\0')) throw Error();
       const message = draft+'\n\n['+file.name+']\n'+text;
       if (size(message)>8000) throw Error();
       setDraft(message);
       setNotice('Attachment text added for review. Edit it before sending.');
-    } catch {setNotice('Choose a UTF-8 text attachment up to 4,000 bytes'+(vision?' or a PNG/JPEG up to 512 KiB.':'.'));}
+    } catch {if(version===revision.current)setNotice('Choose a UTF-8 text attachment up to 4,000 bytes'+(vision?' or a PNG/JPEG up to 512 KiB.':'.'));}
   }
 
   async function send(retry?:number) {
     if (controller.current || busy) return;
-    if(retry!==undefined&&draft.trim()&&!window.confirm('Discard the unsent draft and regenerate as a new chat?'))return;
     const prompt = (retry === undefined ? draft : current.turns[retry].prompt).trim();
     const requested = (compare?[selection,second]:[selection]).map(id => models.find(m=>key(m)===id));
     const chosen = requested.filter((m):m is Model => Boolean(m));
@@ -233,11 +252,12 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
     if(busy || !window.confirm('Remove this conversation from this page? Encrypted copies are separate.'))return;
     const remaining=threads.filter((_,i)=>i!==index);
     setThreads(remaining.length?remaining:[blank()]);
-    selectThread(Math.max(0,index-1));
+    selectThread(Math.max(0,index-1),true);
   }
 
+  const archiveRevision=revision.current;
   async function archive(file?:File) {
-    if(passphrase.trim().length<16 || busy) return;
+    if(passphrase.trim().length<16 || busy || controller.current || archiveRevision!==revision.current) return;
     setBusy(true);
     try {
       if (file) {
@@ -285,9 +305,9 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
     {history && <aside>
       <input type="search" placeholder="Search conversations" aria-label="Search conversations" value={filter} onChange={e=>setFilter(e.target.value)}/>
       {threads.map((thread,i)=>[thread.title,...thread.turns.map(t=>t.prompt)].join(' ').toLowerCase().includes(filter.toLowerCase()) &&
-        <button key={i} disabled={busy} onClick={()=>selectThread(i)}>{thread.title}</button>)}
+        <button key={i} disabled={busy} onClick={()=>selectThread(i)}>{thread.title}{i!==index&&(drafts.current[i]?.text||drafts.current[i]?.image)?' · Draft':''}</button>)}
       <button disabled={busy} onClick={removeThread}>Remove current conversation</button>
-      <p>Conversations stay in this page until you leave. Save selected answers and prompts explicitly to reopen them. Attachments are included as text only. Archives support up to 100 turns, 4,000 characters per prompt and 12,000 per answer. Model usage records are retained separately.</p>
+      <p>Conversations and unsent drafts stay in this page until you leave. Save selected answers and prompts explicitly to reopen them. Attachments are included as text only. Archives support up to 100 turns, 4,000 characters per prompt and 12,000 per answer. Model usage records are retained separately.</p>
       <input type="password" placeholder="Passphrase · 16+ characters" aria-label="Archive passphrase" autoComplete="off" value={passphrase} onChange={e=>setPassphrase(e.target.value)}/>
       <button disabled={busy||passphrase.trim().length<16||!current.turns.length} onClick={()=>void archive()}>Export encrypted text</button>
       <label>Open archive <input type="file" accept=".tfc" disabled={busy||passphrase.trim().length<16}
@@ -303,7 +323,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
         <h2>{compare?'One question, two perspectives':'What would you like to work on?'}</h2>
         <p>{compare?'Compare responses side by side and choose which answer to continue from.':'Draft a message or attach text. You choose when and where to send it.'}</p>
         {['Summarize the following text','Help me plan a project','Review my code'].map(hint=>
-          <button key={hint} onClick={()=>{setDraft(hint+'\n');composer.current?.focus();}}>{hint}</button>)}
+          <button key={hint} onClick={()=>{setDraft(draft+hint+'\n');composer.current?.focus();}}>{hint}</button>)}
       </div>}
       {current.turns.map((turn,i)=><article key={i}>
         <div className={styles.question}>{turn.prompt}</div>

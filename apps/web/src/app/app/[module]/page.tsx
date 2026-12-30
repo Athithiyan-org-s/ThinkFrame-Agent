@@ -1,7 +1,7 @@
 import LibraryStudio from '@/components/app-shell/library-studio';
 import MediaEditor from '@/components/app-shell/media-editor';
 import ObjectiveIntakePanel from '@/components/app-shell/objective-intake-panel';
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import ChatStudio from '@/components/app-shell/chat-studio';
 import RouteChooser from '@/components/app-shell/route-chooser';
 import Link from 'next/link';
@@ -89,6 +89,7 @@ export default async function WorkspaceModule({
     task || ['chat', 'agents', 'agent-teams', 'local-ai'].includes(module)
       ? localMode()
       : null;
+  if (module === 'local-ai' && !local) redirect('/app/models');
   const workflow =
     (module === 'workflows' || module === 'media') && workflowsAvailable();
   const approvals = module === 'approvals' && approvalsAvailable();

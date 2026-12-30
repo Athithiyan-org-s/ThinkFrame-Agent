@@ -3554,3 +3554,5 @@ Phase 20 · S2-05 · In Progress — Preserve the previous envelope until replac
 Phase 20 · S2-05 · In Progress — Restrictive RLS excludes platform actions from workspace activity. Permission-gated account, workspace and audit searches use bound queries, stable cursors and separate key inventory. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — permission-scoped listing search and audited revision-bound restrictions gate publication and installation. Owner validation pending.
+
+Phase 16 · In Progress — page-local drafts survive switching, branching and regeneration, stale attachment reads are discarded and unavailable local AI routes lead to Models. Owner validation pending.
