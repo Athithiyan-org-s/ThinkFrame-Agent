@@ -81,7 +81,7 @@ async def require_local_provider(conn, uid, workspace, model_id):
         if not await local_provider_available(conn,uid,workspace):
             raise HTTPException(403,"Direct local provider unavailable for this workspace")
         endpoint = await local_endpoint(conn,uid)
-        if not endpoint or model_id not in ("local",endpoint.model_id):
+        if not endpoint or (model_id is not None and model_id != endpoint.model_id):
             raise HTTPException(409,"Local model unavailable or changed")
         return endpoint
 

@@ -171,7 +171,7 @@ async def discover_available_models(user_id: UUID, workspace_id: UUID | None = N
         if pk not in limits or pk not in {"openai", "anthropic", "gemini", "compatible", "openrouter"} or not isinstance(catalog, dict) or not isinstance(catalog.get(pk), dict):
             continue
         for model in catalog[pk]:
-            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,159}", model) or ".." in model:
+            if not model_id or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,159}", model) or ".." in model:
                 continue
             try:
                 price = tariff(pk, model)
@@ -190,7 +190,7 @@ async def execute_provider_chat(
     user_id: UUID,
     workspace_id: UUID | None,
     provider_key: str,
-    model_id: str,
+    model_id: str | None,
     messages: list[dict[str, Any]],
     max_tokens: int = 256,
     temperature: float = 0.2,
@@ -223,6 +223,7 @@ async def execute_provider_chat(
             local = await require_local_provider(conn, user_id, workspace_id, model_id)
         finally:
             await conn.close()
+        model_id = local.model_id
         port = local.port
         url = f"http://127.0.0.1:{port}/v1/chat/completions"
         async with httpx.AsyncClient(timeout=httpx.Timeout(60.0), trust_env=False) as client:
@@ -252,7 +253,7 @@ async def execute_provider_chat(
 
     if paid_consent is not True or request_id is None:
         raise HTTPException(403, "Explicit paid consent and a unique request ID are required")
-    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,159}", model_id) or ".." in model_id:
+    if not model_id or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,159}", model_id) or ".." in model_id:
         raise HTTPException(422, "Invalid model")
     api_key, credential_id = await _load_user_byok_key(user_id, provider_key)
     if not api_key or not credential_id:
@@ -381,7 +382,7 @@ async def execute_with_policy_routing(
         raise HTTPException(422, "Select an explicit provider model")
     return await execute_provider_chat(
         user_id=user_id, workspace_id=workspace_id, messages=messages,
-        provider_key=preferred_provider or "local_llama_cpp", model_id=preferred_model or "local",
+        provider_key=preferred_provider or "local_llama_cpp", model_id=preferred_model,
         max_tokens=max_tokens, temperature=temperature, tools=tools, attachments=attachments,
         paid_consent=paid_consent, request_id=request_id,
         maximum_cost_usd=maximum_cost_usd,
@@ -410,7 +411,7 @@ async def stream_provider_chat(
         local = await require_local_provider(conn, user_id, workspace_id, model_id)
     finally:
         await conn.close()
-    return _local_events(user_id, workspace_id, model_id, messages, max_tokens, temperature,local)
+    return _local_events(user_id, workspace_id, local.model_id, messages, max_tokens, temperature,local)
 
 
 async def _local_events(user_id, workspace_id, model_id, messages, max_tokens, temperature,local) -> AsyncIterator[str]:

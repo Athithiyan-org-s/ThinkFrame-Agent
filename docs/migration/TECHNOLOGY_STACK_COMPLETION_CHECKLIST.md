@@ -3556,3 +3556,5 @@ Phase 20 · S2-05 · In Progress — Restrictive RLS excludes platform actions f
 Phase 20 · S2-05 · In Progress — permission-scoped listing search and audited revision-bound restrictions gate publication and installation. Owner validation pending.
 
 Phase 16 · In Progress — page-local drafts survive switching, branching and regeneration, stale attachment reads are discarded and unavailable local AI routes lead to Models. Owner validation pending.
+
+Phase 07 · In Progress — explicit model IDs must match the active endpoint, while implicit local routing records its resolved model. Owner validation pending.
