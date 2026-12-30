@@ -1047,6 +1047,15 @@ def operation_contracts(plan):
         if (node["id"] != f"work_{index}" or task.get("operation_id") != node["id"] or task["action"] != kind
                 or item["required"] and any(not previous[parent] for parent in node["after"])):
             raise ValueError("Incompatible graph assignment")
+        operation=item.get("operation")
+        query=knowledge_query(item["outcome"])
+        expected_kind=("gemini" if item.get("hosted_model") else operation["action"] if operation
+                       else "knowledge" if query else "local")
+        if (kind!=expected_kind or node["objective"]!=item["outcome"]+"\n"+item["completion"]
+                or operation and any(node.get(key)!=value for key,value in operation.items())
+                or kind=="knowledge" and (node.get("tool")!="knowledge_search"
+                                          or node.get("input")!=canonical({"query":query}))):
+            raise ValueError("Operation payload differs from the reviewed deliverable")
         condition = item.get("when")
         expected = {**condition, "node": aliases[condition["node"]]} if condition else None
         if (node.get("when") != expected or condition and (item["required"] or condition["node"] not in item["after"])
@@ -1076,6 +1085,9 @@ def operation_contracts(plan):
         elif task["output"] != "text" or (kind == "gemini" and
                 (plan.get("sources") or plan["specialist_routes"][node["id"]]["model"] != item["hosted_model"])):
             raise ValueError("Model output or transfer incompatible")
+    if (plan["tasks"][-1].get("operation_id")!=definitions[-1]["id"]
+            or plan["tasks"][-1]["action"]!="local" or plan["tasks"][-1]["output"]!="text"):
+        raise ValueError("Missing local synthesis")
     limits = plan["local_token_budget"]
     if limits["final_output_ceiling"] + sum(d["max_output"] for d in definitions if d["action"] == "local") > limits["output_ceiling"]:
         raise ValueError("Insufficient aggregate output capacity")
@@ -1780,10 +1792,8 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
         observed_at=now.isoformat(),
     )
     if not blockers:
-        try:
-            operation_contracts(plan)
-        except (KeyError, TypeError, ValueError, IndexError):
-            blockers.append("operation_type_incompatible")
+        blockers.extend(validate_whole_plan_feasibility(plan,capacity)["blocking_reasons"])
+        if blockers:
             plan["recommended_route"] = None
     plan["feasibility"] = {reason: classify_blocker(reason) for reason in blockers}
     return plan
@@ -1986,11 +1996,9 @@ async def require_current_proposal(upstream, headers, workspace, actor, plan, ca
 
     if plan.get("blockers"):
         raise HTTPException(409, "Resolve the reviewed plan blockers first")
-    try:
-        operation_contracts(plan)
-    except (KeyError, TypeError, ValueError, IndexError):
-        raise HTTPException(409, "Revise incompatible inputs, assignments or aggregate resource limits") from None
     capacity = capacity or await capacity_view(upstream, headers, workspace, actor)
+    if not validate_whole_plan_feasibility(plan,capacity)["feasible"]:
+        raise HTTPException(409, "Revise incompatible inputs, assignments or aggregate resource limits")
     if plan.get("capabilities", {}).get("policy_revision") != capacity["execution_policy"]["revision"]:
         raise HTTPException(409, "Workspace policy changed. Request a current proposal.")
     if (any(source.get("assigned_to") for source in plan.get("sources") or [])
@@ -2014,103 +2022,88 @@ async def require_current_proposal(upstream, headers, workspace, actor, plan, ca
         raise HTTPException(409, "The requested operation is no longer eligible")
 
 
+def _local_assignments(plan):
+    """Reconstruct the grouped specialist edges and instructions from reviewed deliverables."""
+    graph=LocalGraph.model_validate(plan["local_graph"])
+    policy=AgentPolicy.model_validate(plan["local_policy"])
+    tasks=plan["tasks"][:-1]
+    owners={task["id"]:task["assignment"] for task in tasks}
+    if (not 2<=len(graph.tasks)<=3 or set(owners.values())!={node.id for node in graph.tasks}
+            or not policy.permits(graph) or policy.support_tokens<len(graph.tasks)):
+        raise ValueError("Invalid specialist coverage")
+    for node in graph.tasks:
+        items=[item for item in plan["requirements"] if owners[item["id"]]==node.id]
+        objective="\n\n".join(item["outcome"]+"\n"+item["completion"] for item in items)
+        parents=list(dict.fromkeys(owners[parent] for parent in items[0]["after"]))
+        if (node.objective!=objective or node.after!=parents
+                or any(item["after"]!=items[0]["after"] or item["required"]!=items[0]["required"]
+                       or item.get("operation") or item.get("hosted_model") or item.get("when") for item in items)):
+            raise ValueError("Specialist contract changed")
+    return policy.support_tokens
+
+
 def validate_whole_plan_feasibility(plan, capacity):
-    """Validate whole-plan feasibility across all tasks and resources.
-
-    Returns a dict with feasible flag and blocking reasons. Advisory only;
-    PostgreSQL admission remains authoritative.
-    """
-    blockers = []
-    tasks = plan.get("tasks", [])
-    if not tasks:
-        blockers.append("empty_plan")
-        return {"feasible": False, "blocking_reasons": blockers, "type_compatibility": False}
-
-    # Check dependency closure: every dependency must reference an existing task.
-    known_ids = {task["id"] for task in tasks}
-    for task in tasks:
-        for dep in task.get("after", []):
-            if dep not in known_ids:
-                blockers.append(f"missing_dependency_{task['id']}_on_{dep}")
-
-    # Check for cycles via topological ordering.
-    visited = set()
-    temp = set()
-
-    def has_cycle(node_id):
-        if node_id in temp:
-            return True
-        if node_id in visited:
-            return False
-        temp.add(node_id)
-        task = next((t for t in tasks if t["id"] == node_id), None)
-        if task:
-            for dep in task.get("after", []):
-                if has_cycle(dep):
-                    return True
-        temp.discard(node_id)
-        visited.add(node_id)
-        return False
-
-    for task in tasks:
-        if has_cycle(task["id"]):
-            blockers.append("dependency_cycle")
-            break
-
-    # Check output ceiling budget across all local tasks.
-    total_output = sum(task.get("max_output", 0) for task in tasks if task.get("action") == "local")
-    output_ceiling = (plan.get("local_token_budget") or {}).get("output_ceiling", 5120)
-    if total_output > output_ceiling:
-        blockers.append("aggregate_output_exceeded")
-
-    # Check type compatibility across the plan.
-    type_compatible = True
-    for task in tasks:
-        action = task.get("action")
-        output = task.get("output", "text")
-        if action in {"tool", "knowledge", "media"} and output != "workflow_receipt" and output != "text":
-            type_compatible = False
-            blockers.append(f"incompatible_output_{task['id']}_{action}_{output}")
-        if action == "gemini" and output not in {"text", "workflow_receipt"}:
-            type_compatible = False
-            blockers.append(f"incompatible_output_{task['id']}_{action}_{output}")
-
-    # Check host budget vs total reserved ceilings.
-    hosted_routes = plan.get("specialist_routes") or {}
-    hosted_ceiling = sum(r.get("ceiling", 0) for r in hosted_routes.values())
-    hosted_limit = intake_ceiling = (plan.get("requirements") or [{}])[0].get("ceilings", {}).get("hosted_tokens", 4001280)
-    if hosted_ceiling > hosted_limit:
-        blockers.append("hosted_specialist_budget_exceeded")
-
-    feasible = not blockers
-    return {"feasible": feasible, "blocking_reasons": blockers, "type_compatibility": type_compatible and feasible}
-
-
-def check_type_compatibility(plan):
-    """Check complete type compatibility across all plan nodes and edges.
-
-    Advisory only; PostgreSQL admission remains authoritative.
-    """
-    compatible = True
-    reasons = []
-    tasks = plan.get("tasks", [])
-    for task in tasks:
-        action = task.get("action")
-        output = task.get("output", "text")
-        max_output = task.get("max_output", 0)
-        if action in {"tool", "knowledge"} and max_output != 0:
-            compatible = False
-            reasons.append(f"{task['id']}: non-model operations must not reserve output tokens")
-        if action == "media" and max_output != 0:
-            compatible = False
-            reasons.append(f"{task['id']}: media operations must not reserve model output tokens")
-        if action in {"local", "gemini"} and not (1 <= max_output <= 256):
-            compatible = False
-            reasons.append(f"{task['id']}: model output ceiling outside 1-256 range")
-        if action == "local" and output not in {"text", "workflow_receipt"}:
-            compatible = False
-            reasons.append(f"{task['id']}: incompatible local output type {output}")
-    return {"type_compatible": compatible, "reasons": reasons}
+    """Validate the same retained proposal at creation, review and launch."""
+    blockers=[]
+    try:
+        tasks=plan["tasks"]
+        requirements=plan["requirements"]
+        graph=Plan.from_proposal({"version":1,"tasks":[
+            {key:task[key] for key in ("id","action","after")} for task in tasks
+        ]},step_limit=15)
+        sinks={task.task_id for task in graph.tasks}-{parent for task in graph.tasks for parent in task.dependencies}
+        if (sinks!={tasks[-1]["id"]} or tasks[-1]["deliverables"]!=[item["id"] for item in requirements]
+                or not requirements or len(requirements)>12):
+            raise ValueError("Incomplete deliverable coverage")
+        operation_contracts(plan)
+        if plan.get("deterministic"):
+            if len(tasks)!=1 or tasks[0]["action"]!="tool" or tasks[0]["output"]!="workflow_receipt":
+                raise ValueError("Invalid sandbox contract")
+        else:
+            if tasks[-1]["action"]!="local" or tasks[-1]["output"]!="text":
+                raise ValueError("Invalid answer contract")
+            local=plan.get("local_graph")
+            routes=plan.get("route_graph")
+            if (bool(local)!=bool(plan.get("local_policy")) or (local and routes)
+                    or (len(tasks)>1)!=bool(local or routes)):
+                raise ValueError("Invalid graph selection")
+            if len(tasks)>1:
+                if restriction_reason(capacity,"agents"):
+                    blockers.append("workspace_restricts_agents")
+                for task,item in zip(tasks[:-1],requirements,strict=True):
+                    if task["id"]!=item["id"] or task["after"]!=item["after"] or task["deliverables"]!=[item["id"]]:
+                        raise ValueError("Changed task dependencies")
+            if not routes and any(task["action"]!="local" or task["output"]!="text" for task in tasks):
+                raise ValueError("Unbound operation")
+            support=_local_assignments(plan) if local else 0
+            limits=plan["local_token_budget"]
+            shared=tasks[0]["resource_limits"]
+            if shared["scope"]!="shared_root" or any(task["resource_limits"]!=shared for task in tasks):
+                raise ValueError("Conflicting root limits")
+            caps=shared["limits"]
+            if (limits["specialist_output_ceiling"]!=support or not 1<=limits["final_output_ceiling"]<=256
+                    or limits["input_ceiling"]!=caps.get("local_input_tokens",65536)
+                    or caps.get("cpu_millis") is not None or caps.get("gpu_millis") is not None
+                    or plan["resource_projection"]["media_output_bytes"]>min(7340032,caps.get("artifact_bytes",7340032))):
+                raise ValueError("Invalid local allocation")
+            nodes=routes["tasks"] if routes else []
+            total=limits["final_output_ceiling"]+support+sum(n["max_output"] for n in nodes if n["action"]=="local")
+            if not total<=limits["output_ceiling"]<=caps.get("local_output_tokens",5120):
+                blockers.append("aggregate_output_exceeded")
+            hosted=plan.get("specialist_routes") or {}
+            if set(hosted)!={n["id"] for n in nodes if n["action"]=="gemini"}:
+                raise ValueError("Unbound hosted specialist")
+            reserved=sum(entry["ceiling"] for entry in hosted.values())
+            # Coordinator alternatives are mutually exclusive. A selected
+            # coordinator shares its ceiling with every hosted specialist.
+            largest=max((item["reserved_token_ceiling"] for item in plan.get("hosted_routes",[])
+                         if item["state"]=="eligible"),default=0)
+            if reserved+largest>caps.get("hosted_tokens",4001280):
+                blockers.append("hosted_specialist_budget_exceeded")
+    except (KeyError,TypeError,ValueError,IndexError,AttributeError):
+        blockers.append("operation_type_incompatible")
+    return {"feasible":not blockers,"blocking_reasons":blockers,
+            "type_compatibility":"operation_type_incompatible" not in blockers}
 
 
 async def record_plan_feasibility(upstream, headers, actor, workspace, objective_id, intake_version, plan_digest, feasible, blocking_reasons, type_compatibility):

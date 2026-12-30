@@ -3640,3 +3640,5 @@ Phase 20 · S2-05 · In Progress — Permission-specific agent and workflow dire
 Phase 13 · S2-05 · In Progress — Schedule pause requires platform workflow management, exact workspace, revision and occurrence count. Owner retains resumption and existing work continues. Owner validation pending.
 
 Phase 19 · S2-05 · In Progress — Owner-scoped receipt keysets, workspace redaction and native session change guards. Index applied only to isolated preview. Owner validation pending.
+
+Phase 13 · AAI-03–07 · In Progress — Validate grouped instructions and dependency edges, exact tool and media inputs, approved synthesis and aggregate hosted and local ceilings across review boundaries. Owner validation pending.
