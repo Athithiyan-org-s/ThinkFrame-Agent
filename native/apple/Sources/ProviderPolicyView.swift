@@ -17,7 +17,9 @@ struct PersonalProviders: Sendable {
         let provider_key, model_id, settlement_status: String
         let estimated_cost_usd: Double
     }
+    struct Destination:Decodable,Sendable { let origin,revision:String }
     struct Policy: Decodable, Sendable {
+        let compatible_destination:Destination?
         let default_mode: String
         let paid_enabled: Bool
         let allowed_providers: [String]?
@@ -108,16 +110,21 @@ struct ProviderPolicyView: View {
             }
             Section("Personal paid keys") {
                 Picker("Provider", selection: $provider) {
-                    ForEach(choices, id: \.self) { Text($0) }
+                    ForEach(choices.filter { $0 != "compatible" }, id: \.self) { Text($0) }
+                    if let target=report?.settings.compatible_destination {
+                        Text("Compatible · "+target.origin).tag("compatible")
+                    }
                 }
                 TextField("Key label", text: $label)
                 SecureField("API key", text: $key)
+                    .onChange(of:provider) { _,_ in key = "" }
                 Button("Save key") {
                     run {
-                        try await api.savePersonalByok(providerKey: provider, label: label, apiKey: key, isPaid: true)
+                        try await api.savePersonalByok(providerKey: provider, label: label, apiKey: key, isPaid: true,
+                            destinationRevision:report?.settings.compatible_destination?.revision)
                         key = ""
                     }
-                }.disabled(key.isEmpty)
+                }.disabled(key.isEmpty || (provider=="compatible" && report?.settings.compatible_destination == nil))
                 ForEach(report?.keys ?? []) { item in
                     Text(item.provider_key + " · " + item.label + " · ****" + item.secret_last4)
                     if item.requires_reentry { Text("Re-enter this key") }

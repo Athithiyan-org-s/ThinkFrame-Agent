@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 from urllib.parse import urlsplit
 from execution_json import decode_execution_json
 from cryptography.exceptions import InvalidTag
@@ -54,23 +55,54 @@ def _cipher() -> AESGCM:
         raise HTTPException(503, "BYOK encryption unavailable") from None
 
 
+_COMPATIBLE_BASE = os.getenv("THINKFRAME_COMPATIBLE_BASE_URL","").rstrip("/")
+
+
+def compatible_destination():
+    # Show only the origin. Bind the full operator-configured route without disclosing its path.
+    base = _COMPATIBLE_BASE
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~-]+)*",base):
+        return None
+    parsed = urlsplit(base)
+    try:
+        if parsed.port==0 or any(segment in (".","..") for segment in parsed.path.split("/")):
+            return None
+    except ValueError:
+        return None
+    return {"origin":"https://"+parsed.netloc,"revision":hashlib.sha256(base.encode()).hexdigest()}
+
+
+def credential_prefix(provider:str):
+    if provider!="compatible":
+        return "v1."
+    target=compatible_destination()
+    return "v2."+target["revision"]+"." if target else None
+
+
 def _context(owner: UUID, provider: str, credential: UUID, paid: bool) -> bytes:
-    return f"thinkframe:byok:v1:user:{owner}:{provider}:{credential}:{int(paid)}".encode()
+    context = f"thinkframe:byok:v1:user:{owner}:{provider}:{credential}:{int(paid)}"
+    if provider=="compatible":
+        context += ":" + (credential_prefix(provider) or "unavailable")
+    return context.encode()
 
 
 def seal_secret(raw: str, owner: UUID, provider: str, credential: UUID, paid: bool) -> str:
     if not raw.isascii() or not raw.isprintable() or raw.strip() != raw:
         raise HTTPException(422, "Invalid provider credential")
+    prefix = credential_prefix(provider)
+    if not prefix:
+        raise HTTPException(409,"Provider destination unavailable")
     nonce = os.urandom(12)
     sealed = _cipher().encrypt(nonce, raw.encode(), _context(owner, provider, credential, paid))
-    return "v1." + base64.urlsafe_b64encode(nonce + sealed).decode()
+    return prefix + base64.urlsafe_b64encode(nonce + sealed).decode()
 
 
 def unseal_secret(ciphertext: str, owner: UUID, provider: str, credential: UUID, paid: bool) -> str:
-    if not ciphertext.startswith("v1."):
+    prefix = credential_prefix(provider)
+    if not prefix or not ciphertext.startswith(prefix):
         raise HTTPException(409, "Re-enter the provider credential to enable secure storage")
     try:
-        data = base64.b64decode(ciphertext[3:], altchars=b"-_", validate=True)
+        data = base64.b64decode(ciphertext[len(prefix):], altchars=b"-_", validate=True)
         return _cipher().decrypt(data[:12], data[12:], _context(owner, provider, credential, paid)).decode()
     except (ValueError, InvalidTag):
         raise HTTPException(503, "Provider credential unavailable") from None
@@ -145,10 +177,10 @@ async def discover_available_models(user_id: UUID, workspace_id: UUID | None = N
                 raise
             local = await local_endpoint(conn,user_id) if await local_provider_available(conn,user_id,workspace_id) else None
             byok = await conn.fetch(
-                "select distinct on (provider_key) provider_key, is_paid, secret_ciphertext like 'v1.%' as sealed "
+                "select distinct on (provider_key) provider_key, is_paid, case when provider_key='compatible' then starts_with(secret_ciphertext,$2::text) else starts_with(secret_ciphertext,'v1.') end as sealed "
                 "from private.provider_byok_credentials where scope_type = 'user' and owner_user_id = $1 and revoked_at is null "
                 "order by provider_key,created_at desc,id desc",
-                user_id,
+                user_id,credential_prefix("compatible"),
             )
             limits = await discovery_limits(conn, user_id, workspace_id, org,
                 [r["provider_key"] for r in byok if r["is_paid"] and r["sealed"]])
@@ -319,7 +351,7 @@ async def execute_provider_chat(
 
     if provider_key in {"openai", "openrouter", "compatible"}:
         base = {"openrouter": "https://openrouter.ai/api/v1", "openai": "https://api.openai.com/v1",
-                "compatible": os.getenv("THINKFRAME_COMPATIBLE_BASE_URL", "")}[provider_key].rstrip("/")
+                "compatible": _COMPATIBLE_BASE}[provider_key].rstrip("/")
         target = await _paid_target(f"{base}/chat/completions")
         headers = {"Authorization":f"Bearer {api_key}"}
         payload = {"model":model_id,"messages":messages,"max_tokens":max_tokens,"temperature":temperature}

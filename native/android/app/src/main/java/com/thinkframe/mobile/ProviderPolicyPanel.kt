@@ -37,6 +37,8 @@ data class UserProviderPolicyState(
     val monthlyLimitUsd: String = "0",
     val allowed:Set<String> = emptySet(),
     val revision:String? = null,
+    val compatibleOrigin:String?=null,
+    val destinationRevision:String?=null,
 )
 
 @Composable
@@ -96,12 +98,13 @@ fun ProviderPolicyPanel(
             Text("Save Provider Policy")
         }
 
-        OutlinedTextField(
-            value = providerKey,
-            onValueChange = { providerKey = it },
-            label = { Text("BYOK Provider (openai, anthropic, gemini, openrouter)") },
-            modifier = Modifier.fillMaxWidth(),
-        )
+        Text("Key provider")
+        paidChoices.filter{it!="compatible"||state.compatibleOrigin!=null}.forEach { name ->
+            Row(verticalAlignment=Alignment.CenterVertically){
+                androidx.compose.material3.RadioButton(selected=providerKey==name,onClick={providerKey=name;apiKey=""})
+                Text(if(name=="compatible")"Compatible · "+state.compatibleOrigin else name)
+            }
+        }
         OutlinedTextField(
             value = label,
             onValueChange = { label = it },
@@ -188,7 +191,7 @@ fun PersonalProviderScreen(api: NativeApi, workspace: String, back: () -> Unit) 
                             if(state.paidEnabled)state.monthlyLimitUsd.toDouble() else 0.0,state.allowed,state.revision)
                     }
                 }, { provider, label, key, paid ->
-                    update { api.savePersonalByok(provider, label, key, paid) }
+                    update { api.savePersonalByok(provider, label, key, paid,value.policy.destinationRevision) }
                 })
             }
             for (item in value.keys) {

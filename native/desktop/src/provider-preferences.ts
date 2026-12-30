@@ -48,14 +48,19 @@ export function personalProviders(panel: HTMLElement, call: (payload: Row) => Pr
       await refresh();
     });
     const provider = document.createElement('select');
-    paidProviders.forEach(name => provider.add(new Option(name, name)));
+    for(const name of paidProviders){
+      if(name!=='compatible')provider.add(new Option(name,name));
+      else if(policy.compatible_destination)provider.add(new Option('Compatible · '+policy.compatible_destination.origin,name));
+    }
     line('Personal key provider','label').append(provider);
     const label = input('Key label','text');
     const key = input('API key','password');
+    provider.onchange=()=>{key.value='';};
     button(panel,'Save personal paid key',async () => {
       const api_key = key.value;
       key.value = '';
-      await call({action:'key',provider_key:provider.value,label:label.value || provider.value,api_key,is_paid:true});
+      await call({action:'key',provider_key:provider.value,
+        destination_revision:provider.value==='compatible'?policy.compatible_destination.revision:undefined,label:label.value || provider.value,api_key,is_paid:true});
       await refresh();
     });
     const {credentials} = await call({action:'byok'});

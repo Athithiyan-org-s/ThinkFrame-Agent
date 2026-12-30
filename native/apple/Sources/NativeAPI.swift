@@ -1792,14 +1792,18 @@ actor NativeAPI {
         _ = try await request(url, method: "PUT", bearer: access(), body: body)
     }
 
-    func savePersonalByok(providerKey: String, label: String, apiKey: String, isPaid: Bool) async throws {
+    func savePersonalByok(providerKey: String, label: String, apiKey: String, isPaid: Bool, destinationRevision:String?) async throws {
         let url = try endpoint("ThinkFrameAPIOrigin", path: "/v1/providers/byok")
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "provider_key": providerKey,
             "label": label.isEmpty ? "\(providerKey) key" : label,
             "api_key": apiKey,
             "is_paid": isPaid,
         ]
+        if providerKey=="compatible" {
+            guard let destinationRevision else { throw APIError.denied }
+            body["destination_revision"]=destinationRevision
+        }
         _ = try await request(url, method: "POST", bearer: access(), body: body)
     }
 

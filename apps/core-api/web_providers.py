@@ -108,8 +108,12 @@ def install_provider_forms(app, invoke, access, ui, action, hidden, read_form, r
                         '<option value="">Choose</option><option value="off">Disable</option>'
                         '<option value="consent">I authorize paid requests within these limits</option>'
                         '</select></label>', "Save limits")
-        options = "".join(f"<option>{provider}</option>" for provider in PAID)
-        content += "<h2>Personal paid keys</h2>" + form("key",
+        destination=policy.get("compatible_destination") or {}
+        options = "".join(f"<option>{provider}</option>" for provider in PAID if provider!="compatible")
+        if destination:
+            options += '<option value="compatible">Compatible · '+e(destination["origin"])+'</option>'
+
+        content += "<h2>Personal paid keys</h2>" + form("key", hidden("revision",destination.get("revision","")) +
             f'<label>Provider<select name="provider">{options}</select></label>'
             '<label>Label<input name="label" required maxlength="64"></label>'
             '<label>API key<input type="password" name="secret" autocomplete="off" required maxlength="512"></label>',
@@ -147,9 +151,10 @@ def install_provider_forms(app, invoke, access, ui, action, hidden, read_form, r
             raise HTTPException(403, "Account changed")
         path = route.format(workspace_id=workspace_id)
         if operation == "key":
-            exact(fields, "provider", "label", "secret")
+            exact(fields, "provider", "label", "secret","revision")
             await invoke(session, "POST", core + "byok", {
                 "provider_key": choice(fields["provider"], PAID), "label": fields["label"],
+                "destination_revision":fields["revision"] if fields["provider"]=="compatible" else None,
                 "api_key": fields["secret"], "is_paid": True})
         elif operation == "revoke":
             exact(fields, "id")

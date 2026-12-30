@@ -1746,7 +1746,9 @@ class NativeApi(context: Context) {
         PersonalProviderReport(
             UserProviderPolicyState(policy.getString("default_mode"), policy.getBoolean("paid_enabled"),
                 false, policy.optString("daily_spend_limit_usd", "0"), policy.optString("monthly_spend_limit_usd", "0"),
-                allowed,policy.opt("updated_at") as? String),
+                allowed,policy.opt("updated_at") as? String,
+                policy.optJSONObject("compatible_destination")?.getString("origin"),
+                policy.optJSONObject("compatible_destination")?.getString("revision")),
             rows("byok", "credentials"), rows("usage", "receipts"), rows("models", "models"))
     }
 
@@ -1798,8 +1800,10 @@ class NativeApi(context: Context) {
         label: String,
         apiKey: String,
         isPaid: Boolean,
+        destinationRevision:String?,
     ): String = withContext(Dispatchers.IO) {
         val body = JSONObject().apply {
+            if(providerKey=="compatible")put("destination_revision",requireNotNull(destinationRevision))
             put("provider_key", providerKey)
             put("label", label.ifBlank { "$providerKey key" })
             put("api_key", apiKey)

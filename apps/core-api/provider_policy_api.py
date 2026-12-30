@@ -16,7 +16,7 @@ from provider_budget import reserve
 from decimal import Decimal
 
 from admin_control_api import _db_conn, validate_provider_policy
-from provider_execution import seal_secret, discover_available_models, execute_provider_chat, execute_with_policy_routing, stream_provider_chat
+from provider_execution import compatible_destination, credential_prefix, seal_secret, discover_available_models, execute_provider_chat, execute_with_policy_routing, stream_provider_chat
 
 
 class UserProviderPolicyRequest(BaseModel, extra="forbid"):
@@ -30,7 +30,8 @@ class UserProviderPolicyRequest(BaseModel, extra="forbid"):
     allowed_providers: list[str] = Field(default_factory=lambda: ["local_llama_cpp", "gemini_free"])
 
 
-class UserByokCreateRequest(BaseModel):
+class UserByokCreateRequest(BaseModel, extra="forbid"):
+    destination_revision: str | None = Field(default=None,pattern="^[0-9a-f]{64}$")
     provider_key: str = Field(pattern="^(openai|anthropic|gemini|openrouter|huggingface|compatible)$")
     label: str = Field(min_length=1, max_length=120)
     api_key: str = Field(min_length=8, max_length=512)
@@ -85,7 +86,9 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
             )
         finally:
             await conn.close()
-        return {"policy": dict(row) if row else {"default_mode": "free_local", "paid_enabled": False}}
+        policy = dict(row) if row else {"default_mode":"free_local","paid_enabled":False}
+        policy["compatible_destination"] = compatible_destination()
+        return {"policy":policy}
 
     @router.put("/policy")
     async def update_user_provider_policy(body: UserProviderPolicyRequest, uid: UUID = Depends(identity)):
@@ -139,12 +142,13 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
             rows = await conn.fetch(
                 """
                 select id, provider_key, label, secret_last4, is_paid, revoked_at, created_at,
-                       secret_ciphertext not like 'v1.%' as requires_reentry
+                       case when provider_key='compatible' then starts_with(secret_ciphertext,$2::text) is not true
+                            else not starts_with(secret_ciphertext,'v1.') end as requires_reentry
                 from private.provider_byok_credentials
                 where scope_type = 'user' and owner_user_id = $1 and revoked_at is null
                 order by created_at desc
                 """,
-                uid,
+                uid,credential_prefix("compatible"),
             )
         finally:
             await conn.close()
@@ -152,6 +156,10 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
 
     @router.post("/byok")
     async def create_user_byok(body: UserByokCreateRequest, uid: UUID = Depends(identity)):
+        if body.provider_key=="compatible":
+            target=compatible_destination()
+            if not target or target["revision"]!=body.destination_revision:
+                raise HTTPException(409,"Review the configured provider destination before saving")
         credential_id = uuid4()
         ciphertext = seal_secret(body.api_key, uid, body.provider_key, credential_id, body.is_paid)
         conn = await _db_conn()

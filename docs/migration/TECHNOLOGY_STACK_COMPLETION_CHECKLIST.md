@@ -3578,3 +3578,5 @@ Phase 20 · In Progress — scoped five-minute resource charts use measured samp
 Phase 06 · In Progress — personal provider choices, consent renewal and timestamp checks prevent stale paid reactivation across Next.js, Python Web, Android, iOS and Tauri. Revocation stays available. Owner validation pending.
 
 Phase 06 · In Progress — optional paid dispatch uses bounded HTTPS reads, pinned addresses with TLS host verification, strict JSON and independent settlement of reported usage. Owner validation pending.
+
+Phase 06 · In Progress — five clients surface the configured compatible origin. Changed and unbound compatible credentials require re-entry without modifying existing ciphertext. Owner validation pending.

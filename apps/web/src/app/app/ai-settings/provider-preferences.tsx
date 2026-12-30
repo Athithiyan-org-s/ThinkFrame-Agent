@@ -43,6 +43,7 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
   const [explicitConsent, setExplicitConsent] = useState(false);
   const [dailyLimit, setDailyLimit] = useState('0');
   const [monthlyLimit, setMonthlyLimit] = useState('0');
+  const [destination,setDestination]=useState<{origin:string;revision:string}|null>(null);
   const [providerKey, setProviderKey] = useState('openai');
   const [label, setLabel] = useState('');
   const [apiKey, setApiKey] = useState('');
@@ -59,6 +60,7 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
 
   const loadState = useCallback(async () => {
     setPolicyReady(false);
+    setDestination(null);
     setExplicitConsent(false);
     setModels([]);setCredentials([]);setReceipts([]);
     try {
@@ -77,6 +79,7 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
             default_mode?: typeof defaultMode;
             paid_enabled?: boolean;
             updated_at?:string;
+            compatible_destination?:typeof destination;
             allowed_providers?: string[];
             daily_spend_limit_usd?: number;
             monthly_spend_limit_usd?: number;
@@ -84,6 +87,7 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
         };
         if (polData.policy) {
           if (polData.policy.default_mode) setDefaultMode(polData.policy.default_mode);
+          setDestination(polData.policy.compatible_destination??null);
           setRevision(polData.policy.updated_at??null);
           setPaidEnabled(Boolean(polData.policy.paid_enabled));
           setAllowed(paidProviders.filter(provider=>polData.policy?.allowed_providers?.includes(provider)));
@@ -155,6 +159,7 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         provider_key: providerKey,
+        destination_revision:providerKey==="compatible"?destination?.revision:undefined,
         label: label.trim() || `${providerKey} key`,
         api_key: secret,
         is_paid: true,
@@ -237,16 +242,16 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
         <button type="button" disabled={!policyReady} onClick={() => void change(savePolicy)}>Save Policy</button>
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
-        <select aria-label="BYOK provider" value={providerKey} onChange={(e) => setProviderKey(e.target.value)}>
+        <select aria-label="BYOK provider" value={providerKey} onChange={(e) => {setApiKey('');setProviderKey(e.target.value);}}>
           <option value="openai">OpenAI</option>
           <option value="anthropic">Anthropic</option>
           <option value="gemini">Gemini</option>
           <option value="openrouter">OpenRouter</option>
-          <option value="compatible">OpenAI-Compatible</option>
+          <option value="compatible" disabled={!destination}>Compatible · {destination?.origin??"Unavailable"}</option>
         </select>
         <input aria-label="Key label" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Key label" />
         <input autoComplete="off" maxLength={512} aria-label="API key" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="sk-..." />
-        <button type="button" onClick={() => void change(saveByok)} disabled={apiKey.trim().length<8 || apiKey.trim().length>512}>Save Personal BYOK</button>
+        <button type="button" onClick={() => void change(saveByok)} disabled={(providerKey==="compatible"&&!destination)||apiKey.trim().length<8 || apiKey.trim().length>512}>Save Personal BYOK</button>
       </div>
       {credentials.length > 0 && (
         <ul>
