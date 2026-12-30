@@ -729,8 +729,9 @@ actor NativeAPI {
             ["context_preview","context_submit"].contains(operation ?? "") &&
             ["vector","hybrid"].contains(body?["method"] as? String ?? "") &&
             !(body?["document_query"] as? String ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
-        let deadline:TimeInterval?=localDocuments ? 100 : (vectorSearch || objectiveSearch || hostedContext ? 80:nil)
-        let transport=localDocuments ? localDocumentsHTTP : (vectorSearch || objectiveSearch || hostedContext ? semanticHTTP:http)
+        let providerChat = method=="POST" && url.path=="/v1/providers/chat"
+        let deadline:TimeInterval?=localDocuments ? 100 : (vectorSearch || objectiveSearch || hostedContext || providerChat ? 80:nil)
+        let transport=localDocuments ? localDocumentsHTTP : (vectorSearch || objectiveSearch || hostedContext || providerChat ? semanticHTTP:http)
         // Each selected request retains its original bearer and one total resource
         // deadline. A timeout never retries or implies that admission did not occur.
         if deadline != nil {try Task.checkCancellation()}
@@ -1832,8 +1833,11 @@ actor NativeAPI {
             "messages": [["role": "user", "content": prompt]], "paid_consent": model.maximum_cost_usd != nil]
         if let cost = model.maximum_cost_usd { body["maximum_cost_usd"] = cost }
         let data = try await request(url, method: "POST", bearer: access(), body: body)
-        struct Reply: Decodable { let content: String }
-        return try JSONDecoder().decode(Reply.self, from: data).content
+        struct Reply: Decodable { let content, provider_key, model_id, finish_reason: String }
+        let reply = try JSONDecoder().decode(Reply.self, from: data)
+        guard reply.provider_key == model.provider_key, reply.model_id == model.model_id,
+              ["stop","length"].contains(reply.finish_reason) else { throw APIError.invalidResponse }
+        return reply.content + (reply.finish_reason == "length" ? "\n\nOutput limit reached. The response is incomplete." : "")
     }
 
     func saveProviderPolicy(

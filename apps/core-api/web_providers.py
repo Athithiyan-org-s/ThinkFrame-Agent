@@ -192,7 +192,11 @@ def install_provider_forms(app, invoke, access, ui, action, hidden, read_form, r
                 "provider_key": provider, "model_id": fields["model"], "paid_consent": paid,
                 "maximum_cost_usd": fields.get("maximum"), "max_tokens":int(fields["max_tokens"]),
                 "messages": [{"role": "user", "content": text(fields["prompt"], 8000)}]})
+            if (answer["provider_key"]!=provider or answer["model_id"]!=fields["model"]
+                    or answer["finish_reason"] not in ("stop","length")):
+                invalid()
             return ui(request, "Provider response", "<pre>" + e(answer["content"]) + "</pre>"
+                      + ("<p>Output limit reached. The response is incomplete.</p>" if answer["finish_reason"]=="length" else "")
                       + "<p>Receipt " + e(uid(answer["receipt_id"],upstream=True)) + "</p>"
                       + link(path, "Review usage and settings"), row=row)
         else:

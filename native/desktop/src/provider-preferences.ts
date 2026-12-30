@@ -87,7 +87,9 @@ export function personalProviders(panel: HTMLElement, call: (payload: Row) => Pr
         try {
           const result = await call({action:'chat',max_tokens:Math.min(256,model.max_output_tokens??256),provider_key,model_id,maximum_cost_usd,
             request_id:crypto.randomUUID(),paid_consent:charge,messages:[{role:'user',content:prompt.value}]});
-          answer.textContent = result.content;
+          if (result.model_id!==model_id || result.provider_key!==provider_key ||
+              !['stop','length'].includes(result.finish_reason)) throw new Error('Unexpected provider response');
+          answer.textContent = result.content + (result.finish_reason==='length'?'\n\nOutput limit reached. The response is incomplete.':'');
         } finally {
           await usage();
         }

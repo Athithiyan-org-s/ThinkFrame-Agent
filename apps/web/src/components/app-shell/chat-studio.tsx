@@ -292,9 +292,9 @@ export default function ChatStudio({workspace,actor,stream,vision,compare,semant
               request_id,messages,stream:model.provider_key==="local_llama_cpp",max_tokens:Math.min(512,model.max_output_tokens??512),paid_consent:model.maximum_cost_usd!==undefined})});
           const result=response.ok && response.headers.get('content-type')?.startsWith('text/event-stream')
             ? await readGeneration(response,answer=>patch(i,{answer})) : await response.json();
-          if(!response.ok || !result.content?.trim() || typeof result.receipt_id!=='string' ||
+          if(!response.ok || !['stop','length'].includes(result.finish_reason) || !result.content?.trim() || typeof result.receipt_id!=='string' ||
              !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(result.receipt_id)) throw Error();
-          patch(i,{answer:result.content,receipt:result.receipt_id,state:'complete',usage:result.output_tokens+' output tokens · $'+result.cost_usd});
+          patch(i,{answer:result.content,receipt:result.receipt_id,state:result.finish_reason==='length'?'partial':'complete',usage:result.output_tokens+' output tokens · $'+result.cost_usd});
         }
       } catch {
         patch(i,{state:'interrupted',usage:abort.signal.aborted?'Stopped waiting. Execution may still finish.':
@@ -416,6 +416,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare,semant
           <strong>{r.model}</strong>
           <div className={styles.answer}>{r.answer || (r.state==='waiting'?'Generating…':'')}</div>
           {r.local?<LocalActivity result={r.local}/>:<small>{r.usage || r.state}</small>}
+          {r.state==='partial' && <p>Incomplete response · Excluded from follow-up messages.</p>}
           {r.references && <details>
             <summary>Private context · {r.references.documents.length} excerpts · {r.references.memory_ids.length} memories</summary>
             <ContextReferences direct={r.references}/>
@@ -495,7 +496,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare,semant
 async function readGeneration(response:Response,update:(answer:string)=>void) {
   if (!response.body) throw Error();
   const reader=response.body.pipeThrough(new TextDecoderStream('utf-8',{fatal:true})).getReader();
-  let buffer='',content='',tokens:number|undefined,receipt:string|undefined,bytes=0;
+  let buffer='',content='',finish='',tokens:number|undefined,receipt:string|undefined,bytes=0;
   try {
     while(true){
       const {done,value}=await reader.read();
@@ -507,11 +508,11 @@ async function readGeneration(response:Response,update:(answer:string)=>void) {
       while((boundary=buffer.indexOf('\n\n'))>=0){
         const frame=buffer.slice(0,boundary);
         buffer=buffer.slice(boundary+2);
-        if(frame==='data: [DONE]' && tokens!==undefined) return {content,output_tokens:tokens,cost_usd:0,receipt_id:receipt};
+        if(frame==='data: [DONE]' && tokens!==undefined) return {content,finish_reason:finish,output_tokens:tokens,cost_usd:0,receipt_id:receipt};
         if(!frame.startsWith('data: ') || tokens!==undefined) throw Error();
         const row=JSON.parse(frame.slice(6));
         if(typeof row.delta==='string'){content+=row.delta;update(content);}
-        else if(Number.isSafeInteger(row.output_tokens) && row.output_tokens>=0) {tokens=row.output_tokens;receipt=row.receipt_id;}
+        else if(Number.isSafeInteger(row.output_tokens) && row.output_tokens>=0) {tokens=row.output_tokens;receipt=row.receipt_id;finish=row.finish_reason;}
         else throw Error();
       }
     }

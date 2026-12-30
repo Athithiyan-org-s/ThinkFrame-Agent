@@ -274,15 +274,30 @@ async def _local_response(local, payload):
                         raise ValueError
                     raw.extend(chunk)
         data=decode_execution_json(raw)
-        text=data["choices"][0]["message"]["content"]
+        choice, = data["choices"]
+        message=choice["message"]
+        finish=choice["finish_reason"]
+        if (finish not in ("stop","length") or message["role"]!="assistant"
+                or message.get("tool_calls") or message.get("function_call") or message.get("refusal")
+                or "error" in data or (local.catalog_id and data["model"]!=local.alias)):
+            raise ValueError
+        text=message["content"]
         incoming=data["usage"]["prompt_tokens"]
         outgoing=data["usage"]["completion_tokens"]
         if (not isinstance(text,str) or not text.strip() or len(text.encode())>131072
                 or any(type(v) is not int or not 0<=v<=100000000 for v in (incoming,outgoing))):
             raise ValueError
-        return text,incoming,outgoing
+        if not 1<=outgoing<=payload["max_tokens"] or data["usage"]["total_tokens"]!=incoming+outgoing:
+            raise ValueError
+        return text,incoming,outgoing,finish
     except (ValueError,TypeError,KeyError,IndexError,TimeoutError,httpx.HTTPError):
         raise HTTPException(502,"Local response unavailable") from None
+
+
+def _bound_local_messages(messages):
+    if (not 1 <= len(messages) <= 64 or not any(m["role"]=="user" and m["content"].strip() for m in messages)
+            or sum(len(m["content"].encode("utf-8")) for m in messages)>8192):
+        raise HTTPException(422,"Local conversation exceeds limits or lacks a user message")
 
 
 async def execute_provider_chat(
@@ -318,9 +333,10 @@ async def execute_provider_chat(
         raise HTTPException(422, "Expected text messages")
 
     if provider_key == "local_llama_cpp":
+        _bound_local_messages(messages)
         local = await _current_local(user_id, workspace_id, model_id)
         model_id = local.model_id
-        text,in_tok,out_tok = await _local_response(local, {
+        text,in_tok,out_tok,finish = await _local_response(local, {
             "model":local.alias,"messages":messages,"max_tokens":max_tokens,"temperature":temperature})
         receipt = await _record_local_usage(
             user_id=user_id,
@@ -331,7 +347,7 @@ async def execute_provider_chat(
             output_tokens=out_tok,
         )
         await _current_local(user_id, workspace_id, model_id, local)
-        return {"receipt_id":str(receipt), "provider_key": "local_llama_cpp", "model_id": model_id, "content": text, "input_tokens": in_tok, "output_tokens": out_tok, "cost_usd": 0.0}
+        return {"finish_reason":finish,"receipt_id":str(receipt), "provider_key": "local_llama_cpp", "model_id": model_id, "content": text, "input_tokens": in_tok, "output_tokens": out_tok, "cost_usd": 0.0}
 
     if workspace_id is None:
         raise HTTPException(403, "Paid execution requires a workspace")
@@ -400,23 +416,33 @@ async def execute_provider_chat(
     await require_paid_release(user_id, workspace_id, provider_key, credential_id, receipt)
     try:
         if provider_key=="gemini":
-            parts = data["candidates"][0]["content"]["parts"]
+            candidate, = data["candidates"]
+            finish = {"STOP":"stop","MAX_TOKENS":"length"}[candidate["finishReason"]]
+            parts = candidate["content"]["parts"]
             text = "".join(p.get("text","") for p in parts if not p.get("thought"))
             tool_calls = [p["functionCall"] for p in parts if "functionCall" in p and not p.get("thought")]
         elif provider_key=="anthropic":
+            finish = {"end_turn":"stop","stop_sequence":"stop","max_tokens":"length",
+                      "tool_use":"tool_calls"}[data["stop_reason"]]
             text = "".join(p["text"] for p in data["content"] if p["type"]=="text")
             tool_calls = [p for p in data["content"] if p["type"]=="tool_use"]
         else:
-            message = data["choices"][0]["message"]
+            choice, = data["choices"]
+            finish = choice["finish_reason"]
+            message = choice["message"]
+            if message.get("refusal") or message.get("function_call"):
+                raise ValueError
             text = message.get("content") or ""
             tool_calls = message.get("tool_calls") or []
-        if (not isinstance(text,str) or not isinstance(tool_calls,list)
+        if (finish not in ("stop","length","tool_calls") or bool(tool_calls)!=(finish=="tool_calls")
+                or not isinstance(text,str) or not isinstance(tool_calls,list)
                 or any(not isinstance(t,dict) for t in tool_calls)
                 or (tool_calls and not tools) or (not text.strip() and not tool_calls)):
             raise ValueError
     except (ValueError,TypeError,AttributeError,KeyError,IndexError):
         raise HTTPException(502,"No usable answer. Usage was recorded.") from None
     return {
+        "finish_reason": finish,
         "receipt_id": str(receipt),
         "provider_key": provider_key,
         "model_id": model_id,
@@ -472,6 +498,7 @@ async def stream_provider_chat(
         or m["role"] not in ("user", "assistant", "system") for m in messages
     ):
         raise HTTPException(422, "Invalid local conversation")
+    _bound_local_messages(messages)
     local = await _current_local(user_id, workspace_id, model_id)
     return _local_events(user_id, workspace_id, local.model_id, messages, max_tokens, temperature,local,request_id)
 
@@ -480,9 +507,8 @@ async def _local_events(user_id, workspace_id, model_id, messages, max_tokens, t
     url = f"http://127.0.0.1:{local.port}/v1/chat/completions"
     payload = {"model": local.alias, "messages": messages, "max_tokens": max_tokens,
                "temperature": temperature, "stream": True, "stream_options": {"include_usage": True}}
-    from local_token_stream import payloads
-    usage = {}
-    size = 0
+    from local_token_stream import completion_frames
+    terminal = None
     checked = 0.0
     try:
         async with asyncio.timeout(65), httpx.AsyncClient(timeout=60, trust_env=False) as client:
@@ -490,33 +516,23 @@ async def _local_events(user_id, workspace_id, model_id, messages, max_tokens, t
                 if (response.status_code!=200 or response.headers.get("content-encoding","identity")!="identity"
                         or response.headers.get("content-type","").split(";")[0].strip().lower()!="text/event-stream"):
                     raise ValueError
-                async for data in payloads(response,max_frames=8192,max_bytes=4*1024*1024):
-                    if data == b"[DONE]":
-                        break
-                    event = decode_execution_json(data)
-                    if event.get("usage"):
-                        usage = event["usage"]
-                    choices = event.get("choices")
-                    if not choices:
-                        continue
-                    text = choices[0].get("delta", {}).get("content")
-                    if text:
-                        size += len(text.encode())
-                        if size > 131072:
-                            raise ValueError
+                async for item in completion_frames(response, local.alias if local.catalog_id else None,
+                                                    max_tokens, max_frames=8192, max_bytes=4*1024*1024,
+                                                    max_text=131072):
+                    if isinstance(item,str):
                         if not checked or time.monotonic()-checked>=2:
                             await _current_local(user_id,workspace_id,model_id,local)
                             checked=time.monotonic()
-                        yield "data: " + json.dumps({"delta": text}, ensure_ascii=False) + "\n\n"
-                else:
-                    raise ValueError
-        incoming, outgoing = usage.get("prompt_tokens"), usage.get("completion_tokens")
-        if not size or any(type(n) is not int or not 0<=n<=100000000 for n in (incoming, outgoing)):
+                        yield "data: " + json.dumps({"delta": item}, ensure_ascii=False) + "\n\n"
+                    else:
+                        terminal=item
+        if terminal is None:
             raise ValueError
+        _,finish,incoming,outgoing=terminal
         receipt = await _record_local_usage(user_id=user_id,workspace_id=workspace_id,model_id=model_id,
                                             request_id=request_id,input_tokens=incoming,output_tokens=outgoing)
         await _current_local(user_id,workspace_id,model_id,local)
-        yield "data: " + json.dumps({"receipt_id":str(receipt),"output_tokens": outgoing, "input_tokens": incoming, "cost_usd": 0}) + "\n\n"
+        yield "data: " + json.dumps({"finish_reason":finish,"receipt_id":str(receipt),"output_tokens": outgoing, "input_tokens": incoming, "cost_usd": 0}) + "\n\n"
         yield "data: [DONE]\n\n"
     except (httpx.HTTPError, HTTPException, TimeoutError, ValueError, TypeError, AttributeError, IndexError, KeyError):
         yield 'data: {"error":"Local generation interrupted"}\n\n'
@@ -544,7 +560,7 @@ class PolicyRoutedTextGateway:
         return ExecutionResponse(
             text=str(result.get("content", "")),
             finish=Finish(
-                reason="stop",
+                reason=result["finish_reason"],
                 usage=TokenUsage(input_tokens=in_tok, output_tokens=out_tok, total_tokens=total, cost_status=cost_status),
             ),
         )

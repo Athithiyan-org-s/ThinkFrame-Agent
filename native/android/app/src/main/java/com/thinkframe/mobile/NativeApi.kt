@@ -1839,8 +1839,13 @@ class NativeApi(context: Context) {
             put("paid_consent", model.has("maximum_cost_usd"))
             if (model.has("maximum_cost_usd")) put("maximum_cost_usd", model.getDouble("maximum_cost_usd"))
         }
-        JSONObject(request(endpoint(BuildConfig.API_ORIGIN, "/v1/providers/chat"),
-            "POST", access(), body = body, totalDeadlineMillis = 75000)).getString("content")
+        val reply = JSONObject(request(endpoint(BuildConfig.API_ORIGIN, "/v1/providers/chat"),
+            "POST", access(), body = body, totalDeadlineMillis = 80_000))
+        require(reply.getString("provider_key")==body.getString("provider_key") &&
+                reply.getString("model_id")==body.getString("model_id"))
+        val finish = reply.getString("finish_reason")
+        require(finish=="stop" || finish=="length")
+        reply.getString("content") + (if (finish=="length") "\n\nOutput limit reached. The response is incomplete." else "")
     }
 
     suspend fun saveProviderPolicy(

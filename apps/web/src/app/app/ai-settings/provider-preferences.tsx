@@ -223,7 +223,10 @@ export default function ProviderPreferences({ actorId,workspaceId }: ProviderPre
       });
       const result = await response.json();
       if (!response.ok) throw new Error();
+      if(result.model_id!==model.model_id || result.provider_key!==model.provider_key ||
+         !['stop','length'].includes(result.finish_reason)) throw new Error();
       setAnswer(result.content);
+      if(result.finish_reason==='length') setStatus('Output limit reached. The response is incomplete.');
     } catch {
       setStatus('Response unavailable. Review receipts before sending again.');
     } finally {

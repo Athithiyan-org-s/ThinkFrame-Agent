@@ -103,6 +103,79 @@ async def payloads(response: httpx.Response, *, max_frames: int = MAX_FRAMES, ma
         yield b"[DONE]"
 
 
+async def completion_frames(response, alias: str | None, max_output: int, *, reserved=None,
+                            context=100000000, max_text=MAX_TEXT, max_frames=MAX_FRAMES,
+                            max_bytes=MAX_UPSTREAM) -> AsyncIterator[str | tuple[str,str,int,int]]:
+    """Publish accounting only after a complete, single-model assistant stream."""
+    fragments = []
+    count = 0
+    finish = usage = identity = None
+    async for raw in payloads(response,max_frames=max_frames,max_bytes=max_bytes):
+        if raw == b"[DONE]":
+            if finish is None or usage is None:
+                raise ValueError("Missing terminal accounting")
+            text = "".join(fragments)
+            if not text.strip():
+                raise ValueError("Empty completion")
+            yield (text,finish,*usage)
+            return
+        row = decode_execution_json(raw)
+        if alias is None:
+            alias = row.get("model")
+            if not isinstance(alias,str) or not 1<=len(alias)<=512:
+                raise ValueError("Invalid local model")
+        if (not isinstance(row,dict) or row.get("model") != alias
+                or row.get("object") != "chat.completion.chunk" or "error" in row
+                or not isinstance(row.get("id"),str) or not 1<=len(row["id"])<=256):
+            raise ValueError("Invalid completion binding")
+        if identity is None:
+            identity = row["id"]
+        if row["id"] != identity or usage is not None:
+            raise ValueError("Unexpected completion frame")
+        choices = row.get("choices")
+        if not isinstance(choices,list) or len(choices)>1:
+            raise ValueError("Invalid choices")
+        if choices:
+            choice=choices[0]
+            if finish is not None or not isinstance(choice,dict) or type(choice.get("index")) is not int or choice["index"]!=0:
+                raise ValueError("Invalid completion choice")
+            delta=choice.get("delta")
+            if not isinstance(delta,dict) or delta.get("role") not in (None,"assistant"):
+                raise ValueError("Invalid completion delta")
+            # Only ordinary assistant text can leave the local model.
+            if any(value not in (None,"",[],{}) for name,value in delta.items()
+                   if name not in {"role","content"}):
+                raise ValueError("Unsupported local output modality")
+            value=delta.get("content")
+            if value is not None:
+                if not isinstance(value,str):
+                    raise ValueError("Invalid text delta")
+                count += len(value.encode("utf-8"))
+                if count>max_text:
+                    raise ValueError("Local text limit")
+                if value:
+                    fragments.append(value)
+                    yield value
+            reason=choice.get("finish_reason")
+            if reason is not None:
+                if reason not in ("stop","length"):
+                    raise ValueError("Unsupported finish reason")
+                finish=reason
+        if row.get("usage") is not None:
+            value=row["usage"]
+            if finish is None or not isinstance(value,dict):
+                raise ValueError("Unexpected usage")
+            i,o,t=(value.get(name) for name in ("prompt_tokens","completion_tokens","total_tokens"))
+            if (type(i) is not int or type(o) is not int or type(t) is not int
+                    or i<0 or (reserved is not None and i!=reserved) or i+max_output>context or not 1<=o<=max_output
+                    or t!=i+o or t>context):
+                raise ValueError("Invalid local usage")
+            usage=(i,o)
+        elif not choices:
+            raise ValueError("Unexpected empty completion frame")
+    raise ValueError("Missing stream terminator")
+
+
 async def generate(runtime, body: StreamRequest, expected_route: ModelRoute | None = None,
                    expected_profile: ContextProfile | None = None, reauthorize=None,
                    expected_measurement: PromptMeasurement | None = None) -> AsyncIterator[str | LocalChatResult]:
@@ -119,9 +192,6 @@ async def generate(runtime, body: StreamRequest, expected_route: ModelRoute | No
     except (ValueError, OSError, KeyError, RecursionError):
         raise LocalUnavailable("LOCAL_MODEL_RESTRICTED") from None
     key = model_token()
-    fragments = []
-    count = 0
-    finish = usage = identity = None
     try:
         # This shares admission with synchronous generation on the same core.
         # The independently isolated model listener also permits one generation.
@@ -153,67 +223,13 @@ async def generate(runtime, body: StreamRequest, expected_route: ModelRoute | No
                     or response.headers.get("content-type","").split(";",1)[0].strip() != "text/event-stream"
                     or response.headers.get("content-encoding","identity") != "identity"):
                     raise ValueError("Local stream unavailable")
-                async for raw in payloads(response):
-                    if raw == b"[DONE]":
-                        if finish is None or usage is None:
-                            raise ValueError("Missing terminal accounting")
-                        text = "".join(fragments)
-                        if not text.strip():
-                            raise ValueError("Empty completion")
-                        yield LocalChatResult(text=text,finish_reason=finish,
-                            prompt_tokens=usage[0],completion_tokens=usage[1])
-                        return
-                    row = decode_execution_json(raw)
-                    if (not isinstance(row,dict) or row.get("model") != alias
-                            or row.get("object") != "chat.completion.chunk" or "error" in row
-                            or not isinstance(row.get("id"),str) or not 1<=len(row["id"])<=256):
-                        raise ValueError("Invalid completion binding")
-                    if identity is None:
-                        identity = row["id"]
-                    if row["id"] != identity or usage is not None:
-                        raise ValueError("Unexpected completion frame")
-                    choices = row.get("choices")
-                    if not isinstance(choices,list) or len(choices)>1:
-                        raise ValueError("Invalid choices")
-                    if choices:
-                        choice=choices[0]
-                        if finish is not None or not isinstance(choice,dict) or type(choice.get("index")) is not int or choice["index"]!=0:
-                            raise ValueError("Invalid completion choice")
-                        delta=choice.get("delta")
-                        if not isinstance(delta,dict) or delta.get("role") not in (None,"assistant"):
-                            raise ValueError("Invalid completion delta")
-                        # Only ordinary assistant text can leave the local model.
-                        if any(value not in (None,"",[],{}) for name,value in delta.items()
-                               if name not in {"role","content"}):
-                            raise ValueError("Unsupported local output modality")
-                        value=delta.get("content")
-                        if value is not None:
-                            if not isinstance(value,str):
-                                raise ValueError("Invalid text delta")
-                            count += len(value.encode("utf-8"))
-                            if count>MAX_TEXT:
-                                raise ValueError("Local text limit")
-                            if value:
-                                fragments.append(value)
-                                yield value
-                        reason=choice.get("finish_reason")
-                        if reason is not None:
-                            if reason not in ("stop","length"):
-                                raise ValueError("Unsupported finish reason")
-                            finish=reason
-                    if row.get("usage") is not None:
-                        value=row["usage"]
-                        if finish is None or not isinstance(value,dict):
-                            raise ValueError("Unexpected usage")
-                        i,o,t=(value.get(name) for name in ("prompt_tokens","completion_tokens","total_tokens"))
-                        if (type(i) is not int or type(o) is not int or type(t) is not int
-                                or i!=reserved or i+body.max_output_tokens>context or not 1<=o<=body.max_output_tokens
-                                or t!=i+o or t>context):
-                            raise ValueError("Invalid local usage")
-                        usage=(i,o)
-                    elif not choices:
-                        raise ValueError("Unexpected empty completion frame")
-                raise ValueError("Missing stream terminator")
+                async for item in completion_frames(response, alias, body.max_output_tokens,
+                                                    reserved=reserved, context=context):
+                    if isinstance(item,str):
+                        yield item
+                    else:
+                        text,finish,i,o=item
+                        yield LocalChatResult(text=text,finish_reason=finish,prompt_tokens=i,completion_tokens=o)
     except (TimeoutError,httpx.HTTPError,ValueError,TypeError,KeyError,AttributeError,RecursionError):
         raise LocalUnavailable("LOCAL_STREAM_UNAVAILABLE") from None
 
