@@ -2093,3 +2093,5 @@ Phase 08 · In Progress — verified account and active workspace bindings rejec
 Phase 20 · S2-05 · In Progress — authenticated table summaries reuse bounded parsing for exact totals and medians. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — desktop private data analysis supports grouped statistics with scoped response validation. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — mobile private CSV summaries bind group names, measures and row counts. Owner validation pending.

@@ -292,6 +292,9 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
                 (studio!="data"||csv.toByteArray().size in 1..16384)){Text(if(doi.isEmpty())"Run locally" else "Review public lookup")}
             if(studio=="data") (analysis ?: reply?.optJSONObject("data_profile"))?.let { profile ->
                     Text(profile.getInt("rows").toString()+" rows")
+                    key(workspace,csv,profile){
+                        GroupSummary(api,workspace,csv,profile,busy)
+                    }
                     val columns=profile.getJSONArray("columns")
                     for(i in 0 until columns.length()){
                         val field=columns.getJSONObject(i)
@@ -435,5 +438,47 @@ fun StudioPanel(api:NativeApi,workspace:String,back:()->Unit){
             if(offset>0)TextButton({execute(action,history,offset-30)},enabled=!busy){Text("Previous page")}
             if(rows.size==30)TextButton({execute(action,history,offset+30)},enabled=!busy){Text("Next page")}
         }
+    }
+}
+
+@Composable
+private fun GroupSummary(api:NativeApi,workspace:String,csv:String,profile:JSONObject,parentBusy:Boolean){
+    val columns=profile.getJSONArray("columns")
+    val names=List(columns.length()){ columns.getJSONObject(it).getString("name") }
+    var grouping by remember { mutableStateOf(names.first()) }
+    var measure by remember { mutableStateOf(names.last()) }
+    var groups by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    val scope=rememberCoroutineScope()
+    listOf("Group by" to grouping,"Measure" to measure).forEachIndexed { index,(title,value) ->
+        var open by remember { mutableStateOf(false) }
+        Box {
+            OutlinedButton({open=true},enabled=!busy && !parentBusy){Text("$title · $value")}
+            DropdownMenu(open,{open=false}){
+                names.forEach { name ->
+                    DropdownMenuItem(text={Text(name)},onClick={
+                        if(index==0) grouping=name else measure=name
+                        open=false;groups=emptyList();message=""
+                    },enabled=!busy && !parentBusy)
+                }
+            }
+        }
+    }
+    Button({
+        busy=true;groups=emptyList();message=""
+        scope.launch {
+            try { groups=api.groupCsv(workspace,csv,grouping,measure,profile.getInt("rows")) }
+            catch(e:CancellationException){throw e}
+            catch(e:Exception){message="Group statistics unavailable. Check workspace access."}
+            finally {busy=false}
+        }
+    },enabled=!busy && !parentBusy){Text(if(busy)"Computing…" else "Send CSV for private grouping without a model")}
+    if(message.isNotEmpty())Text(message)
+    groups.forEach { group ->
+        Text(group.getString("label").ifEmpty{"(Missing)"},style=MaterialTheme.typography.titleMedium)
+        Text(listOf("numeric","missing","other").joinToString(" · "){"${group.getInt(it)} $it"})
+        if(group.getInt("numeric")>0) Text(listOf("total","mean","median","minimum","maximum")
+            .joinToString(" · "){"$it ${group.getString(it)}"})
     }
 }

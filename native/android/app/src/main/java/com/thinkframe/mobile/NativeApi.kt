@@ -1488,6 +1488,37 @@ class NativeApi(context: Context) {
         }
     }
 
+    suspend fun groupCsv(workspace:String,csv:String,by:String,measure:String,rows:Int) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            require(csv.toByteArray().size in 1..16384 && rows in 1..250)
+            require(listOf(by,measure).all { it.toByteArray().size in 1..40 })
+            val body=JSONObject().put("workspace_id",workspace).put("operation","group_csv")
+                .put("csv",csv).put("group_by",by).put("measure",measure)
+            val result=JSONObject(request(endpoint(BuildConfig.API_ORIGIN,"/v1/library"),"POST",access(),body=body))
+            require(result.length()==4 && result.get("rows")==rows && result.get("group_by")==by && result.get("measure")==measure)
+            val groups=result.getJSONArray("groups")
+            require(groups.length() in 1..rows)
+            val labels=mutableSetOf<String>()
+            val decimal=Regex("-?[0-9]{1,15}(?:[.][0-9]{1,9})?")
+            var total=0
+            val values=List(groups.length()){ index ->
+                val group=groups.getJSONObject(index)
+                val name=group.get("label") as String
+                require(name.toByteArray().size<=256 && labels.add(name))
+                val counts=listOf("numeric","missing","other").map { group.get(it) as Int }
+                require(counts.all { it in 0..rows } && counts.sum()>0)
+                total+=counts.sum()
+                require(group.length()==(if(counts.first()==0) 4 else 9))
+                if(counts.first()>0) for(key in listOf("minimum","maximum","total","mean","median")){
+                    require(decimal.matches(group.get(key) as String))
+                }
+                group
+            }
+            require(total==rows)
+            values
+        }
+    }
+
     suspend fun profileCsv(workspace:String,csv:String):JSONObject = withContext(Dispatchers.IO) {
         mutex.withLock {
             require(csv.toByteArray().size in 1..16384 && '\u0000' !in csv)

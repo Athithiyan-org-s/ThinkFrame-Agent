@@ -1551,6 +1551,18 @@ actor NativeAPI {
         return preview.data
     }
 
+    func groupCsv(workspace: UUID, csv: String, by: String, measure: String, rows: Int) async throws -> [GroupedCSV.Group] {
+        guard (1...16384).contains(csv.utf8.count), (1...250).contains(rows),
+              [by,measure].allSatisfy({(1...40).contains($0.utf8.count)}) else { throw APIError.configuration }
+        let data = try await request(endpoint("ThinkFrameAPIOrigin",path:"/v1/library"),method:"POST",
+            bearer:access(),body:["workspace_id":workspace.uuidString.lowercased(),"operation":"group_csv",
+                                  "csv":csv,"group_by":by,"measure":measure])
+        let result = try JSONDecoder().decode(GroupedCSV.self,from:data)
+        guard result.rows==rows, result.group_by.utf8.elementsEqual(by.utf8),
+              result.measure.utf8.elementsEqual(measure.utf8), result.valid else { throw APIError.invalidResponse }
+        return result.groups
+    }
+
     func profileCsv(workspace: UUID, csv: String) async throws -> StudioReply.Profile {
         guard (1...16384).contains(csv.utf8.count), !csv.contains("\0") else { throw APIError.configuration }
         let data = try await request(endpoint("ThinkFrameAPIOrigin",path:"/v1/library"),method:"POST",

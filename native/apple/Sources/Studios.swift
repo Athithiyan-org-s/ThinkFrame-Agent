@@ -264,6 +264,8 @@ struct Studios: View {
                         prompt.utf8.count>4000 || (studio=="data" && !(1...16384).contains(csv.utf8.count)))
                 if studio=="data", let data=analysis ?? reply?.data_profile {
                         Text("\(data.rows) data rows")
+                        CSVGroupsView(api:api,workspace:workspace,csv:csv,profile:data)
+                            .id(workspace).disabled(busy)
                         ForEach(data.columns.indices,id:\.self){ index in
                             let field = data.columns[index]
                             ProgressView(value: Double(field.missing), total: Double(data.rows)) {
@@ -486,5 +488,81 @@ struct Studios: View {
                 if rows.isEmpty {notice="No more artifacts."}
             }
         } catch { versions=[];offset=0;history=nil;notice="Action unconfirmed. Refresh the library before saving again." }
+    }
+}
+
+struct GroupedCSV: Decodable {
+    struct Group: Decodable {
+        let label: String
+        let numeric, missing, other: Int
+        let mean, minimum, maximum, total, median: String?
+    }
+    let rows: Int
+    let group_by, measure: String
+    let groups: [Group]
+    var valid: Bool {
+        guard (1...250).contains(rows), (1...rows).contains(groups.count),
+              Set(groups.map { Data($0.label.utf8) }).count == groups.count else {return false}
+        var count=0
+        for g in groups {
+            guard g.label.utf8.count<=256, [g.numeric,g.missing,g.other].allSatisfy({(0...rows).contains($0)}),
+                  g.numeric+g.missing+g.other>0 else {return false}
+            count+=g.numeric+g.missing+g.other
+            for value in [g.mean,g.minimum,g.maximum,g.total,g.median] {
+                if g.numeric==0 { if value != nil {return false} }
+                else if value?.range(of:#"^-?[0-9]{1,15}(?:[.][0-9]{1,9})?\z"#,options:.regularExpression)==nil {return false}
+            }
+        }
+        return count==rows
+    }
+}
+
+private struct CSVGroupsView: View {
+    let api: NativeAPI
+    let workspace: UUID
+    let csv: String
+    let profile: StudioReply.Profile
+    @State private var grouping=0
+    @State private var measure=0
+    @State private var result=[GroupedCSV.Group]()
+    @State private var pending=false
+    @State private var error=""
+    var body: some View {
+        Section("Compare groups") {
+            Picker("Group by",selection:$grouping) {
+                ForEach(profile.columns.indices,id:\.self){i in Text(profile.columns[i].name).tag(i)}
+            }
+            Picker("Measure",selection:$measure) {
+                ForEach(profile.columns.indices,id:\.self){i in Text(profile.columns[i].name).tag(i)}
+            }
+            Button(pending ? "Computing…" : "Send CSV for private grouping without a model") {
+                result=[];error="";pending=true
+            }
+            if !error.isEmpty {Text(error)}
+            ForEach(result.indices,id:\.self){i in
+                let g=result[i]
+                VStack(alignment:.leading) {
+                    Text(g.label.isEmpty ? "(Missing)" : g.label).bold()
+                    Text("\(g.numeric) numeric · \(g.missing) missing · \(g.other) other")
+                    if let sum=g.total, let mean=g.mean, let median=g.median, let low=g.minimum, let high=g.maximum {
+                        Text("Sum \(sum) · Mean \(mean) · Median \(median) · Min \(low) · Max \(high)").font(.caption)
+                    }
+                }
+            }
+        }
+        .disabled(pending)
+        .onAppear {measure=profile.columns.count-1}
+        .onChange(of:grouping){_,_ in result=[];error=""}
+        .onChange(of:measure){_,_ in result=[];error=""}
+        .task(id:pending) {
+            guard pending else {return}
+            defer { pending=false }
+            guard profile.columns.indices.contains(grouping), profile.columns.indices.contains(measure) else {return}
+            do {
+                let groups=try await api.groupCsv(workspace:workspace,csv:csv,by:profile.columns[grouping].name,
+                    measure:profile.columns[measure].name,rows:profile.rows)
+                if !Task.isCancelled {result=groups}
+            } catch {if !Task.isCancelled {error="Group statistics unavailable. Check workspace access."}}
+        }
     }
 }
