@@ -10,12 +10,11 @@ import AnswerArtifact from './answer-artifact';
 import workspaceStyles from '@/app/app/[module]/workspace.module.css';
 import styles from './chat-studio.module.css';
 
-type Model = {provider_key: string; model_id: string; maximum_cost_usd?: number};
+import {discoverModels, withLocal, key, type Model} from '@/lib/chat-models';
 type Reply = {model: string; answer: string; state: 'waiting'|'complete'|'interrupted'|'imported'; usage?: string};
 type Turn = {prompt: string; replies: Reply[]; preferred: number};
 type Thread = {title: string; turns: Turn[]};
 const blank = (): Thread => ({title:'New conversation',turns:[]});
-const key = (model: Model) => model.provider_key + '/' + model.model_id;
 const size = (text: string) => new TextEncoder().encode(text).length;
 
 export default function ChatStudio({workspace,actor,stream,vision,compare}: {
@@ -59,29 +58,31 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
     const abort = new AbortController();
     setLoading(true);
     setNotice('');
-    void fetch('/api/ai/providers/models',{cache:'no-store',signal:abort.signal})
-      .then(async response => {
-        if (!response.ok) throw Error();
-        const {models} = await response.json();
-        if (!Array.isArray(models)) throw Error();
-        return models.filter((model:Model)=>model && typeof model.model_id==='string' &&
-          ((model.provider_key==='local_llama_cpp' && model.maximum_cost_usd===undefined) ||
-          (['openai','anthropic','compatible','openrouter','gemini'].includes(model.provider_key)
-            && typeof model.maximum_cost_usd==='number' && model.maximum_cost_usd>0))) as Model[];
-       }).catch(() => {
+    void discoverModels(abort.signal).catch(() => {
         if(!abort.signal.aborted) setNotice('Model discovery failed. Refresh models to retry.');
         return [] as Model[];
       }).then(values => {
         if (abort.signal.aborted) return;
-        const available: Model[] = stream ? [{provider_key:'local',model_id:'thinkframe-local'},...values] : values;
+        const available = withLocal(stream,values);
         setModels(available);
-        setSelection(available.find(m => m.maximum_cost_usd === undefined) ?
-          key(available.find(m => m.maximum_cost_usd === undefined)!) : '');
-        setSecond('');
+        const params = new URLSearchParams(window.location.hash.slice(1));
+        const requested = refresh===0 ? params.getAll('model') : [];
+        if(requested.length){
+          window.history.replaceState(window.history.state,'',window.location.pathname+window.location.search);
+          const valid=requested.length===(compare?2:1)&&new Set(requested).size===requested.length&&
+            requested.every(id=>available.some(m=>key(m)===id));
+          setSelection(valid?requested[0]:'');
+          setSecond(valid&&compare?requested[1]:'');
+          if(!valid)setNotice('Your chosen models are no longer available. Select again before sending.');
+        }else{
+          const local=available.find(m=>m.maximum_cost_usd===undefined);
+          setSelection(local?key(local):'');
+          setSecond('');
+        }
         setLoading(false);
       });
     return () => abort.abort();
-  },[stream,refresh]);
+  },[stream,refresh,compare]);
 
   useEffect(() => () => controller.current?.abort(),[]);
   useEffect(() => {

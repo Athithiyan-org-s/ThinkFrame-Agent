@@ -1,5 +1,7 @@
-import LocalCatalog from './local-catalog';
 import Link from 'next/link';
+import LocalCatalog from './local-catalog';
+import {localMode} from '@/server/ai/python-local';
+import ModelActions from './model-actions';
 import ModelsPreview from './models-preview';
 import ModelHubClient from './model-hub';
 
@@ -13,19 +15,18 @@ export default function ModelsPage() {
           <p className="page-eyebrow">AI models</p>
           <h2>Google Gemini</h2>
           <p>
-            Phase 06 uses one configured Gemini model with your own API key.
-            Inference remains disabled until free-tier verification is complete.
+            Manage your personal Gemini connection. Model access depends on your workspace and provider limits.
           </p>
           <Link className="button-secondary" href="/app/ai-settings">
             Connect Gemini
           </Link>
-          <ModelActions />
+          <ModelActions stream={Boolean(localMode())} />
         </header>
         <LocalCatalog />
       </section>
     );
   }
-  return <><ModelActions /><LocalCatalog />{process.env.PYTHON_MODEL_HUB_ENABLED === 'true' ? (
+  return <><ModelActions stream={Boolean(localMode())} /><LocalCatalog />{process.env.PYTHON_MODEL_HUB_ENABLED === 'true' ? (
     <ModelHubClient
       preferencesEnabled={
         process.env.PYTHON_MODEL_HUB_PREFERENCES_ENABLED === 'true'
@@ -36,9 +37,3 @@ export default function ModelsPage() {
   )}</>;
 }
 
-function ModelActions(){
-  return <nav className="dashboard-actions" aria-label="Model actions">
-    <Link className="button-primary" href="/app/chat">Select a chat model</Link>
-    <Link className="button-secondary" href="/app/compare">Compare models</Link>
-  </nav>;
-}

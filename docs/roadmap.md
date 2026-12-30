@@ -2021,3 +2021,5 @@ Phase 20 · S2-05 · In Progress — Operator allowlisted GGUF installation and 
 Phase 20 · S2-05 · In Progress — Optional isolated MergeKit control mount supports reviewed queue dispatch, cancellation and candidate status without container privileges or direct serving activation. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — Platform controls apply at template writes, GitHub authorization and scheduling, knowledge promotion and artifact delivery. Python Web moves personal training to account settings. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — Next Models shares live chat discovery, distinguishes local routes from paid ceilings and rejects stale selections before sending. Owner validation pending.
