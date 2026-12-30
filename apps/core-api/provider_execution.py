@@ -26,7 +26,7 @@ from admin_ssrf import resolve_and_pin_url
 import re
 from decimal import Decimal
 from provider_budget import (discovery_limits, local_provider_available, require_local_provider,
-                             reserve, settle, tariff, provider_admission)
+                             reserve, settle, tariff, read_tariffs, provider_admission)
 
 _PROVIDER_COOLDOWNS: dict[str, float] = {}
 
@@ -198,18 +198,16 @@ async def discover_available_models(user_id: UUID, workspace_id: UUID | None = N
         except (httpx.HTTPError, ValueError):
             pass
     try:
-        catalog = json.loads(os.getenv("THINKFRAME_PROVIDER_USD_TARIFFS", "{}"))
-    except ValueError:
+        catalog = read_tariffs()
+    except HTTPException:
         return models
     for row in byok:
         pk = row["provider_key"]
-        if pk not in limits or pk not in {"openai", "anthropic", "gemini", "compatible", "openrouter"} or not isinstance(catalog, dict) or not isinstance(catalog.get(pk), dict):
+        if pk not in limits:
             continue
-        for model in catalog[pk]:
-            if not isinstance(model, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,159}", model) or ".." in model:
-                continue
+        for model in catalog.get(pk,{}):
             try:
-                price = tariff(pk, model)
+                price = tariff(pk,model,catalog)
             except HTTPException:
                 continue
             maximum = price.cost(price.max_input_tokens, price.max_output_tokens)
@@ -376,7 +374,7 @@ async def execute_provider_chat(
         payload = {"contents":contents,"generationConfig":{"maxOutputTokens":max_tokens,"temperature":temperature}}
 
     async with httpx.AsyncClient(timeout=60,follow_redirects=False,trust_env=False) as client:
-        receipt = await reserve(user_id,workspace_id,provider_key,model_id,ceiling,request_id,credential_id=credential_id)
+        receipt = await reserve(user_id,workspace_id,provider_key,model_id,ceiling,request_id,credential_id=credential_id,expected_price=price)
         data = await _paid_response(client,target,provider_key,headers,payload)
 
     # A blocked answer may still incur usage. Account for a valid report

@@ -306,6 +306,9 @@ export const adminApi = {
     ),
   auditEvents: (base:string,token:string,filter:Search) =>
     directory<{events:Array<Record<string,unknown>>}>(base,token,'audit-events',filter),
+  providerRates:(base:string,token:string)=>
+    request<{configured:boolean;compatible_origin:string|null;rates:Array<Record<string,unknown>>}>(
+      base,token,'/v1/admin/providers/rates'),
   providerPolicy: (base: string, token: string,scope_type="platform",scope_id="global") =>
     request<{ policy: Record<string, unknown> }>(base, token, '/v1/admin/providers/policy?'+new URLSearchParams({scope_type,scope_id})),
   updateProviderPolicy: (

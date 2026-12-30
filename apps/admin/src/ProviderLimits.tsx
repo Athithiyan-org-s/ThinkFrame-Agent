@@ -1,4 +1,5 @@
 import {useState} from 'react';
+import {Records} from './Records';
 import {adminApi,AdminApiError} from './api';
 
 const providers=['openai','anthropic','gemini','openrouter','compatible'];
@@ -74,5 +75,33 @@ export function ProviderLimits({base,token,manage,platform}:{
       </fieldset>
     </form>}
     <p role="status">{message}</p>
+    <ProviderRates base={base} token={token}/>
+  </section>;
+}
+
+function ProviderRates({base,token}:{base:string;token:string}){
+  const [report,setReport]=useState<Awaited<ReturnType<typeof adminApi.providerRates>>>();
+  const [pending,setPending]=useState(false);
+  const [error,setError]=useState('');
+  async function load(){
+    if(pending)return;
+    setPending(true);setReport(undefined);setError('');
+    try{setReport(await adminApi.providerRates(base,token));}
+    catch{setError('Unable to read operator rates. Refresh to retry.');}
+    finally{setPending(false);}
+  }
+  return <section>
+    <h3>Model rates and token ceilings</h3>
+    <p>Inspect operator-configured USD rates without contacting providers. Current rates still require every applicable policy and personal authorization.</p>
+    <button disabled={pending} onClick={()=>void load()}>{pending?'Reading rates…':report?'Refresh rates':'Read rates'}</button>
+    {error&&<p role="alert">{error}</p>}
+    {report&&<>
+      <p>Compatible destination · {report.compatible_origin??'Unavailable'}</p>
+      {!report.configured?<p>No valid rate catalog. Paid dispatch is blocked.</p>:
+        !report.rates.length?<p>No paid models configured.</p>:
+        <Records loading={false} rows={report.rates.map(({expires_unix,...rate})=>({
+          ...rate,expires:typeof expires_unix==='number'?new Date(expires_unix*1000).toLocaleString():null,
+        }))}/>}
+    </>}
   </section>;
 }

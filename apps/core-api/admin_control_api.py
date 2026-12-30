@@ -1715,6 +1715,15 @@ def install_admin_routes(app: FastAPI, identity) -> None:
             await conn.close()
         return _page("events",redact_secrets([{**dict(r),"metadata":json.loads(r["metadata"])} for r in rows]),limit)
 
+    @router.get("/providers/rates")
+    async def provider_rates(actor: UUID = Depends(identity)):
+        await _require_admin(actor,"providers.read")
+        from provider_budget import rate_inventory
+        from provider_execution import compatible_destination
+        result = await asyncio.to_thread(rate_inventory)
+        target = compatible_destination()
+        return {**result,"compatible_origin":target["origin"] if target else None}
+
     @router.get("/providers/policy")
     async def get_platform_provider_policy(scope_type: str = "platform", scope_id: str = "global", actor: UUID = Depends(identity)):
         await _require_admin(actor, "providers.read")

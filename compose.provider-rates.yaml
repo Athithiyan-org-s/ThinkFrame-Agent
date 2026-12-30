@@ -1,0 +1,13 @@
+# Optional Core-only mounts. No provider, budget or paid authorization is enabled here.
+services:
+  core:
+    environment:
+      THINKFRAME_BYOK_MASTER_KEY_FILE: /run/secrets/byok_master
+      THINKFRAME_PROVIDER_USD_TARIFFS_FILE: /run/secrets/provider_rates
+      THINKFRAME_COMPATIBLE_BASE_URL: ${THINKFRAME_COMPATIBLE_BASE_URL:-}
+    secrets: [byok_master,provider_rates]
+secrets:
+  byok_master:
+    file: ${THINKFRAME_BYOK_MASTER_KEY_FILE:?Private 32-byte BYOK key in hex or base64 required}
+  provider_rates:
+    file: ${THINKFRAME_PROVIDER_USD_TARIFFS_FILE:?Operator-approved model limits and USD rates required}

@@ -3582,3 +3582,5 @@ Phase 06 · In Progress — optional paid dispatch uses bounded HTTPS reads, pin
 Phase 06 · In Progress — five clients surface the configured compatible origin. Changed and unbound compatible credentials require re-entry without modifying existing ciphertext. Owner validation pending.
 
 Phase 21 · In Progress — explicit image inputs include admin controls and chat copies. Local Vite HMR uses a separate session envelope and Core-only loopback DSN file. MergeKit control is shared with Core. Owner validation pending.
+
+Phase 06 · In Progress — Admin can inspect current and unavailable rates. Bounded file-backed catalogs, Core-only key mounts and exact rate rechecks preserve opt-in execution. Owner validation pending.

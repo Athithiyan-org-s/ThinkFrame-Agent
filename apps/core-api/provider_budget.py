@@ -1,6 +1,8 @@
 """Serialize spend decisions and persist liability before external dispatch."""
-import json
+import re
 import os
+from pathlib import Path
+from execution_json import decode_execution_json
 import time
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_UP
@@ -21,22 +23,82 @@ class Tariff:
                 / 1000000).quantize(Decimal("0.000001"), rounding=ROUND_UP)
 
 
-def tariff(provider, model):
+PAID_PROVIDERS = frozenset({"openai","anthropic","gemini","openrouter","compatible"})
+
+
+def read_tariffs():
+    name = "THINKFRAME_PROVIDER_USD_TARIFFS"
+    raw = os.getenv(name,"")
+    filename = os.getenv(name+"_FILE","")
+    try:
+        if filename:
+            path = Path(filename)
+            if raw or not path.is_absolute() or not path.is_file():
+                raise ValueError
+            with path.open("rb") as source:
+                raw = source.read(262145)
+        if not raw or len(raw)>262144:
+            raise ValueError
+        catalog = decode_execution_json(raw)
+        if (not isinstance(catalog,dict) or set(catalog)-PAID_PROVIDERS
+                or any(not isinstance(items,dict) for items in catalog.values())
+                or sum(len(items) for items in catalog.values())>512):
+            raise ValueError
+        for items in catalog.values():
+            for model in items:
+                if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,159}",model) or ".." in model:
+                    raise ValueError
+        return catalog
+    except (ValueError,OSError):
+        raise HTTPException(403,"Provider rate catalog unavailable") from None
+
+
+def tariff(provider, model, catalog=None):
     # Operator-supplied upper rates including long context and hidden reasoning.
     try:
-        item = json.loads(os.environ["THINKFRAME_PROVIDER_USD_TARIFFS"])[provider][model]
-        if not time.time() < int(item["expires_unix"]) <= time.time() + 31 * 86400:
+        item = (read_tariffs() if catalog is None else catalog)[provider][model]
+        def integer(name):
+            value = item[name]
+            if not re.fullmatch("[0-9]{1,12}",str(value)):
+                raise ValueError
+            return int(value)
+        now = time.time()
+        if not now < integer("expires_unix") <= now + 31 * 86400:
             raise ValueError
         price = Tariff(Decimal(str(item["input_per_million"])), Decimal(str(item["output_per_million"])),
-                       int(item["max_input_tokens"]), int(item["max_output_tokens"]))
-        if not all(rate.is_finite() and 0 < rate <= 100000 for rate in
+                       integer("max_input_tokens"),integer("max_output_tokens"))
+        if not all(rate.is_finite() and 0 < rate <= 100000 and rate.as_tuple().exponent >= -12 for rate in
                    (price.input_per_million, price.output_per_million)):
             raise ValueError
         if not 0 < price.max_input_tokens <= 10000000 or not 0 < price.max_output_tokens <= 1000000:
             raise ValueError
+        if price.cost(price.max_input_tokens,price.max_output_tokens)>=10000:
+            raise ValueError
         return price
     except (KeyError, ValueError, ArithmeticError, TypeError):
         raise HTTPException(403, "Current model billing limits required") from None
+
+
+def rate_inventory():
+    try:
+        catalog = read_tariffs()
+    except HTTPException:
+        return {"configured":False,"rates":[]}
+    rates=[]
+    for provider,models in catalog.items():
+        for model,item in models.items():
+            entry={"provider":provider,"model":model}
+            try:
+                price=tariff(provider,model,catalog)
+                entry.update(state="Current",expires_unix=int(item["expires_unix"]),
+                    input_usd_per_million=str(price.input_per_million),
+                    output_usd_per_million=str(price.output_per_million),
+                    input_tokens=price.max_input_tokens,output_tokens=price.max_output_tokens,
+                    maximum_usd=str(price.cost(price.max_input_tokens,price.max_output_tokens)))
+            except HTTPException:
+                entry.update(state="Expired or invalid")
+            rates.append(entry)
+    return {"configured":True,"rates":rates}
 
 
 async def workspace_org(conn, uid, workspace):
@@ -134,7 +196,7 @@ async def discovery_limits(conn, uid, workspace, org, providers):
     return {p: available for p in approved}
 
 
-async def reserve(uid, workspace, provider, model, amount, request_id, *, credential_id=None):
+async def reserve(uid, workspace, provider, model, amount, request_id, *, credential_id=None, expected_price=None):
     conn = await _db_conn()
     try:
         async with conn.transaction():
@@ -162,7 +224,7 @@ async def reserve(uid, workspace, provider, model, amount, request_id, *, creden
             if not current or current["id"] != credential_id or not current["is_paid"]:
                 raise HTTPException(409, "Personal provider credential changed")
             price = tariff(provider, model)
-            if price.cost(price.max_input_tokens, price.max_output_tokens) != amount:
+            if price != expected_price or price.cost(price.max_input_tokens, price.max_output_tokens) != amount:
                 raise HTTPException(409, "Provider rates changed")
             receipt = await conn.fetchval("""
                 insert into private.provider_usage_receipts
