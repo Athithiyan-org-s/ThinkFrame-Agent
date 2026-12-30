@@ -70,7 +70,7 @@ fun TrainingPanel(api:NativeApi,workspace:Workspace,foreground:Boolean,onBack:()
                 if(mutation||(action=="read"&&id==oldRecovery)||(action=="list"&&jobs.any{it.getString("id")==oldRecovery}))recovery=null
                 notice=when(action){
                     "review"->"Exact profile and route verified. Review alone does not authorize training."
-                    "submit"->"Training request received. Read the job for current progress; its output remains inactive."
+                    "submit"->"Training request received. Platform approval is required for execution. Read the job for current progress; its output remains inactive."
                     "cancel"->"Cancellation request returned the current durable state. Unconfirmed process release continues to hold capacity."
                     "erase"->"Erasure request confirmed. Physical cleanup and unresolved holds remain visible until settled."
                     else->"Current caller-scoped profiles and retained job evidence loaded."
@@ -86,7 +86,7 @@ fun TrainingPanel(api:NativeApi,workspace:Workspace,foreground:Boolean,onBack:()
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
         Text("My training requests",style=MaterialTheme.typography.headlineSmall)
         OutlinedButton(onBack){Text("Back to workspace")}
-        Text("Review a fixed operator-registered model and dataset profile before submitting a training request. Activation, promotion, rollback and retirement remain separate operator decisions.")
+        Text("Review a fixed operator-registered model and dataset profile before submitting a training request. Execution requires platform approval. Activation, promotion, rollback and retirement remain separate operator decisions.")
         if(!canStart)Text("New training requires an authorized owner or administrator. Current authorized job reads, cancellation and erasure remain available.")
         if(unreleased)Text("A returned job still has unconfirmed process release or requires reconciliation. Read its existing attempt before reviewing another training job.")
         Button({send("list")},enabled=!busy&&foreground){Text("Read registered profiles and jobs")}

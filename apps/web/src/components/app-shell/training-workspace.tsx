@@ -60,7 +60,7 @@ export default function TrainingWorkspace({ workspace, actor, canStart }: { work
       if (mutation || body.action === 'read' && body.id === recovery || body.action === 'list' && value.jobs.some((job) => job.id === recovery)) setRecovery(undefined);
       if (body.action === 'submit') setReview(undefined);
       setNotice(body.action === 'review' ? 'Exact profile and route review verified. Review alone does not authorize training.' :
-        body.action === 'submit' ? 'Training request received. Read the job for current progress; the model remains inactive.' :
+        body.action === 'submit' ? 'Request received. Execution requires platform approval. Check the request for progress.' :
         body.action === 'cancel' ? 'Cancellation request returned the current durable job state. Unconfirmed process release continues to hold capacity.' :
         body.action === 'erase' ? 'Erasure request confirmed. Content is erased only when its lifecycle reports completion; unresolved process or storage holds remain visible.' :
         'Current caller-scoped training profiles and retained job evidence loaded.');
@@ -78,7 +78,7 @@ export default function TrainingWorkspace({ workspace, actor, canStart }: { work
   const read = (identifier: string) => send({ workspace_id: workspace, action: 'read', id: identifier, consent: false });
   return <section className="app-page">
     <h2>My training requests</h2>
-    <p>Training uses an operator-registered, caller-bound model and dataset profile. Review the complete fixed contract before submitting a training request. Model activation, promotion, rollback and retirement remain separate operator decisions.</p>
+    <p>Training uses an operator-registered, caller-bound model and dataset profile. Review the complete fixed contract before submitting a training request. A platform administrator must approve execution. Results remain private and inactive.</p>
     {!canStart && <p>New training review and submission are unavailable for this role or deployment setting. Current job reads, cancellation and erasure remain available through their existing authorization.</p>}
     {unreleased && <p>A returned job still has unconfirmed process release or requires reconciliation. Read and reconcile its existing attempt before reviewing another training job.</p>}
     <button type="button" disabled={busy} onClick={() => void send({ workspace_id: workspace, action: 'list', consent: false })}>Read registered profiles and retained jobs</button>
@@ -91,7 +91,7 @@ export default function TrainingWorkspace({ workspace, actor, canStart }: { work
       <button type="button" disabled={busy} onClick={() => void read(recovery)}>Read unconfirmed job</button></aside>}
     {report && <>
       <details><summary>Policy and caller scope</summary><p>Actor {report.actor_id} · Workspace {report.workspace_id}</p><p>{report.policy_mapping.join(' · ')}</p><p>No model activation occurred.</p></details>
-      <h3>Registered training profiles</h3>
+      {canStart && <><h3>Registered training profiles</h3>
       {!report.profiles.length && <p>No currently eligible training profile is reported for this actor and workspace. Retained job management remains available.</p>}
       {report.profiles.map((offer) => <article key={offer.profile_sha256}>
         <h4>{offer.profile.model_id} · {offer.profile.mode}</h4><Profile profile={offer.profile} />
@@ -100,7 +100,7 @@ export default function TrainingWorkspace({ workspace, actor, canStart }: { work
         <button type="button" disabled={busy || !canStart || !!recovery || unreleased || Date.parse(offer.profile.expires_at) <= Date.now()}
           onClick={() => void send({ workspace_id: workspace, action: 'review', id: crypto.randomUUID(), profile_sha256: offer.profile_sha256, consent: false })}>Review training request</button>
       </article>)}
-      <h3>My training results</h3>
+      </>}<h3>My training results</h3>
       <p>The list contains up to 30 retained caller-owned jobs. Read an older known job by its exact ID.</p>
       {!report.jobs.length && <p>No retained training jobs were returned.</p>}
       {report.jobs.map((job) => <article key={job.id}>
@@ -110,7 +110,7 @@ export default function TrainingWorkspace({ workspace, actor, canStart }: { work
         {!['queued', 'running'].includes(job.state) && job.erase_requested_at === null && <button type="button" disabled={busy || !!recovery} onClick={() => { setChange({ action: 'erase', job }); setChangeConfirmed(false); setReview(undefined); }}>Review private artifact erasure</button>}
       </article>)}
     </>}
-    {review && <fieldset disabled={busy || !canStart || !!recovery || unreleased}>
+    {canStart && review && <fieldset disabled={busy || !canStart || !!recovery || unreleased}>
       <legend>Exact training authorization review</legend>
       <Profile profile={review.profile} />
       <p>Job {review.job_id} · Actor {review.actor_id} · Workspace {review.workspace_id}</p>

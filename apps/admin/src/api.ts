@@ -272,8 +272,12 @@ export const adminApi = {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
+  trainingDecision:(base:string,token:string,id:string,workspace_id:string,decision_digest:string,action:'approve'|'cancel')=>
+    request<{job_id:string;action:string}>(base,token,'/v1/admin/training/'+encodeURIComponent(id)+'/decision',{
+      method:'POST',body:JSON.stringify({workspace_id,decision_digest,action,confirmed:true})
+    }),
   trainingRuns: (base: string, token: string) =>
-    request<{ training_runs: Array<Record<string, unknown>> }>(base, token, '/v1/admin/training'),
+    request<{ execution_enabled:boolean; training_runs: Array<Record<string, unknown>> }>(base, token, '/v1/admin/training'),
   updateMaintenance: (
     base: string,
     token: string,

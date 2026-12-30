@@ -180,11 +180,11 @@ def install_training_forms(app, *, invoke, access, ui, action, hidden, read_form
         if operation == "submit":
             if result["jobs"][0]["registry_sha256"] != values["registry_sha256"]:
                 bad_core()
-            return render_report(request, row, result, "Exact training admission receipt confirmed. The model remains inactive; current job state is shown below.")
+            return render_report(request, row, result, "Training request received. Platform approval is required for execution. The model remains inactive; current job state is shown below.")
         review = result["review"]
         payload = {"actor_id": str(session.user_id), "id": identifier, "profile_sha256": review["profile_sha256"],
                    "registry_sha256": review["registry_sha256"], "decision_digest": review["decision_digest"]}
-        content = "<p>Reviewing this fixed profile does not authorize training. The confirmation below binds the exact actor, workspace, job, model and data manifests, runtime, device and resource ceilings. Model activation and promotion remain separate.</p>"
+        content = "<p>Execution requires separate platform approval. The confirmation below binds the exact actor, workspace, job, model and data manifests, runtime, device and resource ceilings. Model activation and promotion remain separate.</p>"
         content += evidence(review["profile"]) + "<pre>" + e(json.dumps(review, indent=2)) + "</pre>"
         content += action(request, base(workspace) + "/submit", fields(payload) + confirm("Authorize this exact local training profile and resource contract for the displayed job. Do not activate or promote its output"), "Submit training request")
         return ui(request, "Review training request", content + link(base(workspace), "Discard review and read current jobs"), row=row)

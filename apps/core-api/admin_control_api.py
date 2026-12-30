@@ -346,6 +346,13 @@ def _resource_arguments(body, model_path):
     return ["--threads", str(body.threads), "--threads-batch", str(body.threads)] if body.threads else []
 
 
+class TrainingDecision(BaseModel, extra="forbid"):
+    workspace_id: UUID
+    decision_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    action: str = Field(pattern="^(approve|cancel)$")
+    confirmed: StrictBool
+
+
 class LocalModelLoadRequest(ModelResources):
     filename: str
     context_length: int = Field(default=2048, ge=512, le=8192)
@@ -1239,13 +1246,83 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         await _require_admin(actor, "models.read")
         conn = await _db_conn()
         try:
-            rows = await conn.fetch("""select r.id,j.workspace_id,j.state,j.created_at,j.attempt,j.cancel_requested_at,
-                j.finished_at,r.dispatched_at,r.retained_until,r.profile_sha256
+            rows = await conn.fetch("""
+                select r.id,j.workspace_id,j.state,j.created_at,j.deadline,j.attempt,j.cancel_requested_at,
+                  j.finished_at,r.dispatched_at,r.retained_until,r.profile_sha256,r.decision_digest,
+                  r.route->>'device' as device, a.approved_at,
+                  case when r.retained_until>now() and r.erase_requested_at is null then r.profile->>'model_id' end as model_id,
+                  case when r.retained_until>now() and r.erase_requested_at is null then r.profile->>'max_steps' end as max_steps,
+                  private.training_execution_allowed(j.id) as approved,
+                  j.deadline>now()+interval '30 seconds' and j.state='queued'
+                    and j.cancel_requested_at is null and r.dispatched_at is null
+                    and r.erase_requested_at is null and r.retained_until>now() as reviewable
                 from private.model_training_runs r join private.durable_jobs j on j.id=r.id
-                order by j.created_at desc limit $1""", limit)
+                left join private.training_execution_approvals a on a.job_id=j.id
+                where j.kind='model_training'
+                order by (j.state in ('queued','running')) desc,j.created_at desc limit $1""", limit)
         finally:
             await conn.close()
-        return {"training_runs": [dict(r) for r in rows]}
+        return {"training_runs": [dict(r) for r in rows],
+                "execution_enabled":os.getenv("THINKFRAME_TRAINING_ENABLED") == "true"}
+
+    @router.post("/training/{job_id}/decision")
+    async def decide_training(job_id: UUID, body: TrainingDecision, actor: UUID = Depends(identity)):
+        caller = await _require_admin(actor, "training.manage")
+        if not body.confirmed:
+            raise HTTPException(400, "Confirm the reviewed training request")
+        conn = await _db_conn()
+        try:
+            async with conn.transaction():
+                row = await conn.fetchrow("""
+                    select j.state,j.actor_id,j.deadline>clock_timestamp()+interval '30 seconds'
+                      and r.retained_until>clock_timestamp() and r.erase_requested_at is null
+                      and r.dispatched_at is null and r.profile is not null
+                      and (r.profile->>'expires_at')::timestamptz>clock_timestamp()
+                      and private.training_actor_allowed(j.workspace_id,j.actor_id)
+                      and private.workload_admitted(j.actor_id,j.workspace_id,'model_training_enabled') as eligible
+                    from private.durable_jobs j join private.model_training_runs r on r.id=j.id
+                    where j.id=$1 and j.workspace_id=$2 and r.decision_digest=$3
+                      and j.kind='model_training' and j.state in ('queued','running')
+                      and j.cancel_requested_at is null for update of j,r
+                """,job_id,body.workspace_id,body.decision_digest)
+                if not row:
+                    raise HTTPException(409, "Training request changed. Refresh the queue.")
+                if not await conn.fetchval("""
+                    select 1 from private.admin_role_assignments a
+                    join private.admin_role_permissions p using(role_key)
+                    where a.user_id=$1 and p.permission_key='training.manage'
+                      and a.organization_id is null and a.workspace_id is null
+                      and a.revoked_at is null and a.suspended_at is null for share of a,p
+                """,caller.user_id):
+                    raise HTTPException(403, "Training permission unavailable")
+                if body.action == "approve":
+                    if (os.getenv("THINKFRAME_TRAINING_ENABLED") != "true" or not row["eligible"]
+                            or row["state"] != "queued"):
+                        raise HTTPException(409, "Training admission unavailable")
+                    if not await conn.fetchval("""
+                        insert into private.training_execution_approvals(job_id,decision_digest,reviewer)
+                        values($1,$2,$3) on conflict(job_id) do nothing returning job_id
+                    """,job_id,body.decision_digest,caller.user_id):
+                        raise HTTPException(409, "Training request already reviewed")
+                else:
+                    await conn.execute("""
+                        with changed as (
+                          update private.durable_jobs set cancel_requested_at=clock_timestamp(),
+                            updated_at=clock_timestamp(),
+                            state=case when state='queued' then 'cancelled' else state end,
+                            finished_at=case when state='queued' then clock_timestamp() else null end,
+                            error_code=case when state='queued' then 'CANCELLED' else null end
+                          where id=$1 returning durable_jobs as job
+                        ) select private.record_job_event(job,'CANCEL_REQUESTED') from changed
+                    """,job_id)
+                await conn.execute("""
+                    insert into public.audit_events(actor_user_id,workspace_id,event_type,metadata)
+                    values($1,$2,'admin.training_decision',$3::jsonb)
+                """,caller.user_id,body.workspace_id,json.dumps({"job_id":str(job_id),"action":body.action,
+                    "decision_digest":body.decision_digest}))
+        finally:
+            await conn.close()
+        return {"job_id":job_id,"action":body.action}
 
     @router.get("/maintenance")
     async def get_maintenance(actor: UUID = Depends(identity)):

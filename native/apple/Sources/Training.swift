@@ -23,7 +23,7 @@ struct TrainingView:View {
     var body:some View {
         Form {
             Section("My training requests") {
-                Text("Review a fixed operator-registered model and dataset profile before submitting a training request. Activation, promotion, rollback and retirement remain separate operator decisions.")
+                Text("Review a fixed operator-registered model and dataset profile before submitting a training request. Execution requires platform approval. Activation, promotion, rollback and retirement remain separate operator decisions.")
                 if !canStart {Text("New training requires an authorized owner or administrator. Current authorized job reads, cancellation and erasure remain available.")}
                 if unreleased {Text("A returned job still has unconfirmed process release or requires reconciliation. Read its existing attempt before reviewing another training job.")}
                 Button("Read registered profiles and retained jobs"){send("list")}
@@ -130,7 +130,7 @@ struct TrainingView:View {
                 if mutation || (action=="read" && id==oldRecovery) || (action=="list" && value.jobs.contains{$0.id==oldRecovery}) {recovery=nil}
                 switch action {
                 case "review":notice="Exact profile and route verified. Review alone does not authorize training."
-                case "submit":notice="Training request received. Read this job for current progress; its output remains inactive."
+                case "submit":notice="Training request received. Platform approval is required for execution. Read this job for current progress; its output remains inactive."
                 case "cancel":notice="Cancellation request returned the current durable state. Unconfirmed release continues to hold capacity."
                 case "erase":notice="Erasure request confirmed. Physical cleanup and unresolved holds remain visible until settled."
                 default:notice="Current caller-scoped training profiles and job evidence loaded."

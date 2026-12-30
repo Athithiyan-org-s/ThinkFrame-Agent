@@ -56,7 +56,7 @@ export async function workspaceTraining(parent:HTMLElement,workspace:string,acto
       report=value;review=command.action==='submit'?undefined:value.review??undefined;change=undefined;
       if(mutation||command.action==='read'&&command.id===oldRecovery||command.action==='list'&&value.jobs.some((job:Row)=>job.id===oldRecovery))recovery=undefined;
       render();notice.textContent=command.action==='review'?'Exact profile and route verified. Review alone does not authorize training.':
-        command.action==='submit'?'Training request received. Read the job for progress; its output remains inactive.':
+        command.action==='submit'?'Training request received. Platform approval is required for execution. Read the job for progress; its output remains inactive.':
         command.action==='cancel'?'Cancellation returned the current durable state. Unconfirmed process release continues to hold capacity.':
         command.action==='erase'?'Erasure request confirmed. Physical cleanup and unresolved holds remain visible until settled.':'Current caller-scoped profiles and retained job evidence loaded.';
     }catch{
@@ -67,7 +67,7 @@ export async function workspaceTraining(parent:HTMLElement,workspace:string,acto
   }
   function render(){
     controls.replaceChildren();text(controls,'My training requests','h3');
-    text(controls,'Review a fixed operator-registered model and dataset profile before submitting a training request. Activation, promotion, rollback and retirement remain separate operator decisions.');
+    text(controls,'Review a fixed operator-registered model and dataset profile before submitting a training request. Execution requires platform approval. Activation, promotion, rollback and retirement remain separate operator decisions.');
     text(controls,'Actor '+actor+' · Workspace '+workspace);
     if(!canStart)text(controls,'New training requires an authorized owner or administrator. Current authorized job reads, cancellation and erasure remain available.');
     if(unreleased())text(controls,'A returned job still has unconfirmed process release or requires reconciliation. Read its existing attempt before reviewing another training job.');

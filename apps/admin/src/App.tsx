@@ -85,6 +85,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
     maintenance: { maintenance_mode: boolean; draining: boolean };
   } | null>(null);
   const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
+  const [trainingEnabled,setTrainingEnabled]=useState(false);
   const [modelsScan, setModelsScan] = useState<LocalModelInspectResponse | null>(null);
   const [vramCheck, setVramCheck] = useState<LocalModelInspectResponse | null>(null);
   const [context,setContext]=useState('2048');
@@ -148,6 +149,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
         setRows([res.policy]);
       } else if (tab === 'training') {
         const res = await adminApi.trainingRuns(apiBase, token);
+        setTrainingEnabled(res.execution_enabled);
         setRows(res.training_runs);
       } else if (tab === 'workflows') {
         const res = await adminApi.workflows(apiBase, token);
@@ -492,6 +494,33 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
               </ul>
             </section>
           )}
+
+          {caps && tab==='training' && <section className="card">
+            <h2>Shared training queue</h2>
+            <p>{trainingEnabled?'Approval permits the offline worker to claim the exact request while its profile and resource limits remain valid.':'New training execution is disabled.'} Outputs require separate activation.</p>
+            {caps.permissions.includes('training.manage') && rows.filter(r=>['queued','running'].includes(String(r.state))&&!r.cancel_requested_at).map(r=>{
+              async function decide(action:'approve'|'cancel'){
+                const message=action==='approve'?'Approve execution of':'Request cancellation of';
+                if(!window.confirm(message+' training job '+r.id+' in workspace '+r.workspace_id+'?'))return;
+                setLoading(true);setError(null);
+                try{
+                  const result=await adminApi.trainingDecision(apiBase,token,String(r.id),String(r.workspace_id),String(r.decision_digest),action);
+                  if(result.job_id!==r.id||result.action!==action)throw Error();
+                  await loadActiveTab();
+                }catch(e){setError(e instanceof AdminApiError?e.message:'Decision unconfirmed. Refresh before retrying.');}
+                finally{setLoading(false);}
+              }
+              return <details key={String(r.id)}>
+                <summary>{String(r.model_id??'Training request')} · {String(r.state)} · {String(r.id)}</summary>
+                <p>Workspace {String(r.workspace_id)} · {String(r.device)} · Up to {String(r.max_steps)} steps</p>
+                <p>Deadline {String(r.deadline)} · Profile {String(r.profile_sha256)}</p>
+                <p>Decision {String(r.decision_digest)}</p>
+                {r.approved_at ? <p>{r.approved?'Approved':'Approval currently inactive'}</p>:
+                  <button disabled={loading||!trainingEnabled||!r.reviewable} onClick={()=>void decide('approve')}>Approve execution</button>}
+                <button disabled={loading} onClick={()=>void decide('cancel')}>Request cancellation</button>
+              </details>;
+            })}
+          </section>}
 
           {caps && tab === 'objectives' && caps.permissions.includes('objectives.cancel') &&
             rows.filter(row => row.kind === 'objective' && (row.status === 'active' || Number(row.active_requests) > 0))

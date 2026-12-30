@@ -2013,3 +2013,5 @@ Phase 20 · AAI-07 · In Progress — Admission controls present server-enforced
 Phase 20 · In Progress — Scoped provider edits check current versions, individual provider choices and exact USD precision. Reservations serialize against policy creation. Automatic paid fallback remains disabled. Owner validation pending.
 
 Phase 20 · In Progress — Prioritize new chat and productivity, move caller-owned training to personal requests, separate model discovery and comparison, and group permission-filtered Admin tools under ThinkFrame branding. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — Admin reviews immutable training requests under training.manage with audited cancellation and database dispatch enforcement across clients. Owner validation pending.
