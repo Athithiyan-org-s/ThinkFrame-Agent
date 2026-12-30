@@ -2073,3 +2073,5 @@ Phase 16 · In Progress — Python Web verifies encrypted archive scope locally 
 Phase 20 · In Progress — Tauri exports settled conversations, validates scoped copy receipts, opens device and workspace archives and accepts selected references into local drafts. Owner validation pending.
 
 Phase 20 · In Progress — stale grant sets fail closed, restoration requires an active confirmed target and audit records identify changed grants. Owner validation pending.
+
+Phase 20 · In Progress — scoped five-minute resource charts use measured samples, preserve gaps, coalesce GPU reads and keep admission probes fresh. Owner validation pending.

@@ -3,10 +3,10 @@ export interface AdminCapabilities {
   roles: string[];
   permissions: string[];
   capabilities: {
-    gpu_cuda: boolean;
-    llama_cpp_cli: boolean;
-    llama_cpp_server: boolean;
-    local_models_count: number;
+    gpu_cuda: boolean|null;
+    llama_cpp_cli: boolean|null;
+    llama_cpp_server: boolean|null;
+    local_models_count: number|null;
     ollama_disabled: boolean;
     free_local_default: boolean;
     paid_providers_optional: boolean;
@@ -25,6 +25,8 @@ export interface GpuInfo {
 
 export interface HardwareTelemetry {
   cpu_count: number;
+  sampled_at:number;
+  cpu:{scope:'cgroup'|'host'|null;used_pct:number|null};
   ram: { total_mib: number | null; available_mib: number | null; used_pct: number | null };
   gpu: { available: boolean; gpus: GpuInfo[]; error?: string };
   disk: { total_gb: number; free_gb: number };

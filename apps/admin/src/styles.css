@@ -322,3 +322,8 @@ td {
 .usage-bars>div{display:grid;grid-template-columns:6rem 1fr minmax(4rem,auto);align-items:center;gap:.5rem;padding:.32rem 0;font-size:.82rem}
 .usage-bars progress{width:100%;height:.85rem;accent-color:#2989da}
 .usage-bars strong{text-align:right}
+.resource-trend{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));gap:1rem}
+.resource-trend article{min-width:0;border:1px solid var(--stroke);padding:1rem;border-radius:12px}
+.resource-trend h3{font-size:.9rem;margin:0 0 .4rem;overflow-wrap:anywhere}
+.resource-trend strong{font-size:1.4rem;font-variant-numeric:tabular-nums}
+.resource-trend svg{display:block;width:100%;margin-top:.75rem;color:#28ae94}

@@ -212,6 +212,52 @@ def _gpu_telemetry() -> dict[str, Any]:
         return {"available": False, "gpus": [], "error": "Service unavailable"}
 
 
+# Coalesce overlapping read-only probes. Model admission always samples afresh.
+_gpu_sample = None
+_gpu_sample_lock = asyncio.Lock()
+
+
+async def _reported_gpu():
+    global _gpu_sample
+    async with _gpu_sample_lock:
+        if _gpu_sample is None or time.monotonic() - _gpu_sample[0] >= 3:
+            result = await asyncio.to_thread(_gpu_telemetry)
+            _gpu_sample = (time.monotonic(), result)
+        return _gpu_sample[1]
+
+
+def _cpu_snapshot():
+    group = Path("/sys/fs/cgroup")
+    if (group / "cpu.max").is_file():
+        quota, period = (group / "cpu.max").read_text().split()
+        capacity = len(os.sched_getaffinity(0))
+        if quota != "max":
+            capacity = min(capacity, int(quota) / int(period))
+        usage = dict(line.split() for line in (group / "cpu.stat").read_text().splitlines())
+        return "cgroup", int(usage["usage_usec"]), time.monotonic_ns() / 1000, capacity
+    if os.name == "nt":
+        idle, kernel, user = ctypes.c_uint64(), ctypes.c_uint64(), ctypes.c_uint64()
+        if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle),ctypes.byref(kernel),ctypes.byref(user)):
+            raise OSError
+        total = kernel.value + user.value
+        return "host", total - idle.value, total, 1
+    ticks = [int(n) for n in Path("/proc/stat").read_text().splitlines()[0].split()[1:9]]
+    return "host", sum(ticks)-ticks[3]-ticks[4], sum(ticks), 1
+
+
+async def _cpu_usage():
+    try:
+        scope, usage, start, capacity = await asyncio.to_thread(_cpu_snapshot)
+        await asyncio.sleep(0.35)
+        source, current, end, limit = await asyncio.to_thread(_cpu_snapshot)
+        if source==scope and capacity==limit and capacity>0 and current>=usage and end>start:
+            percent = 100 * (current-usage) / ((end-start)*capacity)
+            return {"scope":scope, "used_pct":round(min(percent,100),1)}
+    except (ValueError, OSError, AttributeError, KeyError, IndexError, ZeroDivisionError):
+        pass
+    return {"scope":None, "used_pct":None}
+
+
 def _ram_telemetry() -> dict[str, Any]:
     class _MemoryStatusEx(ctypes.Structure):
         _fields_ = [
@@ -229,7 +275,8 @@ def _ram_telemetry() -> dict[str, Any]:
     if os.name == "nt":
         stat = _MemoryStatusEx()
         stat.dwLength = ctypes.sizeof(_MemoryStatusEx)
-        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat))
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+            return {"total_mib":None,"available_mib":None,"used_pct":None}
         return {
             "total_mib": stat.ullTotalPhys // (1024 * 1024),
             "available_mib": stat.ullAvailPhys // (1024 * 1024),
@@ -617,7 +664,14 @@ def install_admin_routes(app: FastAPI, identity) -> None:
     @router.get("/capabilities")
     async def get_capabilities(actor: UUID = Depends(identity)):
         caller = await _require_admin(actor, "dashboard.read")
-        gpu = _gpu_telemetry()
+        gpu = await _reported_gpu() if "telemetry.read" in caller.permissions else None
+        model_access = "models.read" in caller.permissions
+        count = None
+        if model_access:
+            try:
+                count = len(await asyncio.to_thread(_scan_gguf_files))
+            except OSError:
+                pass
         llama_cli = _llama_executable("llama-completion.exe") or _llama_executable("llama-cli.exe")
         llama_srv = _llama_executable("llama-server.exe")
         return {
@@ -625,10 +679,10 @@ def install_admin_routes(app: FastAPI, identity) -> None:
             "roles": caller.roles,
             "permissions": sorted(caller.permissions),
             "capabilities": {
-                "gpu_cuda": gpu["available"],
-                "llama_cpp_cli": llama_cli is not None,
-                "llama_cpp_server": llama_srv is not None,
-                "local_models_count": len(_scan_gguf_files()),
+                "gpu_cuda": bool(_admitted_devices(gpu)) if gpu is not None else None,
+                "llama_cpp_cli": llama_cli is not None if model_access else None,
+                "llama_cpp_server": llama_srv is not None if model_access else None,
+                "local_models_count": count,
                 "ollama_disabled": True,
                 "free_local_default": True,
                 "paid_providers_optional": True,
@@ -638,11 +692,15 @@ def install_admin_routes(app: FastAPI, identity) -> None:
     @router.get("/telemetry/hardware")
     async def get_hardware_telemetry(actor: UUID = Depends(identity)):
         await _require_admin(actor, "telemetry.read")
-        disk = shutil.disk_usage(Path.cwd())
+        cpu, gpu, disk = await asyncio.gather(
+            _cpu_usage(), _reported_gpu(), asyncio.to_thread(shutil.disk_usage,Path.cwd())
+        )
         return {
             "cpu_count": _cpu_slots(),
+            "sampled_at": int(time.time()*1000),
+            "cpu": cpu,
             "ram": _ram_telemetry(),
-            "gpu": _gpu_telemetry(),
+            "gpu": gpu,
             "disk": {
                 "total_gb": round(disk.total / (1024**3), 2),
                 "free_gb": round(disk.free / (1024**3), 2),
@@ -667,7 +725,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         redis_ok = False
         redis_err = None
         try:
-            client = aioredis.from_url(_redis_url(), socket_connect_timeout=2.0)
+            client = aioredis.from_url(_redis_url(), socket_connect_timeout=2.0, socket_timeout=2.0)
             try:
                 redis_ok = bool(await client.ping())
             finally:
@@ -684,7 +742,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                 {
                     "name": "llama-cpp",
                     "status": "available" if llama_srv else "unavailable",
-                    "binary": str(llama_srv) if llama_srv else None,
+
                 },
             ]
         }
@@ -841,8 +899,9 @@ def install_admin_routes(app: FastAPI, identity) -> None:
     @router.post("/local-models/inspect")
     async def inspect_local_models(body: LocalModelInspectRequest, actor: UUID = Depends(identity)):
         await _require_admin(actor, "models.read")
-        files = _scan_gguf_files()
-        gpu = _gpu_telemetry()
+        files, gpu = await asyncio.gather(
+            asyncio.to_thread(_scan_gguf_files), asyncio.to_thread(_gpu_telemetry)
+        )
         devices = _admitted_devices(gpu)
         selected = next((g for g in devices if not body.gpu_uuid or g["uuid"]==body.gpu_uuid),None)
         vram_avail = selected["vram_free_mib"] if selected else None
@@ -1055,7 +1114,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         return {
             "counts": dict(counts) if counts else {},
             "maintenance": dict(maint),
-            "gpu": _gpu_telemetry() if "telemetry.read" in caller.permissions else None,
+            "gpu": await _reported_gpu() if "telemetry.read" in caller.permissions else None,
         }
 
     @router.get("/users")

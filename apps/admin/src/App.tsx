@@ -1,3 +1,4 @@
+import { ResourceTrend } from './ResourceTrend';
 import { ProviderLimits } from './ProviderLimits';
 import { FeatureHistory, WorkloadControls } from './WorkloadControls';
 import { Usage } from './Usage';
@@ -136,6 +137,10 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
       const c = await adminApi.capabilities(apiBase, token);
       if(stale())return;
       setCaps(c);
+      if(!c.permissions.includes('telemetry.read')){
+        setHardware(null);
+        setServices([]);
+      }
       if (!c.permissions.includes(required[tab])) {
         setTab('overview');
         return;
@@ -397,6 +402,8 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                 {g.vram_total_mib>0 && <meter max={g.vram_total_mib} value={g.vram_total_mib-g.vram_free_mib}/>}</label>)}
             </section>}
 
+          {caps?.permissions.includes('telemetry.read') && hardware && ['overview','hardware'].includes(tab) &&
+            <ResourceTrend key={caps.user_id} hardware={hardware}/>}
           {error && <div role="alert" className="card error">{error}
             {retryRead && ['overview','hardware','infrastructure'].includes(tab) && <p>Waiting for the administration service. This view will reconnect automatically.</p>}
           </div>}
@@ -406,16 +413,18 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
               <section className="card">
                 <h2>Capabilities & Roles</h2>
                 <p>Roles: {caps.roles.join(', ')}</p>
-                <p>CUDA GPU: {caps.capabilities.gpu_cuda ? 'Available' : 'Unavailable'}</p>
-                <p>llama.cpp Server: {caps.capabilities.llama_cpp_server ? 'Available' : 'Unavailable'}</p>
-                <p>Approved GGUF Models: {caps.capabilities.local_models_count}</p>
+                {caps.permissions.includes('telemetry.read')&&<p>CUDA devices eligible for selection · {caps.capabilities.gpu_cuda ? 'Detected' : 'Unavailable'}</p>}
+                {caps.permissions.includes('models.read')&&<>
+                  <p>llama.cpp server executable · {caps.capabilities.llama_cpp_server ? 'Available' : 'Unavailable'}</p>
+                  <p>GGUF files in approved directories · {caps.capabilities.local_models_count??'Unavailable'}</p>
+                </>}
                 <p>Default inference · Free and local</p>
               </section>
 
-              {hardware && (
+              {caps.permissions.includes("telemetry.read") && hardware && (
                 <section className="card">
                   <h2>Hardware Telemetry</h2>
-                  <p>CPU Cores: {hardware.cpu_count}</p>
+                  <p>CPU slots · {hardware.cpu_count}</p>
                   <p>
                     RAM: {hardware.ram.available_mib ?? '?'} / {hardware.ram.total_mib ?? '?'} MiB free (
                     {hardware.ram.used_pct ?? '?'}% used)
@@ -431,7 +440,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                 </section>
               )}
 
-              <section className="card">
+              {caps.permissions.includes("telemetry.read") && <section className="card">
                 <h2>Infrastructure Services</h2>
                 {!services.length && <p>{loading?'Loading services…':'No service telemetry available.'}</p>}
                 <ul>
@@ -442,7 +451,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                     </li>
                   ))}
                 </ul>
-              </section>
+              </section>}
 
             </div>
           )}
@@ -623,7 +632,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
           {caps && tab === 'hardware' && hardware && (
             <section className="card">
               <h2>GPU & Hardware Telemetry</h2>
-              <p>CPU Cores: {hardware.cpu_count}</p>
+              <p>CPU slots · {hardware.cpu_count}</p>
               <p>RAM: {hardware.ram.available_mib ?? '?'} / {hardware.ram.total_mib ?? '?'} MiB free</p>
               {hardware.gpu.gpus.map((g) => (
                 <p key={g.uuid}>{g.name} · {g.vram_free_mib} / {g.vram_total_mib} MiB free · {g.temperature_c==null?'Temperature unavailable':g.temperature_c+'°C'} · {g.utilization_pct==null?'Utilization unavailable':g.utilization_pct+'% utilization'}</p>
