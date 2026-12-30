@@ -61,7 +61,22 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
   const [busy,setBusy] = useState(false);
   const [loading,setLoading] = useState(true);
   const [filter,setFilter] = useState('');
-  const [passphrase,setPassphrase] = useState('');
+  const [passphrase,changePassphrase] = useState('');
+  const archiveEpoch=useRef(0);
+  function setPassphrase(value:string) {
+    archiveEpoch.current++;
+    changePassphrase(value);
+  }
+  useEffect(()=>{
+    function clearSecret() {
+      if(document.hidden) setPassphrase('');
+    }
+    document.addEventListener('visibilitychange',clearSecret);
+    return ()=>{
+      archiveEpoch.current++;
+      document.removeEventListener('visibilitychange',clearSecret);
+    };
+  },[]);
   const [history,setHistory] = useState(false);
   const [refresh,setRefresh] = useState(0);
   const [planner,setPlanner] = useState<{text:string;visible:boolean}>();
@@ -146,6 +161,29 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
   function update(next: Thread) {
     setThreads(old => old.map((t,i) => i===index ? next : t));
   }
+  function renameThread() {
+    const title=window.prompt('Conversation name (up to 100 characters)',current.title)?.trim();
+    if (!title) return;
+    if (title.length>100 || /[\u0000-\u001f\u007f]/.test(title)) {
+      setNotice('Use a single line of up to 100 characters.');
+      return;
+    }
+    update({...current,title});
+  }
+
+  function quote(turn:Turn) {
+    const answer=turn.replies[turn.preferred].answer;
+    const text=draft+(draft?'\n\n':'')+'Archived conversation excerpt for review:\n'+
+      [turn.prompt,answer].filter(Boolean).join('\n').split('\n').map(line=>'> '+line).join('\n')+'\n';
+    if (size(compose(text,explain))>8000) {
+      setNotice('The excerpt exceeds the message limit. Copy a shorter passage.');
+      return;
+    }
+    setDraft(text);
+    setNotice('Excerpt added as quoted text. Review it before sending.');
+    composer.current?.focus();
+  }
+
   function branch(turn:number) {
     start({...current,turns:current.turns.slice(0,turn)});
     setDraft(current.turns[turn].prompt);
@@ -196,7 +234,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
     const abort = new AbortController();
     controller.current=abort;setBusy(true);setNotice('');
     const replies:Reply[] = chosen.map(model=>({model:key(model),answer:'',state:'waiting'}));
-    const title = previous.length ? current.title : prompt.slice(0,65);
+    const title = previous.length || (!current.turns.length && current.title!=='New conversation') ? current.title : prompt.slice(0,65);
     const destination = retry===undefined ? index : threads.length;
     const snapshot = () => ({title,turns:[...previous,{prompt,replies:[...replies],preferred:0}]});
     if (retry!==undefined) start(snapshot()); else update(snapshot());
@@ -238,13 +276,20 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
     if(controller.current===abort){controller.current=null;setBusy(false);setImage(undefined);}
   }
 
+  async function encryptCurrent() {
+    const version=archiveEpoch.current;
+    const turns=current.turns.map(t=>({id:crypto.randomUUID(),model:t.replies[t.preferred].model,
+      prompt:t.prompt,answer:t.replies[t.preferred].answer||null}));
+    const blob=await encrypt(transcript.parse({actor,workspace,title:current.title,turns}),passphrase);
+    if (version!==archiveEpoch.current || document.hidden) throw Error();
+    return blob;
+  }
+
   async function seal() {
     if(passphrase.trim().length<16 || !current.turns.length) throw Error();
     setBusy(true);
     try {
-        const turns=current.turns.map(t=>({id:crypto.randomUUID(),model:t.replies[t.preferred].model,
-          prompt:t.prompt,answer:t.replies[t.preferred].answer||null}));
-        return await encrypt(transcript.parse({actor,workspace,title:current.title,turns}),passphrase);
+      return await encryptCurrent();
     } finally {setBusy(false);setPassphrase('');}
   }
 
@@ -256,18 +301,24 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
   }
 
   const archiveRevision=revision.current;
+  const secretRevision=archiveEpoch.current;
   async function archive(file?:File) {
-    if(passphrase.trim().length<16 || busy || controller.current || archiveRevision!==revision.current) return;
+    if(passphrase.trim().length<16 || busy || controller.current || archiveRevision!==revision.current ||
+       secretRevision!==archiveEpoch.current || document.hidden) {
+      setNotice('Archive request stopped because the selection changed. Open it again.');
+      return;
+    }
     setBusy(true);
     try {
       if (file) {
         const data=await decrypt(file,passphrase);
-        if(data.workspace!==workspace || data.actor!==actor)throw Error();
+        if(data.workspace!==workspace || data.actor!==actor || document.hidden ||
+           secretRevision!==archiveEpoch.current || archiveRevision!==revision.current)throw Error();
         start({title:data.title||'Imported conversation',turns:data.turns.map(t=>({prompt:t.prompt,preferred:0,
           replies:[{model:t.model,answer:t.answer||'',state:'imported'}]}))});
         setNotice('Opened a text copy. Previous messages are excluded from new requests.');
       } else {
-        const blob=await seal();
+        const blob=await encryptCurrent();
         const link=document.createElement('a');link.href=URL.createObjectURL(blob);
         link.download='thinkframe-conversation.tfc';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);
         setNotice('Encrypted text archive requested. Keep the passphrase separately.');
@@ -276,6 +327,10 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
     finally {setPassphrase('');setBusy(false);}
   }
 
+  const query=filter.trim().toLowerCase();
+  const matches=history ? threads.map((thread,i)=>({thread,i})).filter(({thread})=>
+    !query || thread.title.toLowerCase().includes(query) || thread.turns.some(turn=>
+      turn.prompt.toLowerCase().includes(query) || turn.replies.some(reply=>reply.answer.toLowerCase().includes(query)))) : [];
   const preview=contextFor(current.turns,compose(draft,explain),Boolean(image));
   function picker(id:string,change:(id:string)=>void,label:string) {
     return <select aria-label={label} disabled={busy||loading} value={id} onChange={e=>change(e.target.value)}>
@@ -304,11 +359,13 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
     </header>
     {history && <aside>
       <input type="search" placeholder="Search conversations" aria-label="Search conversations" value={filter} onChange={e=>setFilter(e.target.value)}/>
-      {threads.map((thread,i)=>[thread.title,...thread.turns.map(t=>t.prompt)].join(' ').toLowerCase().includes(filter.toLowerCase()) &&
-        <button key={i} disabled={busy} onClick={()=>selectThread(i)}>{thread.title}{i!==index&&(drafts.current[i]?.text||drafts.current[i]?.image)?' · Draft':''}</button>)}
+      <button disabled={busy} onClick={renameThread}>Rename current chat</button>
+      {!matches.length && <p role="status">No titles, prompts or answers match.</p>}
+      {matches.map(({thread,i})=>
+        <button key={i} aria-current={i===index?'true':undefined} disabled={busy} onClick={()=>selectThread(i)}>{thread.title}{i!==index&&(drafts.current[i]?.text||drafts.current[i]?.image)?' · Draft':''}</button>)}
       <button disabled={busy} onClick={removeThread}>Remove current conversation</button>
       <p>Conversations and unsent drafts stay in this page until you leave. Save selected answers and prompts explicitly to reopen them. Attachments are included as text only. Archives support up to 100 turns, 4,000 characters per prompt and 12,000 per answer. Model usage records are retained separately.</p>
-      <input type="password" placeholder="Passphrase · 16+ characters" aria-label="Archive passphrase" autoComplete="off" value={passphrase} onChange={e=>setPassphrase(e.target.value)}/>
+      <input type="password" disabled={busy} placeholder="Passphrase · 16+ characters" aria-label="Archive passphrase" autoComplete="off" value={passphrase} onChange={e=>setPassphrase(e.target.value)}/>
       <button disabled={busy||passphrase.trim().length<16||!current.turns.length} onClick={()=>void archive()}>Export encrypted text</button>
       <label>Open archive <input type="file" accept=".tfc" disabled={busy||passphrase.trim().length<16}
         onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void archive(f);}}/></label>
@@ -341,6 +398,8 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
           onClick={()=>update({...current,turns:current.turns.map((t,k)=>k===i?{...t,excluded:!t.excluded}:t)})}>
           {turn.excluded?'Allow in context':'Exclude from context'}
         </button>}
+        {turn.replies[turn.preferred].state==='imported' &&
+          <button disabled={busy} onClick={()=>quote(turn)}>Quote in draft</button>}
         <button disabled={busy} onClick={()=>branch(i)}>Edit as new chat</button>
         <button disabled={busy||!selection} onClick={()=>void send(i)}>Regenerate text</button>
       </article>)}
