@@ -171,7 +171,7 @@ async def discover_available_models(user_id: UUID, workspace_id: UUID | None = N
         if pk not in limits or pk not in {"openai", "anthropic", "gemini", "compatible", "openrouter"} or not isinstance(catalog, dict) or not isinstance(catalog.get(pk), dict):
             continue
         for model in catalog[pk]:
-            if not model_id or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,159}", model) or ".." in model:
+            if not isinstance(model, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,159}", model) or ".." in model:
                 continue
             try:
                 price = tariff(pk, model)
