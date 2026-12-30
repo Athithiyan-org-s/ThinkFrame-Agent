@@ -2135,3 +2135,5 @@ AAI-02 · AAI-08 · In Progress — expose plan and step accounting, isolate att
 Phase 20 · S2-05 · In Progress — Shared local stream validation, bounded prompts, paid settlement before finish filtering, partial answer isolation and mobile chat deadlines. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — Workspace and actor scoped discovery, active route pinning, projector and knowledge availability, output limits and retained explicit choices. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — Permission-specific agent and workflow directories, durable run metadata and checkpoint counts, transaction-bound cancellation grants. Owner validation pending.

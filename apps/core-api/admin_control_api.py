@@ -515,15 +515,6 @@ async def _request_job_cancellation(conn, job_id):
     """, job_id)
 
 
-async def _active_jobs(conn, kinds, limit):
-    return [dict(row) for row in await conn.fetch("""
-        select id,workspace_id,kind,state,fence,attempt,created_at,deadline,
-            heartbeat_at,cancel_requested_at,effect_started_at
-        from private.durable_jobs where kind=any($1::text[]) and state in ('queued','running')
-        order by deadline,id limit $2
-    """, kinds,limit)]
-
-
 class TrainingDecision(BaseModel, extra="forbid"):
     fence: int = Field(strict=True, ge=0, le=9007199254740991)
     expected_state: str = Field(pattern="^(queued|running)$")
@@ -1542,16 +1533,13 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         conn = await _db_conn()
         try:
             async with conn.transaction():
+                await _lock_platform_permission(conn,actor,permission)
                 state = await conn.fetchval("""
                     select state from private.durable_jobs
                     where id=$1 and workspace_id=$2 and kind=$3 and fence=$4
                       and state in ('queued','running') and cancel_requested_at is null
-                      and exists(select from private.admin_role_assignments a
-                        join private.admin_role_permissions p using(role_key)
-                        where a.user_id=$5 and p.permission_key=$6 and a.organization_id is null
-                          and a.workspace_id is null and a.revoked_at is null and a.suspended_at is null)
                     for update
-                """,job_id,body.workspace_id,body.kind,body.fence,actor,permission)
+                """,job_id,body.workspace_id,body.kind,body.fence)
                 if not state:
                     raise HTTPException(409,"Job or permission changed. Refresh before retrying.")
                 await _request_job_cancellation(conn,job_id)
@@ -1564,34 +1552,81 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         finally:
             await conn.close()
 
-    @router.get("/agents")
-    async def list_agents(limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
-        await _require_admin(actor, "agents.read")
-        conn = await _db_conn()
+    # Only operational metadata is searchable. Never include plan bodies, output,
+    # secrets, titles or error messages, even in the search predicate.
+    projections = {
+        "agents": {
+            "jobs": "select id,workspace_id,kind,state,fence,attempt,created_at,deadline,heartbeat_at,cancel_requested_at,effect_started_at from private.durable_jobs where kind in ('agent_run','team_run') and state in ('queued','running')",
+            "runs": """select j.id,j.workspace_id,j.kind as job_type,j.state,j.attempt,j.created_at,
+                       j.deadline,j.cancel_requested_at,r.agent_id,r.agent_version
+                       from private.durable_jobs j left join private.offline_agent_runs r
+                         on (r.id,r.workspace_id,r.actor_id)=(j.id,j.workspace_id,j.actor_id)
+                       where j.kind in ('agent_run','team_run')""",
+            "agents": "select id,workspace_id,plan_id,role,budget_tokens,budget_vram_mb,created_at from private.aai_agent_identities",
+            "teams": "select id,workspace_id,total_step_limit,allow_parallel,state,created_at,expires_at from private.agent_teams",
+        },
+        "workflows": {
+            "jobs": "select id,workspace_id,kind,state,fence,attempt,created_at,deadline,heartbeat_at,cancel_requested_at,effect_started_at from private.durable_jobs where kind='workflow_run' and state in ('queued','running')",
+            "runs": """select j.id,j.workspace_id,j.state,j.attempt,j.created_at,j.deadline,
+                       j.cancel_requested_at,jsonb_array_length(r.plan) as total_steps,
+                       (select count(*) from jsonb_object_keys(p.results)) as saved_steps
+                       from private.durable_jobs j left join private.tool_workflow_runs r
+                         on (r.id,r.workspace_id,r.actor_id)=(j.id,j.workspace_id,j.actor_id)
+                       left join private.workflow_progress p on p.job_id=r.id
+                       where j.kind='workflow_run'""",
+            "schedules": "select id,workspace_id,trigger_kind,interval_minutes,max_runs,runs_created,state,revision,next_at,last_outcome,created_at from private.workflow_schedules",
+            "definitions": "select id,workspace_id,trigger_type,schedule_frequency,created_at from private.workflow_definitions",
+            "executions": "select id,workspace_id,workflow_id,status,current_step,total_steps,attempt,created_at from private.workflow_executions",
+        }
+    }
+
+    async def operations(area,actor,limit,view=None,body=None):
+        await _require_admin(actor,area+".read")
+        sources=projections[area]
+        if view is not None and view not in sources:
+            raise HTTPException(422,"Invalid operations category")
+        conn=await _db_conn()
         try:
-            jobs = await _active_jobs(conn, ["agent_run","team_run"],limit)
-            agents = await conn.fetch("select id,workspace_id,plan_id,role,budget_tokens,budget_vram_mb,created_at from private.aai_agent_identities order by created_at desc limit $1", limit)
-            teams = await conn.fetch("select id,workspace_id,total_step_limit,allow_parallel,state,created_at,expires_at from private.agent_teams order by created_at desc limit $1", limit)
+            async with conn.transaction():
+                await _lock_platform_permission(conn,actor,area+".read")
+                if view is None:
+                    result={}
+                    for name,source in sources.items():
+                        if name=="runs":
+                            continue
+                        order={"jobs":"deadline,id","schedules":"(state='active') desc,created_at desc,id desc"}
+                        result[name]=[dict(r) for r in await conn.fetch(
+                            source+" order by "+order.get(name,"created_at desc,id desc")+" limit $1",limit)]
+                    return result
+                rows=await conn.fetch(f"""
+                    select r.* from ({sources[view]}) r
+                     where ($3::timestamptz is null or (created_at,id)<($3,$4::uuid))
+                       and ($2::text='' or exists (
+                            select 1 from jsonb_each_text(to_jsonb(r)) field
+                             where strpos(lower(field.value),lower($2))>0))
+                     order by created_at desc,id desc limit $1
+                """,*body.parameters(limit))
+                return _page("records",[dict(row) for row in rows],limit)
         finally:
             await conn.close()
-        return {"jobs":jobs,"agents": [dict(r) for r in agents], "teams": [dict(r) for r in teams]}
+
+    @router.get("/agents")
+    async def list_agents(limit:int=Query(default=50,ge=1,le=200),actor:UUID=Depends(identity)):
+        return await operations("agents",actor,limit)
 
     @router.get("/workflows")
-    async def list_workflows(limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
-        await _require_admin(actor, "workflows.read")
-        conn = await _db_conn()
-        try:
-            jobs = await _active_jobs(conn, ["workflow_run"],limit)
-            schedules = await conn.fetch("""
-                select id,workspace_id,trigger_kind,interval_minutes,max_runs,runs_created,
-                  state,revision,next_at,last_outcome,created_at from private.workflow_schedules
-                order by (state='active') desc,created_at desc limit $1
-            """,limit)
-            defs = await conn.fetch("select id,workspace_id,trigger_type,schedule_frequency,created_at from private.workflow_definitions order by created_at desc limit $1", limit)
-            execs = await conn.fetch("select id,workspace_id,workflow_id,status,current_step,total_steps,attempt,created_at from private.workflow_executions order by created_at desc limit $1", limit)
-        finally:
-            await conn.close()
-        return {"jobs":jobs,"schedules":[dict(r) for r in schedules],"definitions": [dict(r) for r in defs], "executions": [dict(r) for r in execs]}
+    async def list_workflows(limit:int=Query(default=50,ge=1,le=200),actor:UUID=Depends(identity)):
+        return await operations("workflows",actor,limit)
+
+    @router.post("/agents/search")
+    async def search_agents(body:DirectorySearch,view:str,limit:int=Query(default=50,ge=1,le=200),
+                            actor:UUID=Depends(identity)):
+        return await operations("agents",actor,limit,view,body)
+
+    @router.post("/workflows/search")
+    async def search_workflows(body:DirectorySearch,view:str,limit:int=Query(default=50,ge=1,le=200),
+                               actor:UUID=Depends(identity)):
+        return await operations("workflows",actor,limit,view,body)
 
     @router.get("/usage")
     async def get_usage(actor: UUID = Depends(identity)):

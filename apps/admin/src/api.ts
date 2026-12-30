@@ -145,8 +145,8 @@ export type ApprovedSource = {
 };
 export type Cursor={before_created_at:string;before_id:string};
 type Search={query:string;history:Cursor[]};
-function directory<T>(base:string,token:string,path:string,filter:Search){
-  return request<T&{next:Cursor|null}>(base,token,'/v1/admin/'+path+'/search',{
+function directory<T>(base:string,token:string,path:string,filter:Search,view?:string){
+  return request<T&{next:Cursor|null}>(base,token,'/v1/admin/'+path+'/search'+(view?'?view='+encodeURIComponent(view):''),{
     method:'POST',body:JSON.stringify({query:filter.query,...filter.history.at(-1)}),
   });
 }
@@ -235,18 +235,8 @@ export const adminApi = {
       '/v1/admin/jobs/'+encodeURIComponent(String(row.id))+'/cancel',{
         method:'POST',body:JSON.stringify({workspace_id:row.workspace_id,kind:row.kind,fence:row.fence,reason}),
       }),
-  agents: (base: string, token: string) =>
-    request<{ jobs:Array<Record<string, unknown>>; agents: Array<Record<string, unknown>>; teams: Array<Record<string, unknown>> }>(
-      base,
-      token,
-      '/v1/admin/agents',
-    ),
-  workflows: (base: string, token: string) =>
-    request<{ jobs:Array<Record<string, unknown>>; schedules:Array<Record<string, unknown>>; definitions: Array<Record<string, unknown>>; executions: Array<Record<string, unknown>> }>(
-      base,
-      token,
-      '/v1/admin/workflows',
-    ),
+  operations:(base:string,token:string,area:'agents'|'workflows',view:string,filter:Search)=>
+    directory<{records:Array<Record<string,unknown>>}>(base,token,area,filter,view),
   inspectLocalModels: (
     base: string,
     token: string,

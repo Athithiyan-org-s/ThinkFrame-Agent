@@ -26,6 +26,7 @@ type TabKey =
   | 'providers'
   | 'training'
   | 'objectives'
+  | 'agents'
   | 'workflows'
   | 'infrastructure'
   | 'usage'
@@ -42,7 +43,8 @@ const TABS: Array<{ key: TabKey; label: string }> = [
   { key: 'hardware', label: 'GPU & Hardware' },
   { key: 'providers', label: 'AI Providers' },
   { key: 'training', label: 'Model Training' },
-  { key: 'objectives', label: 'Objectives & Agents' },
+  { key: 'objectives', label: 'Objectives' },
+  { key:'agents', label:'Agents & Teams' },
   { key: 'workflows', label: 'Workflows' },
   { key: 'infrastructure', label: 'Infrastructure' },
   { key: 'usage', label: 'Usage & Billing' },
@@ -54,13 +56,13 @@ const TABS: Array<{ key: TabKey; label: string }> = [
 const categories: {title:string;tabs:TabKey[]}[]=[
   {title:'Platform',tabs:['overview','users','workspaces']},
   {title:'Models & compute',tabs:['models','hardware','training','providers']},
-  {title:'Operations',tabs:['objectives','workflows','usage','infrastructure']},
+  {title:'Operations',tabs:['objectives','agents','workflows','usage','infrastructure']},
   {title:'Governance',tabs:['marketplace','features','security','maintenance']},
 ];
 
 const required: Record<TabKey, string> = {
   marketplace:'marketplace.read',overview: 'dashboard.read', users: 'users.read', workspaces: 'workspaces.read',
-  objectives: 'objectives.read', models: 'models.read', training: 'training.read',
+  agents:'agents.read', objectives: 'objectives.read', models: 'models.read', training: 'training.read',
   hardware: 'telemetry.read', infrastructure: 'telemetry.read', workflows: 'workflows.read',
   usage: 'usage.read', features: 'features.read', security: 'audit.read',
   providers: 'providers.read', maintenance: 'maintenance.manage',
@@ -93,6 +95,10 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
     maintenance: { maintenance_mode: boolean; draining: boolean; updated_at:string };
   } | null>(null);
   const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
+  const [view,setView]=useState('jobs');
+  const operationViews:Record<string,string>=tab==='agents'
+    ? {jobs:'Active jobs',runs:'Run history',agents:'Agent identities',teams:'Teams'}
+    : {jobs:'Active jobs',runs:'Run history',schedules:'Schedules',definitions:'Definitions',executions:'Executions'};
   const [activeTraining,setActiveTraining]=useState(true);
   const [trainingEnabled,setTrainingEnabled]=useState(false);
   const [modelsScan, setModelsScan] = useState<LocalModelInspectResponse | null>(null);
@@ -132,6 +138,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
     setHardware(null);setServices([]);setOverview(null);
     setRotatedSecret(null);
     setSearch({query:'',history:[]});
+    setView('jobs');
     setAdmissionTarget(target);
     setTab(next);
   }
@@ -192,15 +199,10 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
         setNextPage(res.next);
         setRows(res.workspaces);
       } else if (tab === 'objectives') {
-        const [objRes, agRes] = await Promise.all([
-          adminApi.objectives(apiBase, token,search),
-          c.permissions.includes('agents.read') ? adminApi.agents(apiBase, token) : { agents: [], teams: [], jobs: [] },
-        ]);
+        const res=await adminApi.objectives(apiBase,token,search);
         if(stale())return;
-        setNextPage(objRes.next);
-        setRows([...agRes.jobs,...objRes.objectives.map(item => ({ ...item, kind: 'objective' })),
-          ...agRes.agents.map(item => ({ ...item, kind: 'agent' })),
-          ...agRes.teams.map(item => ({ ...item, kind: 'team' }))]);
+        setNextPage(res.next);
+        setRows(res.objectives.map(item=>({...item,kind:'objective'})));
       } else if (tab === 'hardware') {
         const hw = await adminApi.hardware(apiBase, token);
         if(stale())return;
@@ -219,11 +221,11 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
         setNextPage(res.next);
         setTrainingEnabled(res.execution_enabled);
         setRows(res.training_runs);
-      } else if (tab === 'workflows') {
-        const res = await adminApi.workflows(apiBase, token);
+      } else if (tab==='workflows'||tab==='agents') {
+        const res=await adminApi.operations(apiBase,token,tab,view,search);
         if(stale())return;
-        setRows([...res.jobs,...res.schedules.map(r=>({...r,kind:'schedule'})),
-          ...res.definitions.map(r=>({...r,kind:'definition'})),...res.executions.map(r=>({...r,kind:'execution'}))]);
+        setNextPage(res.next);
+        setRows(res.records);
       } else if (tab === 'models') {
         const scan = await adminApi.inspectLocalModels(apiBase, token, {
           action: 'scan',
@@ -271,7 +273,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
     } finally {
       if(!stale())setLoading(false);
     }
-  }, [apiBase, tab, token, search,activeTraining]);
+  }, [apiBase, tab, token, search,activeTraining,view]);
 
   useEffect(() => {
     void loadActiveTab();
@@ -383,15 +385,23 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
           <div className="section-title"><h2>{TABS.find(t=>t.key===tab)?.label}</h2>
             {['overview','hardware','infrastructure'].includes(tab) && !error && <span role="status">{loading?'Refreshing…':'Refreshes every 15 seconds while visible'}</span>}
           </div>
-          {['users','workspaces','security','marketplace','objectives','training'].includes(tab)&&<form key={tab} className="card record-controls"
+          {['users','workspaces','security','marketplace','objectives','agents','workflows','training'].includes(tab)&&<form key={tab} className="card record-controls"
             onSubmit={event=>{
               event.preventDefault();
               const query=String(new FormData(event.currentTarget).get('q')??'').trim();
               setSearch({query,history:[]});
             }}>
+            {(tab==='agents'||tab==='workflows')&&<label>Records
+              <select value={view} disabled={loading} onChange={event=>{
+                setRows([]);setNextPage(null);setView(event.target.value);
+                setSearch({...search,history:[]});
+              }}>
+                {Object.entries(operationViews).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+              </select>
+            </label>}
             {tab==='training'&&<label><input type="checkbox" checked={activeTraining} disabled={loading}
               onChange={e=>{setActiveTraining(e.target.checked);setSearch({...search,history:[]})}}/>Queued and running only</label>}
-            <label>{tab==='training'?'Model, job, device, workspace or status':tab==='objectives'?'Objective, workspace ID or status':tab==='marketplace'?'Listing, publisher, workspace ID or status':tab==='users'?'Email, name or ID':tab==='security'?'Audit event, actor or workspace ID':'Workspace name, type or ID'}
+            <label>{tab==='agents'||tab==='workflows'?'Record, workspace ID or metadata':tab==='training'?'Model, job, device, workspace or status':tab==='objectives'?'Objective, workspace ID or status':tab==='marketplace'?'Listing, publisher, workspace ID or status':tab==='users'?'Email, name or ID':tab==='security'?'Audit event, actor or workspace ID':'Workspace name, type or ID'}
               <input type="search" name="q" maxLength={128} autoComplete="off" defaultValue={search.query}/>
             </label>
             <button disabled={loading}>Search all</button>
@@ -620,7 +630,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                 <Records rows={rows.filter(r=>Boolean(r.key_prefix))} loading={loading}/>
               </>}
               <h3>Audit results</h3>
-              <Records key={tab+search.history.length+search.query} rows={rows.filter(r=>!r.key_prefix)} loading={loading}/>
+              <Records key={tab+view+search.history.length+search.query} rows={rows.filter(r=>!r.key_prefix)} loading={loading}/>
             </section>
           )}
 
@@ -701,11 +711,11 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
             <h2>Training records</h2>
             <Records key={search.history.length+search.query+activeTraining} rows={rows} loading={loading}/>
           </section>}
-          {caps && (tab==='workflows'||(tab==='objectives'&&caps.permissions.includes('agents.read'))) &&
+          {caps && (tab==='workflows'||tab==='agents') && view==='jobs' &&
             <section className="card">
               <h2>{tab==='workflows'?'Active workflow jobs':'Active agent and team jobs'}</h2>
-              <p>Up to 50 jobs by deadline. Running workers acknowledge cancellation at safe checkpoints.</p>
-              <Records key={tab+'-jobs'} rows={rows.filter(isActiveJob)} loading={loading}
+              <p>Newest active jobs first. Running workers acknowledge cancellation at safe checkpoints.</p>
+              <Records key={tab+'-jobs'+search.history.length+search.query} rows={rows.filter(isActiveJob)} loading={loading}
                 action={caps.permissions.includes(tab==='workflows'?'workflows.manage':'agents.cancel')?
                   row=>row.cancel_requested_at?'Cancellation requested':<button disabled={loading}
                     type="button" onClick={()=>void cancelJob(row)}>Request cancellation</button>:undefined}/>
@@ -731,10 +741,10 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                   }}>Request cancellation</button>:'—':undefined}/>
           </section>}
 
-          {caps && (tab!=='objectives'||caps.permissions.includes('agents.read')) && !['training','marketplace','usage', 'overview', 'models', 'security', 'maintenance', 'users', 'features', 'providers', 'hardware', 'infrastructure'].includes(tab) && (
+          {caps && tab!=='objectives' && (!['agents','workflows'].includes(tab)||view!=='jobs') && !['training','marketplace','usage', 'overview', 'models', 'security', 'maintenance', 'users', 'features', 'providers', 'hardware', 'infrastructure'].includes(tab) && (
             <section className="card">
-              <h2>{tab==='objectives'?'Recent agents and teams':TABS.find((t) => t.key === tab)?.label}</h2>
-              <Records key={tab+search.history.length+search.query} rows={rows.filter(r=>!isActiveJob(r)&&r.kind!=='objective')} loading={loading}
+              <h2>{tab==='workflows'||tab==='agents'?operationViews[view]:TABS.find((t) => t.key === tab)?.label}</h2>
+              <Records key={tab+view+search.history.length+search.query} rows={rows.filter(r=>!isActiveJob(r)&&r.kind!=='objective')} loading={loading}
                 action={tab==='workspaces' && reviewAdmission ? row=><>
                   <button disabled={loading} onClick={()=>reviewAdmission('workspace',String(row.id))}>Workspace workload rules</button>
                   {typeof row.organization_id==='string' && <button disabled={loading}
