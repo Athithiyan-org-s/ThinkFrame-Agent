@@ -10,7 +10,8 @@ type Assignment = {
   updated_at:string;
 };
 
-export function Roles({ base, token, capabilities, users, refresh }: {
+export function Roles({ base, token, capabilities, users, refresh, reviewAdmission }: {
+  reviewAdmission?:(scope:"user",id:string)=>void;
   base: string; token: string; capabilities: AdminCapabilities;
   users: Record<string, unknown>[]; refresh: () => Promise<void>;
 }) {
@@ -78,7 +79,8 @@ export function Roles({ base, token, capabilities, users, refresh }: {
               if (window.confirm('Revoke this ' + g.role + ' assignment?')) void change(() => adminApi.revokeRole(base, token, g.id));
             }}>Revoke</button>}
           </p>)}</td>
-          <td>{delegate && !own && u.eligible===true && <button type="button" disabled={saving} onClick={() => setTarget(id)}>Select</button>}
+          <td>{reviewAdmission && <button type="button" disabled={saving} onClick={()=>reviewAdmission("user",id)}>Workload rules</button>}
+          {delegate && !own && u.eligible===true && <button type="button" disabled={saving} onClick={() => setTarget(id)}>Select</button>}
           {manage && !own && grants.length > 0 && <button type="button" disabled={saving||(!suspend&&u.eligible!==true)} onClick={() => {
             const reason = window.prompt((suspend ? 'Suspend' : 'Restore') + ' all administrative grants. Enter the audit reason.');
             if (reason?.trim()) void change(() => adminApi.suspendUser(base, token, id, suspend, reason.trim(),

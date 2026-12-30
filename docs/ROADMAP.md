@@ -2107,3 +2107,5 @@ Phase 04 · In Progress — Python Web uses verified GoTrue factors, fresh sessi
 Phase 04 · In Progress — Android and iOS rotate secure credentials after MFA with authenticated subject and assurance checks. Owner validation pending.
 
 Phase 04 · In Progress — Tauri session verification and explicit other-device logout reuse the existing OS keyring and actor checks. Owner validation pending.
+
+Phase 19 · In Progress — directory actions preselect scoped rules and sensitive Admin writes recheck platform grants inside the transaction. Owner validation pending.

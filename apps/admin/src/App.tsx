@@ -77,6 +77,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
   const [light,setLight] = useState(()=>localStorage.getItem('thinkframe.console.theme')==='light');
   const [search,setSearch]=useState<{query:string;history:Cursor[]}>({query:'',history:[]});
   const [nextPage,setNextPage]=useState<Cursor|null>(null);
+  const [admissionTarget,setAdmissionTarget]=useState<{scope:'user'|'workspace'|'organization';id:string}>();
   const [tab, setTab] = useState<TabKey>('overview');
   useEffect(() => { document.title = "ThinkFrame Admin · " + TABS.find(item => item.key === tab)?.label; }, [tab]);
   const [loading, setLoading] = useState(false);
@@ -121,6 +122,21 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
   const readVersion=useRef(0);
   const activeView=useRef({tab,token});
   useEffect(()=>{activeView.current={tab,token};},[tab,token]);
+  function navigate(next:TabKey, target?:typeof admissionTarget) {
+    if (next===tab || loading) return;
+    readVersion.current++;
+    setRows([]);
+    setModelsScan(null);setVramCheck(null);
+    setHardware(null);setServices([]);setOverview(null);
+    setRotatedSecret(null);
+    setSearch({query:'',history:[]});
+    setAdmissionTarget(target);
+    setTab(next);
+  }
+  const reviewAdmission=caps?.permissions.includes('features.read') && caps.permissions.includes('features.manage')
+    ? (scope:'user'|'workspace'|'organization',id:string)=>navigate('features',{scope,id})
+    : undefined;
+
   const loadActiveTab = useCallback(async () => {
     if(activeView.current.tab!==tab||activeView.current.token!==token)return;
     const version=++readVersion.current;
@@ -349,17 +365,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
               type="button"
               className={tab === t.key ? 'nav-btn active' : 'nav-btn'}
               disabled={loading}
-              onClick={() => {
-                if (t.key !== tab) {
-                  readVersion.current++;
-                  setRows([]);
-                  setModelsScan(null);setVramCheck(null);
-                  setHardware(null);setServices([]);setOverview(null);
-                  setRotatedSecret(null);
-                  setSearch({query:'',history:[]});
-                  setTab(t.key);
-                }
-              }}
+              onClick={() => navigate(t.key)}
             >
               {t.label}
             </button>
@@ -549,7 +555,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
           )}
 
           {caps && tab === 'users' && (
-            <Roles base={apiBase} token={token} capabilities={caps} users={rows} refresh={loadActiveTab} />
+            <Roles base={apiBase} token={token} capabilities={caps} reviewAdmission={reviewAdmission} users={rows} refresh={loadActiveTab} />
           )}
 
           {caps&&tab==='marketplace'&&<section className="card">
@@ -574,7 +580,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
           {caps && tab === 'features' && (
             <section className="card">
               <h2>Workload admission</h2>
-              {caps.permissions.includes('features.manage') && <WorkloadControls base={apiBase} token={token}
+              {!loading && !error && caps.permissions.includes('features.manage') && <WorkloadControls initial={admissionTarget} base={apiBase} token={token}
                 rows={rows} refresh={loadActiveTab}/>}
               <Records key={tab} rows={rows} loading={loading} action={row=>
                 <FeatureHistory key={String(row.id)+'-'+row.version} row={row} base={apiBase} token={token}
@@ -713,7 +719,12 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
           {caps && (tab!=='objectives'||caps.permissions.includes('agents.read')) && !['marketplace','usage', 'overview', 'models', 'security', 'maintenance', 'users', 'features', 'providers', 'hardware', 'infrastructure'].includes(tab) && (
             <section className="card">
               <h2>{tab==='objectives'?'Recent agents and teams':TABS.find((t) => t.key === tab)?.label}</h2>
-              <Records key={tab+search.history.length+search.query} rows={rows.filter(r=>!isActiveJob(r)&&r.kind!=='objective')} loading={loading}/>
+              <Records key={tab+search.history.length+search.query} rows={rows.filter(r=>!isActiveJob(r)&&r.kind!=='objective')} loading={loading}
+                action={tab==='workspaces' && reviewAdmission ? row=><>
+                  <button disabled={loading} onClick={()=>reviewAdmission('workspace',String(row.id))}>Workspace workload rules</button>
+                  {typeof row.organization_id==='string' && <button disabled={loading}
+                    onClick={()=>reviewAdmission('organization',String(row.organization_id))}>Organization workload rules</button>}
+                </>:undefined}/>
             </section>
           )}
         </main>

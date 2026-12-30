@@ -16,14 +16,15 @@ const workloads = {
 };
 const roles=['owner','admin','manager','member','viewer'];
 
-export function WorkloadControls({base,token,rows,refresh}:{
+export function WorkloadControls({base,token,rows,refresh,initial}:{
+  initial?:{scope:'user'|'workspace'|'organization';id:string};
   base:string;token:string;rows:Record<string,unknown>[];refresh:()=>Promise<void>;
 }){
   const [client,setClient]=useState('web');
   const [key,setKey]=useState('');
   const [feature,setFeature]=useState('workloads_enabled');
-  const [scope,setScope]=useState('global');
-  const [target,setTarget]=useState('');
+  const [scope,setScope]=useState<string>(initial?.scope??'global');
+  const [target,setTarget]=useState(initial?.id??'');
   const [role,setRole]=useState('owner');
   const [pending,setPending]=useState(false);
   const [error,setError]=useState('');
@@ -60,10 +61,14 @@ export function WorkloadControls({base,token,rows,refresh}:{
     finally{setPending(false);}
   }
   return <>
+    {initial&&initial.scope===scope&&initial.id===id&&<p>Reviewing the selected {initial.scope} · {initial.id}. Changes require confirmation.</p>}
     <p>Pauses apply to new requests across all clients. Removing a pause preserves other restrictions, approvals and release gates.</p>
     <fieldset className="resource-inputs" disabled={pending}>
       <legend>Admission rule</legend>
-      <label>Workload<select value={feature} onChange={e=>{setFeature(e.target.value);setScope("global");setTarget("");}}>
+      <label>Workload<select value={feature} onChange={e=>{setFeature(e.target.value);
+          if(e.target.value==='chat_copies_enabled'&&!['workspace','global'].includes(scope)){
+            setScope('workspace');setTarget('');
+          }}}>
         {Object.entries(workloads).map(([key,title])=><option key={key} value={key}>{title}</option>)}
       </select></label>
       <label>Scope<select value={scope} onChange={e=>{setScope(e.target.value);setTarget('');}}>

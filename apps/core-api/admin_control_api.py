@@ -151,6 +151,20 @@ async def _require_admin(uid: UUID, permission: str) -> AdminCaller:
     return AdminCaller(user_id=uid, aal="aal2", roles=roles, permissions=perms)
 
 
+async def _lock_platform_permission(conn, actor, permission):
+    """Serialize sensitive writes with account suspension and grant revocation."""
+    if not await conn.fetchval("""
+        select 1 from private.admin_role_assignments a
+        join private.admin_role_permissions p using(role_key)
+        join auth.users u on u.id=a.user_id
+        where a.user_id=$1 and a.organization_id is null and a.workspace_id is null
+          and a.revoked_at is null and a.suspended_at is null
+          and p.permission_key=$2 and private.admin_account_active(a.user_id)
+        order by a.id limit 1 for share of a,p,u
+    """, actor, permission):
+        raise HTTPException(403, "Platform permission changed")
+
+
 async def _guard_role_change(conn, actor, target, permission, role=None):
     if actor == target:
         raise HTTPException(403, "Self-administration denied")
@@ -1628,6 +1642,15 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         conn = await _db_conn()
         try:
             async with conn.transaction():
+                await _lock_platform_permission(conn, actor, "features.manage")
+                table = {"organization":"public.organizations", "workspace":"public.workspaces",
+                         "user":"auth.users"}.get(body.scope_type)
+                if table and not await conn.fetchval(f"select id from {table} where id=$1 for share", UUID(body.scope_id)):
+                    raise HTTPException(404, "Feature target unavailable")
+                if body.scope_type == "role" and body.scope_id not in {"owner","admin","manager","member","viewer"}:
+                    raise HTTPException(422, "Unknown workspace role")
+                if body.scope_type == "client" and body.scope_id not in {"web","desktop","android","ios","admin"}:
+                    raise HTTPException(422, "Unknown client")
                 key = (body.scope_type, body.scope_id, body.client_type, body.role_key, body.config_key)
                 if body.restore_version is not None:
                     if body.restore_version >= body.expected_version or not await conn.fetchval("""
@@ -1695,6 +1718,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         conn = await _db_conn()
         try:
             async with conn.transaction():
+                await _lock_platform_permission(conn, actor, "api_keys.rotate")
                 await conn.execute("select set_config('request.jwt.claim.sub', $1, true)", str(caller.user_id))
                 await conn.execute("select set_config('request.jwt.claims', $1, true)", claims)
                 new_id = await conn.fetchval(
@@ -1717,16 +1741,11 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         conn = await _db_conn()
         try:
             async with conn.transaction():
+                await _lock_platform_permission(conn, actor, "api_keys.rotate")
                 if not await conn.fetchval("""
                     update private.admin_api_keys set revoked_at=clock_timestamp()
-                    where id=$1 and revoked_at is null and exists (
-                      select from private.admin_role_assignments a
-                      join private.admin_role_permissions p using(role_key)
-                      where a.user_id=$2 and a.organization_id is null and a.workspace_id is null
-                      and a.revoked_at is null and a.suspended_at is null
-                      and p.permission_key='api_keys.rotate'
-                    ) returning id
-                """, key_id,actor):
+                    where id=$1 and revoked_at is null returning id
+                """, key_id):
                     raise HTTPException(409,"Active key or permission unavailable")
                 await conn.execute("""
                     insert into public.audit_events(actor_user_id,event_type,metadata)
@@ -1786,6 +1805,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         conn = await _db_conn()
         try:
             async with conn.transaction():
+                await _lock_platform_permission(conn, actor, "providers.manage")
                 # Serialize creation of previously absent scope rows with paid
                 # reservations, which also lock the platform policy.
                 await conn.execute("select id from private.provider_routing_policies where scope_type='platform' and scope_id='global' for update")
@@ -1874,6 +1894,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         conn = await _db_conn()
         try:
             async with conn.transaction():
+                await _lock_platform_permission(conn, actor, "training.manage")
                 row = await conn.fetchrow("""
                     select j.state,j.actor_id,j.deadline>clock_timestamp()+interval '30 seconds'
                       and r.retained_until>clock_timestamp() and r.erase_requested_at is null
@@ -1938,17 +1959,12 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         conn = await _db_conn()
         try:
             async with conn.transaction():
+                await _lock_platform_permission(conn, actor, "maintenance.manage")
                 row = await conn.fetchrow(
                     """
                     update private.admin_maintenance_state
                     set maintenance_mode = $1, draining = $2, reason = $3, updated_by = $4, updated_at = now()
-                    where id = true and updated_at=$5 and exists (
-                        select from private.admin_role_assignments a
-                        join private.admin_role_permissions p using(role_key)
-                        where a.user_id=$4 and a.organization_id is null and a.workspace_id is null
-                          and a.revoked_at is null and a.suspended_at is null
-                          and p.permission_key='maintenance.manage'
-                    )
+                    where id = true and updated_at=$5
                     returning *
                     """,
                     body.maintenance_mode,
