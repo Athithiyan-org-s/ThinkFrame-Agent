@@ -1772,11 +1772,14 @@ actor NativeAPI {
         defaultMode: String,
         paidEnabled: Bool,
         explicitConsent: Bool,
+        allowed: [String],
+        revision: String?,
         dailyLimitUsd: Double,
         monthlyLimitUsd: Double
     ) async throws {
         let url = try endpoint("ThinkFrameAPIOrigin", path: "/v1/providers/policy")
         let body: [String: Any] = [
+            "expected_updated_at": revision as Any? ?? NSNull(),
             "default_mode": defaultMode,
             "paid_enabled": paidEnabled,
             "explicit_consent": explicitConsent,
@@ -1784,7 +1787,7 @@ actor NativeAPI {
             "daily_spend_limit_usd": dailyLimitUsd,
             "monthly_spend_limit_usd": monthlyLimitUsd,
             "allowed_providers": ["local_llama_cpp", "gemini_free"] + (paidEnabled ?
-                ["openai", "anthropic", "openrouter", "gemini", "compatible"] : []),
+                allowed : []),
         ]
         _ = try await request(url, method: "PUT", bearer: access(), body: body)
     }

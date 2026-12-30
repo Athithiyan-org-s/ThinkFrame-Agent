@@ -26,16 +26,25 @@ export function personalProviders(panel: HTMLElement, call: (payload: Row) => Pr
     paid.checked = policy.paid_enabled;
     const daily = input('Daily limit in USD', 'number', policy.daily_spend_limit_usd ?? '0');
     const monthly = input('Monthly limit in USD', 'number', policy.monthly_spend_limit_usd ?? '0');
+    const allowed=paidProviders.map(name=>{
+      const field=input('Authorize '+name,'checkbox');
+      field.checked=policy.allowed_providers?.includes(name)===true;
+      return {name,field};
+    });
     const consent = input('I authorize paid requests within these limits', 'checkbox');
+    for(const control of [daily,monthly,paid,...allowed.map(p=>p.field)]){
+      control.oninput=()=>{consent.checked=false;};
+    }
     button(panel, 'Save policy', async () => {
-      if (paid.checked && !consent.checked) {
-        line('Confirm paid authorization before saving.');
+      const selected=allowed.filter(p=>p.field.checked).map(p=>p.name);
+      if (paid.checked && (!consent.checked||!selected.length||!(+daily.value>0)||!(+monthly.value>0))) {
+        line('Select providers and positive limits, then confirm consent.');
         return;
       }
-      await call({action:'save', default_mode:policy.default_mode, paid_enabled:paid.checked,
+      await call({action:'save', expected_updated_at:policy.updated_at??null, default_mode:policy.default_mode, paid_enabled:paid.checked,
         explicit_consent:consent.checked, allow_fallback_to_paid:false,
         daily_spend_limit_usd:Number(daily.value), monthly_spend_limit_usd:Number(monthly.value),
-        allowed_providers:['local_llama_cpp','gemini_free',...(paid.checked ? paidProviders : [])]});
+        allowed_providers:['local_llama_cpp','gemini_free',...(paid.checked ? selected : [])]});
       await refresh();
     });
     const provider = document.createElement('select');

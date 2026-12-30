@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 import os
 from typing import Any
 from uuid import UUID, uuid4
@@ -14,11 +15,12 @@ from pydantic import BaseModel, Field, StrictBool
 from provider_budget import reserve
 from decimal import Decimal
 
-from admin_control_api import _db_conn
+from admin_control_api import _db_conn, validate_provider_policy
 from provider_execution import seal_secret, discover_available_models, execute_provider_chat, execute_with_policy_routing, stream_provider_chat
 
 
-class UserProviderPolicyRequest(BaseModel):
+class UserProviderPolicyRequest(BaseModel, extra="forbid"):
+    expected_updated_at: datetime | None = None
     default_mode: str = Field(default="free_local", pattern="^(free_local|free_cloud|hybrid|paid_authorized)$")
     paid_enabled: StrictBool = False
     explicit_consent: StrictBool = False
@@ -87,10 +89,7 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
 
     @router.put("/policy")
     async def update_user_provider_policy(body: UserProviderPolicyRequest, uid: UUID = Depends(identity)):
-        if body.allow_fallback_to_paid:
-            raise HTTPException(422, "Automatic paid fallback is unavailable")
-        if body.paid_enabled and not body.explicit_consent:
-            raise HTTPException(400, "Explicit consent is required before enabling paid providers")
+        validate_provider_policy(body)
         conn = await _db_conn()
         try:
             row = await conn.fetchrow(
@@ -104,14 +103,16 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
                 do update set
                   default_mode = excluded.default_mode,
                   paid_enabled = excluded.paid_enabled,
-                  explicit_consent_at = case when excluded.paid_enabled and $4 then coalesce(private.provider_routing_policies.explicit_consent_at, now()) else null end,
+                  explicit_consent_at = case when excluded.paid_enabled and $4 then clock_timestamp() else null end,
                   explicit_consent_by = case when excluded.paid_enabled and $4 then $5::uuid else null::uuid end,
                   allow_fallback_to_paid = excluded.allow_fallback_to_paid,
                   daily_spend_limit_usd = excluded.daily_spend_limit_usd,
                   monthly_spend_limit_usd = excluded.monthly_spend_limit_usd,
                   allowed_providers = excluded.allowed_providers,
                   updated_by = $5::uuid,
-                  updated_at = now()
+                  updated_at = clock_timestamp()
+                where not excluded.paid_enabled
+                   or private.provider_routing_policies.updated_at = $10::timestamptz
                 returning *
                 """,
                 str(uid),
@@ -123,7 +124,10 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
                 body.daily_spend_limit_usd,
                 body.monthly_spend_limit_usd,
                 body.allowed_providers,
+                body.expected_updated_at,
             )
+            if not row:
+                raise HTTPException(409,"Policy changed. Refresh and review the latest limits and providers.")
         finally:
             await conn.close()
         return {"policy": dict(row)}

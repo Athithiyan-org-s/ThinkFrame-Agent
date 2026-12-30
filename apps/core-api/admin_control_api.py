@@ -598,6 +598,27 @@ def policy_scope(kind, target):
     raise HTTPException(422, "Invalid provider policy scope")
 
 
+def validate_provider_policy(body):
+    free = {"local_llama_cpp","gemini_free"}
+    paid = {"openai","anthropic","gemini","openrouter","compatible"}
+    selected = set(body.allowed_providers)
+    if body.allow_fallback_to_paid:
+        raise HTTPException(422, "Automatic paid fallback is unavailable")
+    if body.paid_enabled and not body.explicit_consent:
+        raise HTTPException(400, "Explicit consent is required before enabling paid providers")
+    if body.paid_enabled and (not body.daily_spend_limit_usd or not body.monthly_spend_limit_usd
+            or not selected.intersection(paid)):
+        raise HTTPException(422, "Select providers and positive spending limits")
+    if len(selected)!=len(body.allowed_providers) or selected - (paid | free):
+        raise HTTPException(422, "Unknown or repeated provider")
+    if not body.paid_enabled:
+        body.allowed_providers = [key for key in body.allowed_providers if key in free]
+        if body.default_mode=="paid_authorized":
+            body.default_mode = "free_local"
+    if body.expected_updated_at and not body.expected_updated_at.tzinfo:
+        raise HTTPException(422,"Use the original policy timestamp")
+
+
 class ProviderPolicyUpdateRequest(BaseModel):
     scope_type: str = "platform"
     scope_id: str = "global"
@@ -1695,13 +1716,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
     async def update_platform_provider_policy(body: ProviderPolicyUpdateRequest, actor: UUID = Depends(identity)):
         caller = await _require_admin(actor, "providers.manage")
         target = policy_scope(body.scope_type, body.scope_id)
-        if body.allow_fallback_to_paid:
-            raise HTTPException(422, "Automatic paid fallback is unavailable")
-        if body.paid_enabled and (not body.daily_spend_limit_usd or not body.monthly_spend_limit_usd
-                or not set(body.allowed_providers).intersection({"openai","anthropic","gemini","openrouter","compatible"})):
-            raise HTTPException(422, "Select providers and positive spending limits")
-        if body.paid_enabled and not body.explicit_consent:
-            raise HTTPException(400, "Explicit authorization consent required before enabling paid providers")
+        validate_provider_policy(body)
         conn = await _db_conn()
         try:
             async with conn.transaction():
@@ -1729,7 +1744,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                     do update set
                       default_mode = excluded.default_mode,
                       paid_enabled = excluded.paid_enabled,
-                      explicit_consent_at = case when excluded.paid_enabled and $3 then coalesce(private.provider_routing_policies.explicit_consent_at, now()) else null end,
+                      explicit_consent_at = case when excluded.paid_enabled and $3 then clock_timestamp() else null end,
                       explicit_consent_by = case when excluded.paid_enabled and $3 then $4::uuid else null::uuid end,
                       allow_fallback_to_paid = excluded.allow_fallback_to_paid,
                       daily_spend_limit_usd = excluded.daily_spend_limit_usd,

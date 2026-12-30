@@ -99,7 +99,11 @@ def install_provider_forms(app, invoke, access, ui, action, hidden, read_form, r
             f'<label>{period.title()} USD<input type="number" min="0" step="0.0001" required '
             f'name="{period}" value="{e(policy.get(period + "_spend_limit_usd", 0))}"></label>'
             for period in ("daily", "monthly"))
-        content += form("policy", limits +
+        choices = "".join('<label><input type="checkbox" name="allow_'+provider+'" value="yes"'+
+                          (' checked' if provider in policy.get("allowed_providers",[]) else '')+
+                          '> '+provider+'</label>' for provider in PAID)
+        content += form("policy", limits + hidden("revision",policy.get("updated_at") or "") +
+                        "<fieldset><legend>Authorized paid providers</legend>"+choices+"</fieldset>" +
                         '<label>Paid access<select name="authorization" required>'
                         '<option value="">Choose</option><option value="off">Disable</option>'
                         '<option value="consent">I authorize paid requests within these limits</option>'
@@ -151,13 +155,17 @@ def install_provider_forms(app, invoke, access, ui, action, hidden, read_form, r
             exact(fields, "id")
             await invoke(session, "DELETE", core + "byok/" + uid(fields["id"]))
         elif operation == "policy":
-            exact(fields, "authorization", "daily", "monthly")
+            selected = [key for key in PAID if fields.pop("allow_"+key,None)=="yes"]
+            exact(fields, "authorization", "daily", "monthly","revision")
             paid = choice(fields["authorization"], ["off", "consent"]) == "consent"
+            if paid and not selected:
+                raise HTTPException(400,"Select at least one paid provider")
             current = (await invoke(session, "GET", core + "policy"))["policy"]
             await invoke(session, "PUT", core + "policy", {
+                "expected_updated_at":fields["revision"] or None,
                 "default_mode": current["default_mode"], "paid_enabled": paid, "explicit_consent": paid,
                 "daily_spend_limit_usd": fields["daily"], "monthly_spend_limit_usd": fields["monthly"],
-                "allowed_providers": ["local_llama_cpp", "gemini_free"] + (PAID if paid else [])})
+                "allowed_providers": ["local_llama_cpp", "gemini_free"] + (selected if paid else [])})
         elif operation == "chat":
             provider = choice(fields.get("provider"), PAID + ["local_llama_cpp"])
             paid = provider in PAID

@@ -53,6 +53,7 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
   const [answer, setAnswer] = useState('');
   const [busy, setBusy] = useState(true);
   const [allowed,setAllowed] = useState<string[]>([]);
+  const [revision,setRevision]=useState<string|null>(null);
   const [policyReady,setPolicyReady] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
 
@@ -75,6 +76,7 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
           policy?: {
             default_mode?: typeof defaultMode;
             paid_enabled?: boolean;
+            updated_at?:string;
             allowed_providers?: string[];
             daily_spend_limit_usd?: number;
             monthly_spend_limit_usd?: number;
@@ -82,6 +84,7 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
         };
         if (polData.policy) {
           if (polData.policy.default_mode) setDefaultMode(polData.policy.default_mode);
+          setRevision(polData.policy.updated_at??null);
           setPaidEnabled(Boolean(polData.policy.paid_enabled));
           setAllowed(paidProviders.filter(provider=>polData.policy?.allowed_providers?.includes(provider)));
           setPolicyReady(true);
@@ -126,6 +129,7 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        expected_updated_at:revision,
         default_mode: !paidEnabled && defaultMode==='paid_authorized'?'free_local':defaultMode,
         paid_enabled: paidEnabled,
         explicit_consent: explicitConsent,
@@ -139,7 +143,7 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
     });
     const body = (await res.json().catch(() => ({}))) as { detail?: string };
     setStatus(res.ok ? 'Personal provider policy saved.' : (typeof body.detail==='string'?body.detail:'Provider request rejected ('+res.status+')'));
-    if (res.ok) await loadState();
+    if (res.ok || res.status===409) await loadState();
   };
 
   const saveByok = async () => {

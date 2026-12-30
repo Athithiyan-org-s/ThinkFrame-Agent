@@ -27,12 +27,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
+internal val paidChoices=listOf("openai","anthropic","openrouter","gemini","compatible")
+
 data class UserProviderPolicyState(
     val defaultMode: String = "free_local",
     val paidEnabled: Boolean = false,
     val explicitConsent: Boolean = false,
     val dailyLimitUsd: String = "0",
     val monthlyLimitUsd: String = "0",
+    val allowed:Set<String> = emptySet(),
+    val revision:String? = null,
 )
 
 @Composable
@@ -55,12 +59,21 @@ fun ProviderPolicyPanel(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(
                 checked = state.paidEnabled,
-                onCheckedChange = { state = state.copy(paidEnabled = it) },
+                onCheckedChange = { state = state.copy(paidEnabled = it,explicitConsent=false) },
             )
             Text("Enable Optional Paid Providers")
         }
+        if(state.paidEnabled)paidChoices.forEach { provider ->
+            Row(verticalAlignment=Alignment.CenterVertically){
+                Checkbox(provider in state.allowed,{ selected ->
+                    state=state.copy(explicitConsent=false,allowed=if(selected)state.allowed+provider else state.allowed-provider)
+                })
+                Text("Authorize "+provider)
+            }
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(
+                enabled = state.paidEnabled,
                 checked = state.explicitConsent,
                 onCheckedChange = { state = state.copy(explicitConsent = it) },
             )
@@ -68,17 +81,18 @@ fun ProviderPolicyPanel(
         }
         OutlinedTextField(
             value = state.dailyLimitUsd,
-            onValueChange = { state = state.copy(dailyLimitUsd = it) },
+            onValueChange = { state = state.copy(dailyLimitUsd = it,explicitConsent=false) },
             label = { Text("Daily Spend Limit (USD)") },
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
             value = state.monthlyLimitUsd,
-            onValueChange = { state = state.copy(monthlyLimitUsd = it) },
+            onValueChange = { state = state.copy(monthlyLimitUsd = it,explicitConsent=false) },
             label = { Text("Monthly Spend Limit (USD)") },
             modifier = Modifier.fillMaxWidth(),
         )
-        Button(enabled = !state.paidEnabled || state.explicitConsent, onClick = { onSavePolicy(state) }) {
+        Button(enabled = !state.paidEnabled || (state.explicitConsent && state.allowed.isNotEmpty() &&
+            (state.dailyLimitUsd.toDoubleOrNull()?:0.0)>0 && (state.monthlyLimitUsd.toDoubleOrNull()?:0.0)>0), onClick = { onSavePolicy(state) }) {
             Text("Save Provider Policy")
         }
 
@@ -170,7 +184,8 @@ fun PersonalProviderScreen(api: NativeApi, workspace: String, back: () -> Unit) 
                 ProviderPolicyPanel(value.policy, { state ->
                     update {
                         api.saveProviderPolicy(state.defaultMode, state.paidEnabled, state.explicitConsent,
-                            state.dailyLimitUsd.toDouble(), state.monthlyLimitUsd.toDouble())
+                            if(state.paidEnabled)state.dailyLimitUsd.toDouble() else 0.0,
+                            if(state.paidEnabled)state.monthlyLimitUsd.toDouble() else 0.0,state.allowed,state.revision)
                     }
                 }, { provider, label, key, paid ->
                     update { api.savePersonalByok(provider, label, key, paid) }

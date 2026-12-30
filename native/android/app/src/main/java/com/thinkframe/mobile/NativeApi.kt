@@ -1741,9 +1741,12 @@ class NativeApi(context: Context) {
             return List(values.length()) { values.getJSONObject(it) }
         }
         val policy = read("policy").getJSONObject("policy")
+        val providers=policy.optJSONArray("allowed_providers")?:JSONArray()
+        val allowed=List(providers.length()){providers.getString(it)}.intersect(paidChoices.toSet())
         PersonalProviderReport(
             UserProviderPolicyState(policy.getString("default_mode"), policy.getBoolean("paid_enabled"),
-                false, policy.optString("daily_spend_limit_usd", "0"), policy.optString("monthly_spend_limit_usd", "0")),
+                false, policy.optString("daily_spend_limit_usd", "0"), policy.optString("monthly_spend_limit_usd", "0"),
+                allowed,policy.opt("updated_at") as? String),
             rows("byok", "credentials"), rows("usage", "receipts"), rows("models", "models"))
     }
 
@@ -1772,8 +1775,11 @@ class NativeApi(context: Context) {
         explicitConsent: Boolean,
         dailyLimitUsd: Double,
         monthlyLimitUsd: Double,
+        allowed:Set<String>,
+        revision:String?,
     ): String = withContext(Dispatchers.IO) {
         val body = JSONObject().apply {
+            put("expected_updated_at",revision?:JSONObject.NULL)
             put("default_mode", defaultMode)
             put("paid_enabled", paidEnabled)
             put("explicit_consent", explicitConsent)
@@ -1781,7 +1787,7 @@ class NativeApi(context: Context) {
             put("daily_spend_limit_usd", dailyLimitUsd)
             put("monthly_spend_limit_usd", monthlyLimitUsd)
             val providers = mutableListOf("local_llama_cpp", "gemini_free")
-            if (paidEnabled) providers.addAll(listOf("openai", "anthropic", "openrouter", "gemini", "compatible"))
+            if (paidEnabled) providers.addAll(allowed)
             put("allowed_providers", JSONArray(providers))
         }
         request(endpoint(BuildConfig.API_ORIGIN, "/v1/providers/policy"), "PUT", access(), body = body)

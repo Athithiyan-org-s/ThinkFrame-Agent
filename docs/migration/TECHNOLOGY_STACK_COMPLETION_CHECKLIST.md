@@ -3574,3 +3574,5 @@ Phase 20 · In Progress — Tauri exports settled conversations, validates scope
 Phase 20 · In Progress — stale grant sets fail closed, restoration requires an active confirmed target and audit records identify changed grants. Owner validation pending.
 
 Phase 20 · In Progress — scoped five-minute resource charts use measured samples, preserve gaps, coalesce GPU reads and keep admission probes fresh. Owner validation pending.
+
+Phase 06 · In Progress — personal provider choices, consent renewal and timestamp checks prevent stale paid reactivation across Next.js, Python Web, Android, iOS and Tauri. Revocation stays available. Owner validation pending.

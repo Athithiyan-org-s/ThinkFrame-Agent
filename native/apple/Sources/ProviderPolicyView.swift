@@ -20,6 +20,8 @@ struct PersonalProviders: Sendable {
     struct Policy: Decodable, Sendable {
         let default_mode: String
         let paid_enabled: Bool
+        let allowed_providers: [String]?
+        let updated_at: String?
         let daily_spend_limit_usd, monthly_spend_limit_usd: Double?
     }
     struct Models: Decodable { let models: [Model] }
@@ -36,6 +38,8 @@ struct ProviderPolicyView: View {
     let api: NativeAPI
     let workspace: UUID
     @State private var report: PersonalProviders?
+    private let choices = ["openai","anthropic","gemini","openrouter","compatible"]
+    @State private var allowed = Set<String>()
     @State private var paid = false
     @State private var consent = false
     @State private var daily = "0"
@@ -64,6 +68,7 @@ struct ProviderPolicyView: View {
                 let value = try await api.personalProviders(workspace:workspace)
                 report = value
                 paid = value.settings.paid_enabled
+                allowed = Set(value.settings.allowed_providers ?? []).intersection(choices)
                 daily = String(value.settings.daily_spend_limit_usd ?? 0)
                 monthly = String(value.settings.monthly_spend_limit_usd ?? 0)
                 consent = false
@@ -77,20 +82,33 @@ struct ProviderPolicyView: View {
                 Text(notice)
                 Button("Refresh") { run {} }
                 Toggle("Enable optional paid providers", isOn: $paid)
-                Toggle("I authorize paid requests within these limits", isOn: $consent)
+                if paid {
+                    ForEach(choices,id: \.self) { name in
+                        Toggle("Authorize " + name,isOn:Binding(get:{ allowed.contains(name) },set:{ checked in
+                            if checked { allowed.insert(name) } else { allowed.remove(name) }
+                            consent = false
+                        }))
+                    }
+                    Toggle("I authorize paid requests within these limits", isOn: $consent)
+                }
                 TextField("Daily USD limit", text: $daily)
                 TextField("Monthly USD limit", text: $monthly)
                 Button("Save policy") {
                     run {
                         try await api.saveProviderPolicy(defaultMode: report?.settings.default_mode ?? "free_local",
                             paidEnabled: paid, explicitConsent: consent,
+                            allowed: Array(allowed).sorted(), revision: report?.settings.updated_at,
                             dailyLimitUsd: Double(daily) ?? 0, monthlyLimitUsd: Double(monthly) ?? 0)
                     }
-                }.disabled(report == nil || (paid && !consent))
+                }.disabled(report == nil || (paid && (!consent || allowed.isEmpty ||
+                    (Double(daily) ?? 0) <= 0 || (Double(monthly) ?? 0) <= 0)))
+                .onChange(of:paid) { _,_ in consent = false }
+                .onChange(of:daily) { _,_ in consent = false }
+                .onChange(of:monthly) { _,_ in consent = false }
             }
             Section("Personal paid keys") {
                 Picker("Provider", selection: $provider) {
-                    ForEach(["openai","anthropic","gemini","openrouter","compatible"], id: \.self) { Text($0) }
+                    ForEach(choices, id: \.self) { Text($0) }
                 }
                 TextField("Key label", text: $label)
                 SecureField("API key", text: $key)
