@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+from urllib.parse import urlsplit
+from execution_json import decode_execution_json
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from worker_secret import worker_secret
@@ -16,7 +19,7 @@ import httpx
 from fastapi import HTTPException
 
 from admin_control_api import _db_conn, local_endpoint
-from admin_ssrf import SSRFBlockedError, resolve_and_pin_url
+from admin_ssrf import resolve_and_pin_url
 
 
 import re
@@ -185,6 +188,50 @@ async def discover_available_models(user_id: UUID, workspace_id: UUID | None = N
     return models
 
 
+async def _paid_target(url):
+    try:
+        parsed = urlsplit(url)
+        if (parsed.query or parsed.fragment or parsed.username is not None or parsed.password is not None
+                or parsed.scheme!="https" or not url.isascii() or any(ord(c)<=32 for c in url)
+                or "\\" in url or parsed.port==0):
+            raise ValueError
+        async with asyncio.timeout(5):
+            return await asyncio.to_thread(resolve_and_pin_url,url)
+    except (ValueError,TimeoutError,OSError):
+        raise HTTPException(503,"Provider destination unavailable") from None
+
+
+async def _paid_response(client, target, provider, headers, payload):
+    # Connect to the reviewed address, preserving the authenticated TLS name.
+    literal = f"[{target.pinned_ip}]" if ":" in target.pinned_ip else target.pinned_ip
+    host = f"[{target.hostname}]" if ":" in target.hostname else target.hostname
+    if target.port!=443:
+        host += f":{target.port}"
+    url = f"https://{literal}:{target.port}{target.path_and_query}"
+    try:
+        async with asyncio.timeout(60), client.stream(
+            "POST",url,headers={**headers,"Host":host,"Accept-Encoding":"identity"},
+            extensions={"sni_hostname":target.hostname},json=payload
+        ) as response:
+            if response.status_code==429:
+                mark_provider_cooldown(provider)
+                raise HTTPException(429,"Provider rate limited. Review the retained reservation.")
+            if (response.status_code!=200 or response.headers.get("content-encoding","identity").lower()!="identity"
+                    or response.headers.get("content-type","").split(";")[0].strip().lower()!="application/json"):
+                raise ValueError
+            data=bytearray()
+            async for chunk in response.aiter_raw():
+                if len(data)+len(chunk)>524288:
+                    raise ValueError
+                data.extend(chunk)
+            result=decode_execution_json(data)
+            if not isinstance(result,dict):
+                raise ValueError
+            return result
+    except (ValueError,TypeError,TimeoutError,httpx.HTTPError,OSError):
+        raise HTTPException(502,"Provider response unconfirmed. Review the retained reservation.") from None
+
+
 async def execute_provider_chat(
     *,
     user_id: UUID,
@@ -270,87 +317,67 @@ async def execute_provider_chat(
     if maximum_cost_usd is None or ceiling > maximum_cost_usd:
         raise HTTPException(409, "Confirm the current maximum cost before dispatch")
 
-    async with httpx.AsyncClient(timeout=httpx.Timeout(60.0), follow_redirects=False, trust_env=False) as client:
-        if provider_key in {"openai", "openrouter", "compatible"}:
-            base = {"openrouter": "https://openrouter.ai/api/v1", "openai": "https://api.openai.com/v1",
-                    "compatible": os.getenv("THINKFRAME_COMPATIBLE_BASE_URL", "")}[provider_key].rstrip("/")
-            if not base.startswith("https://"):
-                raise HTTPException(503, "Provider destination unavailable")
-            try:
-                resolve_and_pin_url(base)
-            except SSRFBlockedError as exc:
-                raise HTTPException(400, f"Blocked provider URL: {exc}") from exc
-            payload: dict[str, Any] = {"model": model_id, "messages": messages, "max_tokens": max_tokens, "temperature": temperature}
-            if tools:
-                payload["tools"] = tools
-            receipt = await reserve(user_id, workspace_id, provider_key, model_id, ceiling, request_id, credential_id=credential_id)
-            resp = await client.post(
-                f"{base}/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}"},
-                json=payload,
-            )
-            if resp.status_code == 429:
-                mark_provider_cooldown(provider_key)
-                raise HTTPException(429, f"Provider rate limited ({provider_key}); retry after cooldown")
-            if resp.status_code >= 400:
-                raise HTTPException(502, f"Provider {provider_key} error {resp.status_code}")
-            data = resp.json()
-            msg = data["choices"][0]["message"]
-            text = msg.get("content") or ""
-            tool_calls = msg.get("tool_calls") or []
-            usage = data.get("usage", {})
-            in_tok = usage.get("prompt_tokens")
-            out_tok = usage.get("completion_tokens")
-        elif provider_key == "anthropic":
-            receipt = await reserve(user_id, workspace_id, provider_key, model_id, ceiling, request_id, credential_id=credential_id)
-            resp = await client.post(
-                "https://api.anthropic.com/v1/messages",
-                headers={"x-api-key": api_key, "anthropic-version": "2023-06-01"},
-                json={"model": model_id, "messages": messages, "max_tokens": max_tokens, "temperature": temperature},
-            )
-            if resp.status_code == 429:
-                mark_provider_cooldown("anthropic")
-                raise HTTPException(429, "Anthropic rate limited; retry after cooldown")
-            if resp.status_code >= 400:
-                raise HTTPException(502, f"Anthropic error {resp.status_code}")
-            data = resp.json()
-            text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
-            tool_calls = [b for b in data.get("content", []) if b.get("type") == "tool_use"]
-            usage = data.get("usage", {})
-            in_tok = usage.get("input_tokens")
-            out_tok = usage.get("output_tokens")
-        elif provider_key in {"gemini_free", "gemini"}:
-            contents: list[dict[str, Any]] = []
-            for idx, m in enumerate(messages):
-                parts: list[dict[str, Any]] = [{"text": str(m.get("content", ""))}]
-                if idx == len(messages) - 1 and attachments:
-                    for att in attachments:
-                        if att.get("mime_type") and att.get("data_base64"):
-                            parts.append({"inlineData": {"mimeType": att["mime_type"], "data": att["data_base64"]}})
-                contents.append({"role": "user" if m.get("role") != "assistant" else "model", "parts": parts})
-            receipt = await reserve(user_id, workspace_id, provider_key, model_id, ceiling, request_id, credential_id=credential_id)
-            resp = await client.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent",
-                headers={"x-goog-api-key": api_key},
-                json={"contents": contents, "generationConfig": {"maxOutputTokens": max_tokens, "temperature": temperature}},
-            )
-            if resp.status_code == 429:
-                mark_provider_cooldown(provider_key)
-                raise HTTPException(429, "Gemini rate limited; retry after cooldown")
-            if resp.status_code >= 400:
-                raise HTTPException(502, f"Gemini error {resp.status_code}")
-            data = resp.json()
-            parts = data["candidates"][0]["content"]["parts"]
-            text = "".join(p.get("text", "") for p in parts)
-            tool_calls = [p["functionCall"] for p in parts if "functionCall" in p]
-            meta = data.get("usageMetadata", {})
-            in_tok = meta.get("promptTokenCount")
-            total = meta.get("totalTokenCount")
-            out_tok = total - in_tok if type(total) is int and type(in_tok) is int else None
-        else:
-            raise HTTPException(400, f"Unsupported provider: {provider_key}")
+    if provider_key in {"openai", "openrouter", "compatible"}:
+        base = {"openrouter": "https://openrouter.ai/api/v1", "openai": "https://api.openai.com/v1",
+                "compatible": os.getenv("THINKFRAME_COMPATIBLE_BASE_URL", "")}[provider_key].rstrip("/")
+        target = await _paid_target(f"{base}/chat/completions")
+        headers = {"Authorization":f"Bearer {api_key}"}
+        payload = {"model":model_id,"messages":messages,"max_tokens":max_tokens,"temperature":temperature}
+        if tools:
+            payload["tools"] = tools
+    elif provider_key == "anthropic":
+        target = await _paid_target("https://api.anthropic.com/v1/messages")
+        headers = {"x-api-key":api_key,"anthropic-version":"2023-06-01"}
+        payload = {"model":model_id,"messages":messages,"max_tokens":max_tokens,"temperature":temperature}
+    else:
+        contents = []
+        for idx, message in enumerate(messages):
+            parts = [{"text":message["content"]}]
+            if idx == len(messages)-1 and attachments:
+                for attachment in attachments:
+                    if not attachment.get("mime_type") or not attachment.get("data_base64"):
+                        raise HTTPException(422,"Attachment data and media type required")
+                    parts.append({"inlineData":{"mimeType":attachment["mime_type"],"data":attachment["data_base64"]}})
+            contents.append({"role":"model" if message["role"]=="assistant" else "user","parts":parts})
+        target = await _paid_target(f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent")
+        headers = {"x-goog-api-key":api_key}
+        payload = {"contents":contents,"generationConfig":{"maxOutputTokens":max_tokens,"temperature":temperature}}
 
-    actual_cost = await settle(receipt, price, in_tok, out_tok)
+    async with httpx.AsyncClient(timeout=60,follow_redirects=False,trust_env=False) as client:
+        receipt = await reserve(user_id,workspace_id,provider_key,model_id,ceiling,request_id,credential_id=credential_id)
+        data = await _paid_response(client,target,provider_key,headers,payload)
+
+    # A blocked answer may still incur usage. Account for a valid report
+    # independently of whether a response can be released to the caller.
+    usage = data.get("usageMetadata" if provider_key=="gemini" else "usage")
+    if not isinstance(usage,dict):
+        raise HTTPException(502,"Usage unavailable, reservation retained")
+    if provider_key=="gemini":
+        in_tok,total = usage.get("promptTokenCount"),usage.get("totalTokenCount")
+        out_tok = total-in_tok if type(total) is int and type(in_tok) is int else None
+    elif provider_key=="anthropic":
+        in_tok,out_tok = usage.get("input_tokens"),usage.get("output_tokens")
+    else:
+        in_tok,out_tok = usage.get("prompt_tokens"),usage.get("completion_tokens")
+    actual_cost = await settle(receipt,price,in_tok,out_tok)
+    try:
+        if provider_key=="gemini":
+            parts = data["candidates"][0]["content"]["parts"]
+            text = "".join(p.get("text","") for p in parts if not p.get("thought"))
+            tool_calls = [p["functionCall"] for p in parts if "functionCall" in p and not p.get("thought")]
+        elif provider_key=="anthropic":
+            text = "".join(p["text"] for p in data["content"] if p["type"]=="text")
+            tool_calls = [p for p in data["content"] if p["type"]=="tool_use"]
+        else:
+            message = data["choices"][0]["message"]
+            text = message.get("content") or ""
+            tool_calls = message.get("tool_calls") or []
+        if (not isinstance(text,str) or not isinstance(tool_calls,list)
+                or any(not isinstance(t,dict) for t in tool_calls)
+                or (tool_calls and not tools) or (not text.strip() and not tool_calls)):
+            raise ValueError
+    except (ValueError,TypeError,AttributeError,KeyError,IndexError):
+        raise HTTPException(502,"No usable answer. Usage was recorded.") from None
     return {
         "receipt_id": str(receipt),
         "provider_key": provider_key,

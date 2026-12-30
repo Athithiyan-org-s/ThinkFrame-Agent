@@ -3576,3 +3576,5 @@ Phase 20 · In Progress — stale grant sets fail closed, restoration requires a
 Phase 20 · In Progress — scoped five-minute resource charts use measured samples, preserve gaps, coalesce GPU reads and keep admission probes fresh. Owner validation pending.
 
 Phase 06 · In Progress — personal provider choices, consent renewal and timestamp checks prevent stale paid reactivation across Next.js, Python Web, Android, iOS and Tauri. Revocation stays available. Owner validation pending.
+
+Phase 06 · In Progress — optional paid dispatch uses bounded HTTPS reads, pinned addresses with TLS host verification, strict JSON and independent settlement of reported usage. Owner validation pending.
