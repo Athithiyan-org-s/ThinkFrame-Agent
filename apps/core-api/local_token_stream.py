@@ -24,7 +24,7 @@ from local_registry import ModelRoute, active_route
 from local_inference import check_resident_capacity, BoundLocalInference, LocalChatRequest, LocalChatResult, LocalUnavailable, ContextProfile, PromptMeasurement, build_prompt_measurement, require_listener_profile, reserve_input, completion_payload, ORIGIN, enabled, model_token
 from local_run_contracts import local_database
 from knowledge_context import authorize_workspace, confirm_context
-from workspace_entitlements import require_execution_entitlement
+from workspace_entitlements import require_execution_entitlement, require_local_chat
 from offline_api import read_json_body, Bearer
 
 MAX_UPSTREAM = 1024 * 1024
@@ -37,6 +37,7 @@ class StreamRequest(LocalChatRequest):
     model_config = ConfigDict(extra="forbid", frozen=True)
     request_id: UUID
     route_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    comparison: StrictBool = False
     adaptive: StrictBool = False
     image: str | None = Field(default=None, min_length=4, max_length=700000, repr=False)
     use_documents: StrictBool = False
@@ -355,8 +356,7 @@ def install_local_stream(app, runtime, credentials, authenticated_user, client):
             async with asyncio.timeout(9),client(origin) as upstream:
                 actor=await authenticated_user(upstream,headers)
                 await authorize_workspace(upstream,headers,workspace_id,actor)
-                await require_execution_entitlement(upstream,headers,workspace_id,actor,
-                                                    "local_inference",durable_required=True)
+                await require_local_chat(upstream,headers,workspace_id,actor)
                 route=active_route(workspace_id)
                 profile=await runtime.listener_profile(route.alias)
                 if profile is None:
@@ -417,12 +417,14 @@ def install_local_stream(app, runtime, credentials, authenticated_user, client):
             raise HTTPException(400, "Document selection required")
         refs, memories = [], []
 
+        planning=False
+
         async def authorize(upstream,actor):
             if await authenticated_user(upstream,headers)!=actor:
                 raise HTTPException(403,"Caller changed")
             await authorize_workspace(upstream,headers,body.workspace_id,actor)
-            await require_execution_entitlement(upstream,headers,body.workspace_id,actor,
-                                                "local_inference",durable_required=True)
+            await require_local_chat(upstream,headers,body.workspace_id,actor,
+                                     agents=planning,comparison=body.comparison)
             if selected:
                 await require_execution_entitlement(upstream,headers,body.workspace_id,actor,"knowledge")
             if refs or memories:
@@ -442,6 +444,7 @@ def install_local_stream(app, runtime, credentials, authenticated_user, client):
 
         binding={"workspace_id":str(body.workspace_id),"request_id":str(body.request_id)}
         async def events():
+            nonlocal planning
             sequence=0
             last=0.0
             try:
@@ -451,7 +454,7 @@ def install_local_stream(app, runtime, credentials, authenticated_user, client):
                     evidence = {}
                     if selected:
                         from local_api import ContextChatRequest, retrieve_context
-                        context = ContextChatRequest.model_validate(body.model_dump(exclude={"route_id","adaptive", "request_id", "image"}))
+                        context = ContextChatRequest.model_validate(body.model_dump(exclude={"route_id","comparison","adaptive", "request_id", "image"}))
                         enriched, documents, saved = await retrieve_context(upstream, headers, context, actor)
                         refs.extend(documents)
                         memories.extend(saved)
@@ -459,6 +462,9 @@ def install_local_stream(app, runtime, credentials, authenticated_user, client):
                         prompt = body.model_copy(update={"messages": enriched.messages})
                         evidence = {"documents": [ref.model_dump(mode="json") for ref in refs],
                                     "memory_ids": [str(item.id) for item in memories]}
+                    planning=prompt.adaptive and len(prompt.messages)==1 and needs_planning(prompt,"chat")
+                    if planning:
+                        await authorize(upstream,actor)
                     last=monotonic()
                     async with aclosing(monitored_stream(
                         runtime, prompt, lambda: authorize(upstream, actor), request

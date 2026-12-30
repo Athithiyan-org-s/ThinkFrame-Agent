@@ -295,7 +295,7 @@ export default function ChatStudio({workspace,actor,stream,vision:visionEnabled,
             for(let pos=0;pos<bytes.length;pos+=8192) raw+=String.fromCharCode(...bytes.subarray(pos,pos+8192));
             encoded=btoa(raw);
           }
-          const result=await streamLocalChat({actor_id:actor,workspace_id:workspace,request_id,prompt:message,history:prior,route_id:model.model_id,max_output:model.max_output_tokens??512,image:encoded,
+          const result=await streamLocalChat({actor_id:actor,workspace_id:workspace,request_id,prompt:message,history:prior,comparison:compare,route_id:model.model_id,max_output:model.max_output_tokens??512,image:encoded,
               use_documents:documents,use_memories:memories,collection:documents&&collection.trim()?collection.trim():undefined},
             signal,onText);
           signal.throwIfAborted();
@@ -306,7 +306,7 @@ export default function ChatStudio({workspace,actor,stream,vision:visionEnabled,
           patch(i,{requestId:request_id});
           const response=await fetch('/api/ai/providers/chat',{method:'POST',signal,cache:'no-store',
             headers:{'Content-Type':'application/json','X-ThinkFrame-Actor':actor,'X-ThinkFrame-Workspace':workspace},body:JSON.stringify({provider_key:model.provider_key,model_id:model.model_id,maximum_cost_usd:model.maximum_cost_usd,workspace_id:workspace,
-              request_id,messages,stream:model.provider_key==="local_llama_cpp",max_tokens:Math.min(512,model.max_output_tokens??512),paid_consent:model.maximum_cost_usd!==undefined})});
+              request_id,messages,comparison:compare,stream:model.provider_key==="local_llama_cpp",max_tokens:Math.min(512,model.max_output_tokens??512),paid_consent:model.maximum_cost_usd!==undefined})});
           const result=response.ok && response.headers.get('content-type')?.startsWith('text/event-stream')
             ? await readGeneration(response,onText) : await response.json();
           signal.throwIfAborted();

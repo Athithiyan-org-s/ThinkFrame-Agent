@@ -273,7 +273,7 @@ def install_provider_forms(app, invoke, access, ui, action, hidden, read_form, r
         for key,value in fields.items():
             if not key.startswith("pick_") or key[5:] not in available:
                 raise HTTPException(409,"Model or cost changed. Review current choices before sending.")
-            calls.append({**available[key[5:]],"workspace_id":str(workspace_id),"request_id":uid(value),
+            calls.append({**available[key[5:]],"comparison":mode=="compare","workspace_id":str(workspace_id),"request_id":uid(value),
                           "messages":[{"role":"user","content":prompt}]})
 
         async def run(payload):

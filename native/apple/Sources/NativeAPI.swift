@@ -1838,10 +1838,10 @@ actor NativeAPI {
         _ = try await request(url, method: "DELETE", bearer: access())
     }
 
-    func personalChat(_ model: PersonalProviders.Model, workspace: UUID, prompt: String, requestID:UUID) async throws -> String {
+    func personalChat(_ model: PersonalProviders.Model, workspace: UUID, prompt: String, requestID:UUID, comparison:Bool) async throws -> String {
         let epoch=generation
         let url = try endpoint("ThinkFrameAPIOrigin", path: "/v1/providers/chat")
-        var body: [String: Any] = ["workspace_id": workspace.uuidString, "request_id": requestID.uuidString,
+        var body: [String: Any] = ["workspace_id": workspace.uuidString, "request_id": requestID.uuidString,"comparison":comparison,
             "provider_key": model.provider_key, "model_id": model.model_id, "max_tokens": min(256,model.max_output_tokens ?? 256),
             "messages": [["role": "user", "content": prompt]], "paid_consent": model.maximum_cost_usd != nil]
         if let cost = model.maximum_cost_usd { body["maximum_cost_usd"] = cost }

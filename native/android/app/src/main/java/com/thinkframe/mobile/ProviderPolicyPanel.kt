@@ -281,7 +281,7 @@ fun PersonalProviderScreen(api: NativeApi, workspace: String, back: () -> Unit) 
                             val id=UUID.randomUUID()
                             val start=android.os.SystemClock.elapsedRealtime()
                             val text=try {
-                                api.personalChat(workspace,model,message,id)
+                                api.personalChat(workspace,model,message,id,models.size==2)
                             } catch(e:CancellationException) {
                                 throw e
                             } catch(_:Exception) {

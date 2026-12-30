@@ -48,6 +48,7 @@ class ReceiptPage(BaseModel, extra="forbid"):
 
 
 class ProviderChatRequest(BaseModel):
+    comparison: StrictBool = False
     provider_key: str = Field(default="local_llama_cpp", min_length=1, max_length=64)
     model_id: str = Field(min_length=1, max_length=160)
     workspace_id: UUID
@@ -255,12 +256,14 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
             if body.custom_base_url or body.tools or body.attachments:
                 raise HTTPException(422, "Only local text streaming is supported")
             events = await stream_provider_chat(
+                comparison=body.comparison,
                 user_id=uid, workspace_id=body.workspace_id, provider_key=body.provider_key,
                 model_id=body.model_id, messages=body.messages, max_tokens=body.max_tokens,
                 temperature=body.temperature,request_id=body.request_id)
             return StreamingResponse(events, media_type="text/event-stream",
                                      headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
         result = await execute_provider_chat(
+            comparison=body.comparison,
             user_id=uid,
             workspace_id=body.workspace_id,
             provider_key=body.provider_key,

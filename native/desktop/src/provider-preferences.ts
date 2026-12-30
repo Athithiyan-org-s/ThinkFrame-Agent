@@ -106,7 +106,7 @@ export function personalProviders(panel: HTMLElement, call: (payload: Row) => Pr
         answers.append(heading,answer);
         const start=performance.now();
         try{
-          const result=await call({action:'chat',max_tokens:Math.min(256,model.max_output_tokens??256),
+          const result=await call({action:'chat',comparison:selected.length===2,max_tokens:Math.min(256,model.max_output_tokens??256),
             provider_key,model_id,maximum_cost_usd,request_id,paid_consent:provider_key!=='local_llama_cpp',
             messages:[{role:'user',content:message}]});
           if(result.model_id!==model_id || result.provider_key!==provider_key ||

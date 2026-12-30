@@ -19,6 +19,7 @@ export async function streamLocalChat(
   input: {
     actor_id:string;
     route_id?:string;
+    comparison?:boolean;
     workspace_id: string;
     request_id: string;
     prompt: string;

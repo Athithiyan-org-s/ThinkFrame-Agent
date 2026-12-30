@@ -248,10 +248,10 @@ async def _paid_response(client, target, provider, headers, payload):
         raise HTTPException(502,"Provider response unconfirmed. Review the retained reservation.") from None
 
 
-async def _current_local(user_id, workspace_id, model_id, expected=None):
+async def _current_local(user_id, workspace_id, model_id, expected=None, *, comparison=False):
     conn = await _db_conn()
     try:
-        endpoint = await require_local_provider(conn, user_id, workspace_id, model_id)
+        endpoint = await require_local_provider(conn, user_id, workspace_id, model_id,comparison=comparison)
         if expected is not None and endpoint != expected:
             raise HTTPException(409, "Local publication changed")
         return endpoint
@@ -302,6 +302,7 @@ def _bound_local_messages(messages):
 
 async def execute_provider_chat(
     *,
+    comparison: bool = False,
     user_id: UUID,
     workspace_id: UUID | None,
     provider_key: str,
@@ -334,7 +335,7 @@ async def execute_provider_chat(
 
     if provider_key == "local_llama_cpp":
         _bound_local_messages(messages)
-        local = await _current_local(user_id, workspace_id, model_id)
+        local = await _current_local(user_id, workspace_id, model_id,comparison=comparison)
         model_id = local.model_id
         text,in_tok,out_tok,finish = await _local_response(local, {
             "model":local.alias,"messages":messages,"max_tokens":max_tokens,"temperature":temperature})
@@ -346,7 +347,7 @@ async def execute_provider_chat(
             input_tokens=in_tok,
             output_tokens=out_tok,
         )
-        await _current_local(user_id, workspace_id, model_id, local)
+        await _current_local(user_id, workspace_id, model_id, local,comparison=comparison)
         return {"finish_reason":finish,"receipt_id":str(receipt), "provider_key": "local_llama_cpp", "model_id": model_id, "content": text, "input_tokens": in_tok, "output_tokens": out_tok, "cost_usd": 0.0}
 
     if workspace_id is None:
@@ -397,7 +398,7 @@ async def execute_provider_chat(
         payload = {"contents":contents,"generationConfig":{"maxOutputTokens":max_tokens,"temperature":temperature}}
 
     async with httpx.AsyncClient(timeout=60,follow_redirects=False,trust_env=False) as client:
-        receipt = await reserve(user_id,workspace_id,provider_key,model_id,ceiling,request_id,credential_id=credential_id,expected_price=price)
+        receipt = await reserve(user_id,workspace_id,provider_key,model_id,ceiling,request_id,credential_id=credential_id,expected_price=price,comparison=comparison)
         data = await _paid_response(client,target,provider_key,headers,payload)
 
     # A blocked answer may still incur usage. Account for a valid report
@@ -413,7 +414,7 @@ async def execute_provider_chat(
     else:
         in_tok,out_tok = usage.get("prompt_tokens"),usage.get("completion_tokens")
     actual_cost = await settle(receipt,price,in_tok,out_tok)
-    await require_paid_release(user_id, workspace_id, provider_key, credential_id, receipt)
+    await require_paid_release(user_id, workspace_id, provider_key, credential_id, receipt,comparison=comparison)
     try:
         if provider_key=="gemini":
             candidate, = data["candidates"]
@@ -482,6 +483,7 @@ async def execute_with_policy_routing(
 
 async def stream_provider_chat(
     *,
+    comparison: bool = False,
     user_id: UUID,
     workspace_id: UUID | None,
     provider_key: str,
@@ -499,11 +501,11 @@ async def stream_provider_chat(
     ):
         raise HTTPException(422, "Invalid local conversation")
     _bound_local_messages(messages)
-    local = await _current_local(user_id, workspace_id, model_id)
-    return _local_events(user_id, workspace_id, local.model_id, messages, max_tokens, temperature,local,request_id)
+    local = await _current_local(user_id, workspace_id, model_id,comparison=comparison)
+    return _local_events(user_id, workspace_id, local.model_id, messages, max_tokens, temperature,local,request_id,comparison)
 
 
-async def _local_events(user_id, workspace_id, model_id, messages, max_tokens, temperature,local,request_id) -> AsyncIterator[str]:
+async def _local_events(user_id, workspace_id, model_id, messages, max_tokens, temperature,local,request_id,comparison) -> AsyncIterator[str]:
     url = f"http://127.0.0.1:{local.port}/v1/chat/completions"
     payload = {"model": local.alias, "messages": messages, "max_tokens": max_tokens,
                "temperature": temperature, "stream": True, "stream_options": {"include_usage": True}}
@@ -521,7 +523,7 @@ async def _local_events(user_id, workspace_id, model_id, messages, max_tokens, t
                                                     max_text=131072):
                     if isinstance(item,str):
                         if not checked or time.monotonic()-checked>=2:
-                            await _current_local(user_id,workspace_id,model_id,local)
+                            await _current_local(user_id,workspace_id,model_id,local,comparison=comparison)
                             checked=time.monotonic()
                         yield "data: " + json.dumps({"delta": item}, ensure_ascii=False) + "\n\n"
                     else:
@@ -531,7 +533,7 @@ async def _local_events(user_id, workspace_id, model_id, messages, max_tokens, t
         _,finish,incoming,outgoing=terminal
         receipt = await _record_local_usage(user_id=user_id,workspace_id=workspace_id,model_id=model_id,
                                             request_id=request_id,input_tokens=incoming,output_tokens=outgoing)
-        await _current_local(user_id,workspace_id,model_id,local)
+        await _current_local(user_id,workspace_id,model_id,local,comparison=comparison)
         yield "data: " + json.dumps({"provider_key":"local_llama_cpp","model_id":model_id,"finish_reason":finish,"receipt_id":str(receipt),"output_tokens": outgoing, "input_tokens": incoming, "cost_usd": 0}) + "\n\n"
         yield "data: [DONE]\n\n"
     except (httpx.HTTPError, HTTPException, TimeoutError, ValueError, TypeError, AttributeError, IndexError, KeyError):

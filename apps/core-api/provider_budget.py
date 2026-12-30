@@ -114,14 +114,20 @@ async def workspace_org(conn, uid, workspace):
     return row["organization_id"]
 
 
-async def provider_admission(conn, uid, workspace):
+async def provider_admission(conn, uid, workspace, *, comparison=False):
     org = await workspace_org(conn, uid, workspace)
     if not await conn.fetchval(
         """select private.workload_admitted($1,$2,'provider_chat_enabled')
+             and private.workload_admitted($1,$2,'chat_response_enabled')
              and ($2::uuid is null or (private.job_actor_allowed($2,$1)
               and private.workspace_feature_allowed($2,'chat')))""", uid, workspace
     ):
         raise HTTPException(503, "Provider requests paused")
+    if comparison and (not workspace or not await conn.fetchval("""
+        select private.workload_admitted($1,$2,'comparison_enabled')
+          and private.workspace_feature_allowed($2,'comparisons')
+    """,uid,workspace)):
+        raise HTTPException(403,"Comparison unavailable in this workspace")
     return org
 
 
@@ -135,11 +141,11 @@ async def local_provider_available(conn, uid, workspace):
     """,uid,workspace)
 
 
-async def require_local_provider(conn, uid, workspace, model_id):
+async def require_local_provider(conn, uid, workspace, model_id, *, comparison=False):
     if not workspace:
         raise HTTPException(422,"Select the active local model in a workspace")
     async with conn.transaction():
-        await provider_admission(conn,uid,workspace)
+        await provider_admission(conn,uid,workspace,comparison=comparison)
         if not await local_provider_available(conn,uid,workspace):
             raise HTTPException(403,"Direct local provider unavailable for this workspace")
         endpoint = await local_endpoint(conn,uid)
@@ -196,12 +202,12 @@ async def discovery_limits(conn, uid, workspace, org, providers):
     return {p: available for p in approved}
 
 
-async def reserve(uid, workspace, provider, model, amount, request_id, *, credential_id=None, expected_price=None):
+async def reserve(uid, workspace, provider, model, amount, request_id, *, credential_id=None, expected_price=None, comparison=False):
     conn = await _db_conn()
     try:
         async with conn.transaction():
             await conn.execute("set local time zone 'UTC'")
-            org = await provider_admission(conn, uid, workspace)
+            org = await provider_admission(conn, uid, workspace,comparison=comparison)
             # Acquire before the scoped SELECT so its snapshot includes any
             # newly created organization or workspace policy.
             await conn.execute("select id from private.provider_routing_policies where scope_type='platform' and scope_id='global' for update")
@@ -240,12 +246,12 @@ async def reserve(uid, workspace, provider, model, amount, request_id, *, creden
         await conn.close()
 
 
-async def require_paid_release(uid, workspace, provider, credential_id, receipt):
+async def require_paid_release(uid, workspace, provider, credential_id, receipt, *, comparison=False):
     # Accounting must commit even if the caller loses access during execution.
     conn = await _db_conn()
     try:
         async with conn.transaction():
-            org = await provider_admission(conn, uid, workspace)
+            org = await provider_admission(conn, uid, workspace,comparison=comparison)
             rows = await _policies(conn, uid, workspace, org, lock=False)
             if not _consented(rows, uid, provider) or not await conn.fetchval("""
                 select 1 from private.provider_usage_receipts r

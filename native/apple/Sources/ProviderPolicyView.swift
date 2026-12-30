@@ -78,7 +78,7 @@ struct ProviderPolicyView: View {
                         let start=ProcessInfo.processInfo.systemUptime
                         let reply:String
                         do {
-                            reply=try await service.personalChat(model,workspace:scope,prompt:review.message,requestID:id)
+                            reply=try await service.personalChat(model,workspace:scope,prompt:review.message,requestID:id,comparison:review.models.count==2)
                         } catch {
                             reply="Response unconfirmed. Check receipts for request "+id.uuidString+" before retrying."
                         }

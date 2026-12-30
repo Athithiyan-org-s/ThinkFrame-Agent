@@ -2149,3 +2149,5 @@ Phase 09 · S2-05 · In Progress — Stop either response independently, show ob
 Phase 08–09 · AAI-08 · In Progress — Reuse workspace provider discovery and local streams, bind per-model paid selections to reviewed ceilings, expose independent results, receipt references and measured local step usage. Owner validation pending.
 
 Phase 09 · AAI-09 · In Progress — Two separately accounted provider calls, named ceilings and consent, independent failure handling, elapsed time and receipt lookup on Android, Apple and Tauri. Owner validation pending.
+
+Phase 20 · AAI-06 · In Progress — Check workspace entitlements and operator pauses for comparison requests, local specialist execution and chat, including paid reservation and answer release. Owner validation pending.

@@ -18,10 +18,10 @@ from github_profile import read_granted_snapshot
 from knowledge_api import Citation, Document, Memory, search_parameters
 from local_tasks import Task, DataProfile, profile_csv, profile_reference, task_instruction
 from knowledge_context import authorize_workspace, live_rows, visible_context, confirm_context
-from workspace_entitlements import require_execution_entitlement
+from workspace_entitlements import require_execution_entitlement, require_local_chat
 from knowledge_context import rank_memories
 from durable_worker import JobFailure
-from local_agent import AgentPolicy, LocalPlanResult, execute_direct_objective
+from local_agent import AgentPolicy, LocalPlanResult, execute_direct_objective, needs_planning
 from local_run_contracts import AnswerToolGrant, local_database
 import local_registry
 from local_inference import LocalInference, LocalChatRequest, LocalChatResult, LocalUnavailable, enabled
@@ -311,8 +311,8 @@ def install_local_routes(app, credentials, authenticated_user, client):
                         raise HTTPException(403, "Caller identity changed")
                     await authorize_workspace(upstream, headers, body.workspace_id, user_id)
 
-                    await require_execution_entitlement(upstream, headers, body.workspace_id, user_id,
-                                                        "local_inference", durable_required=True)
+                    await require_local_chat(upstream,headers,body.workspace_id,user_id,
+                                             agents=body.messages[-1].role=="user" and needs_planning(body,"chat"))
 
                 result = await execute_direct_objective(runtime, body, mode="chat", reauthorize=authorize)
                 return LocalChatResult.model_validate(result.model_dump(include=set(LocalChatResult.model_fields)))
@@ -350,8 +350,8 @@ def install_local_routes(app, credentials, authenticated_user, client):
             async with asyncio.timeout(120), client(origin) as upstream:
                 user_id = await authenticated_user(upstream, headers)
                 await authorize_workspace(upstream, headers, body.workspace_id, user_id)
-                await require_execution_entitlement(upstream, headers, body.workspace_id, user_id,
-                                                    "local_inference", durable_required=True)
+                team=body.mode=="team" or body.policy is not None or body.grant is not None
+                await require_local_chat(upstream,headers,body.workspace_id,user_id,agents=team)
                 if selected:
                     request, refs, mems = await retrieve_context(upstream, headers, body, user_id)
                 else:
@@ -379,8 +379,8 @@ def install_local_routes(app, credentials, authenticated_user, client):
                     if await authenticated_user(upstream, headers) != user_id:
                         raise HTTPException(403, "Caller identity changed")
                     await authorize_workspace(upstream, headers, body.workspace_id, user_id)
-                    await require_execution_entitlement(upstream, headers, body.workspace_id, user_id,
-                                                        "local_inference", durable_required=True)
+                    await require_local_chat(upstream,headers,body.workspace_id,user_id,
+                        agents=team or (request.messages[-1].role=="user" and needs_planning(request,body.mode)))
                     if selected:
                         await require_execution_entitlement(upstream, headers, body.workspace_id, user_id, "knowledge")
                     if body.task=="data":

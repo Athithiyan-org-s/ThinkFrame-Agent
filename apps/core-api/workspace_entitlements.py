@@ -264,3 +264,13 @@ async def require_execution_entitlement(upstream, headers, workspace, actor, fea
         if result.get("reason") == "REGISTERED_DURABLE_COMPUTE_REQUIRED":
             raise HTTPException(403, "Workspace policy requires an approved registered model through durable execution")
         raise HTTPException(403, "Workspace execution policy currently restricts this capability")
+
+
+async def require_local_chat(upstream,headers,workspace,actor,*,agents=False,comparison=False):
+    """Direct chat, agent execution and comparison are separately pausable."""
+    await require_execution_entitlement(upstream,headers,workspace,actor,"local_inference",durable_required=True)
+    await require_execution_entitlement(upstream,headers,workspace,actor,"chat")
+    if comparison:
+        await require_execution_entitlement(upstream,headers,workspace,actor,"comparisons")
+    if agents:
+        await require_execution_entitlement(upstream,headers,workspace,actor,"agents")
