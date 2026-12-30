@@ -1,0 +1,22 @@
+# Replace the placeholders with approved immutable image digests.
+# Keep actual .tfvars, state and plans private.
+environment = "development"
+images = {
+  core    = "registry.example/thinkframe/core@sha256:<64-hex>"
+  # Official standalone Next.js image from apps/web/Dockerfile.
+  browser = "registry.example/thinkframe/next@sha256:<64-hex>"
+  gateway = "registry.example/thinkframe/gateway@sha256:<64-hex>"
+}
+supabase_public_key = "<publishable-key>"
+start_services      = false
+
+# Explicit local account mutations and manual invitation links, if needed.
+enable_workspace_writes = false
+enable_invitations      = false
+
+# Next.js is the official frontend. Python compatibility is explicit and off.
+enable_browser = true
+enable_python_web_compat = false
+# If compatibility is independently required, also supply an immutable images.web
+# built from apps/core-api/Dockerfile.public-web. Never reuse a Python image for
+# images.browser or silently activate both frontends.

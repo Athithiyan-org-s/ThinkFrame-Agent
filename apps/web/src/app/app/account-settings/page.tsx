@@ -1,5 +1,6 @@
 'use client';
 
+import { AccountSecurity } from './security';
 import Link from 'next/link';
 import {
   useAccountSettings,
@@ -74,12 +75,24 @@ export default function AccountSettings() {
           <Link className="button-secondary" href="/forgot-password">
             Request a password reset
           </Link>
-          <p className="muted">
-            Email address changes and multi-factor authentication management are
-            not available yet.
-          </p>
+          <AccountSecurity />
         </section>
 
+        <section className={styles.card} aria-labelledby="gemini-heading">
+          <h3 id="gemini-heading">AI provider</h3>
+          <p className="muted">
+            Manage personal provider connections, spending limits and usage receipts.
+          </p>
+          <Link className="button-secondary" href="/app/ai-settings">
+            Personal provider settings
+          </Link>
+        </section>
+
+        <section className={styles.card} aria-labelledby="requests-heading">
+          <h3 id="requests-heading">My training requests</h3>
+          <p>Read your results and request training with an eligible workspace profile.</p>
+          <Link className="button-secondary" href="/app/training">Requests and results</Link>
+        </section>
         <section className={styles.card} aria-labelledby="workspace-heading">
           <h3 id="workspace-heading">Workspaces</h3>
           <p className="muted">
@@ -100,7 +113,7 @@ export default function AccountSettings() {
         </p>
         <form action="/auth/signout" method="post">
           <button className="button-secondary" type="submit">
-            Sign out
+            Sign out of this session
           </button>
         </form>
       </section>

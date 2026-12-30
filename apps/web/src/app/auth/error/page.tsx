@@ -21,6 +21,7 @@ export default async function AuthError({
         <h1>Authentication link unavailable</h1>
         <p className="muted">{message}</p>
         <Link href="/login">Return to sign in</Link>
+        <Link href="/auth/resend">Request a verification email</Link>
         {reason === 'unverified' && (
           <form action="/auth/signout" method="post">
             <button className="secondary full" type="submit">

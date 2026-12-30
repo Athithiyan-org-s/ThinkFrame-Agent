@@ -1,0 +1,2 @@
+# Python 3.13 public web runtime; pinned dependency closure.
+-r requirements.txt

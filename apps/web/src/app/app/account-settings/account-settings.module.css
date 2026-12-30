@@ -67,3 +67,19 @@
   outline: 2px solid hsl(var(--focus));
   outline-offset: 2px;
 }
+
+.field input {
+  min-width: 0;
+  min-height: 2.75rem;
+  width: 100%;
+  padding: 0.5rem;
+  border: 1px solid hsl(var(--border));
+  border-radius: 0.75rem;
+  color: hsl(var(--foreground));
+  background: hsl(var(--surface));
+}
+
+.field input:focus-visible {
+  outline: 2px solid hsl(var(--focus));
+  outline-offset: 2px;
+}

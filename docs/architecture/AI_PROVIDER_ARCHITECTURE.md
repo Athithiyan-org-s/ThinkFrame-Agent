@@ -1,10 +1,10 @@
 # AI Provider Gateway
 
-Status: Proposed.
+Status: Binding Phase 06 Gemini-only BYOK scope under [ADR-008](adr/ADR-008-mandatory-polyglot-stack.md). Python owns AI gateway; Go/gRPC owns ingress.
 
 The platform owns provider contracts, capability truth, access state, routing, policy, usage and errors. SDKs are transport helpers.
 
-Provider classes: first-party APIs (OpenAI, Anthropic, Gemini, Azure, Bedrock, Mistral, DeepSeek, xAI, Cohere, Groq, Perplexity); aggregators (OpenRouter, Together, Fireworks, Hugging Face); OpenAI-compatible custom endpoints; local runtimes (Ollama, LM Studio, vLLM) through an explicit local connector/gateway.
+Gemini is the sole active hosted provider, using encrypted user-owned keys and independent strict-free eligibility. Other adapters, aggregators and arbitrary endpoints are disabled historical references, not active requirements. Local llama.cpp/PyTorch inference is a distinct Phase 17 route.
 
 ```mermaid
 flowchart TD
@@ -21,7 +21,7 @@ flowchart TD
  Normalize --> Feature
 ```
 
-Illustrative contracts:
+The existing TypeScript adapters define compatibility behavior for the Python migration. Python owns new provider engine logic after contract, authorization and strict-free policy parity checks. The following TypeScript contracts document the original boundary.
 
 ```ts
 type Capability = 'supported' | 'unsupported' | 'unknown' | 'beta';
@@ -89,3 +89,14 @@ SDK choices: AI SDK selectively for TS transport/stream/tool/UI; not capability/
 Usage events record provider/model/workspace/request/run, reported/estimated/unknown units, modality, pricing snapshot, decimal amount/currency, latency/retries/outcome/reservation. Unknown cost remains unknown.
 
 MVP: two providers after credentials/API verification (OpenAI/Anthropic candidates); custom compatible endpoints only after SSRF protection; aggregators/local/media later. Encrypt keys server-side with versioning; validate custom endpoint against private/reserved IPs, DNS rebinding and redirects; validate options; tool calls independently policy-checked.
+
+## Python provider gateway checkpoint
+
+Checkpoint 02 is integrated at `0be496fe6122b858021f48f8299583f5e351db94`
+with all four exact-head hosted workflows green, including the 16 dedicated
+web-to-core discovery acceptance tests. See the
+[checkpoint 03 candidate report](../migration/CHECKPOINT03_PROVIDER_GATEWAY.md) for follow-up status.
+Checkpoint 03 adds provider-neutral contracts, a common discovery registry,
+bounded text stream decoding and synthetic-only offline inference tests.
+This is not a live execution grant or Phase 06 acceptance. Phase 04 hosted
+Auth/email acceptance and Phase 05 release requirements remain open.

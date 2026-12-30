@@ -1,0 +1,36 @@
+{
+  "user_id": "11111111-1111-4111-8111-111111111111",
+  "organization_id": "22222222-2222-4222-8222-222222222222",
+  "foreign_organization_id": "33333333-3333-4333-8333-333333333333",
+  "admin_workspaces": [
+    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+  ],
+  "member_workspace": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+  "foreign_workspace": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+  "from_created_at": "2026-12-06T00:00:00+00:00",
+  "to_created_at": "2026-12-07T00:00:00+00:00",
+  "events": [
+    {
+      "id": "ffffffff-ffff-4fff-8fff-ffffffffffff",
+      "actor_user_id": "11111111-1111-4111-8111-111111111111",
+      "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "event_type": "workspace.settings.updated",
+      "created_at": "2026-12-06T10:00:00+00:00"
+    },
+    {
+      "id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      "actor_user_id": "11111111-1111-4111-8111-111111111111",
+      "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "event_type": "workspace.member.updated",
+      "created_at": "2026-12-06T10:00:00+00:00"
+    },
+    {
+      "id": "dddddddd-dddd-4ddd-8ddd-ddddddddddde",
+      "actor_user_id": null,
+      "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "event_type": "workspace.member.removed",
+      "created_at": "2026-12-06T09:00:00+00:00"
+    }
+  ]
+}

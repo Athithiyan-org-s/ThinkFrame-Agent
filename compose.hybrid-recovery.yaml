@@ -1,0 +1,11 @@
+# Only for a shared, isolated local Supabase instance with approved TLS ingress for Gemini.
+services:
+  core:
+    environment:
+      THINKFRAME_HYBRID_RECOVERY: ${THINKFRAME_HYBRID_RECOVERY:-false}
+  web:
+    environment:
+      THINKFRAME_HYBRID_RECOVERY: ${THINKFRAME_HYBRID_RECOVERY:-false}
+  local-ai-worker:
+    environment:
+      THINKFRAME_HYBRID_RECOVERY: ${THINKFRAME_HYBRID_RECOVERY:-false}

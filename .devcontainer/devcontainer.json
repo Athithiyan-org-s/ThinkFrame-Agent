@@ -1,0 +1,125 @@
+{
+  "name": "ThinkFrame Codespaces",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "22"
+    },
+    "ghcr.io/devcontainers/features/go:1": {
+      "version": "1.23.2"
+    },
+    "ghcr.io/devcontainers/features/rust:1": {
+      "version": "1.94.0"
+    },
+    "ghcr.io/devcontainers/features/terraform:1": {
+      "version": "1.11.4"
+    },
+    "ghcr.io/devcontainers/features/github-cli:1": {},
+    "ghcr.io/devcontainers/features/docker-in-docker:4": {
+      "moby": true,
+      "dockerDashComposeVersion": "v2",
+      "installDockerBuildx": true
+    }
+  },
+  "forwardPorts": [
+    3000,
+    8020,
+    8030,
+    8080,
+    50051,
+    55432,
+    55433,
+    55434,
+    55435,
+    55436
+  ],
+  "portsAttributes": {
+    "3000": {
+      "label": "ThinkFrame web UI",
+      "onAutoForward": "openBrowser",
+      "visibility": "private"
+    },
+    "8000": {
+      "label": "Private Python Core API",
+      "onAutoForward": "ignore",
+      "visibility": "private"
+    },
+    "8010": {
+      "label": "Python compatibility client",
+      "onAutoForward": "ignore",
+      "visibility": "private"
+    },
+    "8020": {
+      "label": "Private maintenance API",
+      "onAutoForward": "ignore",
+      "visibility": "private"
+    },
+    "8030": {
+      "label": "Local embeddings API",
+      "onAutoForward": "ignore",
+      "visibility": "private"
+    },
+    "8080": {
+      "label": "Go API gateway",
+      "onAutoForward": "silent",
+      "visibility": "private"
+    },
+    "50051": {
+      "label": "gRPC gateway",
+      "onAutoForward": "ignore",
+      "visibility": "private"
+    },
+    "55432": {
+      "label": "Local Supabase PostgreSQL",
+      "onAutoForward": "ignore",
+      "visibility": "private"
+    },
+    "55433": {
+      "label": "Local Supabase API",
+      "onAutoForward": "silent",
+      "visibility": "private"
+    },
+    "55434": {
+      "label": "Local Supabase Studio",
+      "onAutoForward": "openBrowser",
+      "visibility": "private"
+    },
+    "55435": {
+      "label": "Local Supabase Mailpit",
+      "onAutoForward": "notify",
+      "visibility": "private"
+    },
+    "55436": {
+      "label": "Local Supabase SMTP",
+      "onAutoForward": "ignore",
+      "visibility": "private"
+    }
+  },
+  "postCreateCommand": "bash scripts/bootstrap-codex-cloud.sh",
+  "remoteEnv": {
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "PATH": "${containerEnv:PATH}:${containerEnv:HOME}/.local/bin"
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "ms-python.vscode-pylance",
+        "golang.go",
+        "rust-lang.rust-analyzer",
+        "ms-azuretools.vscode-docker",
+        "github.vscode-github-actions",
+        "redhat.vscode-yaml",
+        "esbenp.prettier-vscode"
+      ],
+      "settings": {
+        "editor.formatOnSave": true,
+        "files.trimTrailingWhitespace": true,
+        "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python",
+        "python.terminal.activateEnvironment": true
+      }
+    }
+  }
+}

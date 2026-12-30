@@ -18,5 +18,4 @@ Worker/mobile/desktop/domain/auth/AI/agent/tool/execution/observability packages
 
 The Python-first migration adds apps/core-api for the private FastAPI
 service and Python tests. Existing web and shared packages remain intact.
-Durable Python workers and additional language-specific services will be
-added only when their implementation and acceptance gates require them.
+Mandatory Go/gRPC ingress, Rust execution, Python/Go/Redis workers, isolated Python/C++/CUDA training/inference, Tauri desktop, SwiftUI Apple, Kotlin Android and Terraform infrastructure land in their assigned phases. Choose concrete directory paths in implementation PRs; do not claim nonexistent scaffolds. See [TECH_STACK_FINAL.md](TECH_STACK_FINAL.md).

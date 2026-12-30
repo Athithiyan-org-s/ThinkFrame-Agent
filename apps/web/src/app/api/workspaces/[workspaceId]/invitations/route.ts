@@ -1,5 +1,7 @@
+import { readMutationBody } from '@/server/python-json';
 import { createHash, randomBytes } from 'node:crypto';
 import { NextResponse } from 'next/server';
+import { pythonInvitationRequest } from '@/server/python-invitations';
 import {
   deliverInvitation,
   isInvitationEmailConfigured,
@@ -50,6 +52,11 @@ export async function GET(_request: Request, context: Context) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   const { workspaceId } = await context.params;
+  const python = await pythonInvitationRequest(supabase, user.id, {
+    operation: 'list',
+    workspaceId,
+  });
+  if (python) return python;
   const { data, error } = await supabase
     .from('invitations')
     .select('id, invited_email, role, status, expires_at, created_at')
@@ -73,11 +80,14 @@ export async function POST(request: Request, context: Context) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   const { workspaceId } = await context.params;
-  const body = await request.json().catch(() => null);
+  const parsedBody = await readMutationBody(request);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.body;
   if (
     !body ||
     typeof body.email !== 'string' ||
     body.email.length > 254 ||
+    typeof body.role !== 'string' ||
     !['admin', 'manager', 'member', 'viewer'].includes(body.role)
   ) {
     return NextResponse.json(
@@ -90,6 +100,14 @@ export async function POST(request: Request, context: Context) {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return NextResponse.json({ error: 'Invalid email' }, { status: 400 });
   }
+
+  const python = await pythonInvitationRequest(supabase, user.id, {
+    operation: 'create',
+    workspaceId,
+    email,
+    role: body.role,
+  });
+  if (python) return python;
 
   const isProduction = process.env.NODE_ENV === 'production';
   const origin = resolveInvitationOrigin(request.url);

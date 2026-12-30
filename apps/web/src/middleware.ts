@@ -16,6 +16,7 @@ export async function middleware(request: NextRequest) {
   const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   if (!url || !key) return response;
   const supabase = createServerClient(url, key, {
+    cookieOptions: { httpOnly: true, sameSite: 'lax', secure: process.env.NEXT_PUBLIC_APP_URL?.startsWith('https://') },
     cookies: {
       getAll: () => request.cookies.getAll(),
       setAll(values) {
@@ -30,8 +31,9 @@ export async function middleware(request: NextRequest) {
   const {
     data: { user },
   } = await supabase.auth.getUser();
+  const appOrigin = process.env.NEXT_PUBLIC_APP_URL || request.url;
   if (request.nextUrl.pathname.startsWith('/app') && !user) {
-    const target = new URL('/login', request.url);
+    const target = new URL('/login', appOrigin);
     target.searchParams.set(
       'next',
       safeNextPath(`${request.nextUrl.pathname}${request.nextUrl.search}`),
@@ -41,7 +43,7 @@ export async function middleware(request: NextRequest) {
   if (user && ['/login', '/signup'].includes(request.nextUrl.pathname)) {
     const target = new URL(
       safeNextPath(request.nextUrl.searchParams.get('next')),
-      request.url,
+      appOrigin,
     );
     return redirectWithCookies(target, response);
   }

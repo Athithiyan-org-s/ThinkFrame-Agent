@@ -1,0 +1,123 @@
+{
+  "snapshot": {
+    "discoveredAt": "2026-12-06T00:00:00Z",
+    "totalDiscovered": 2,
+    "zeroPriceCandidates": 1,
+    "verifiedHostedFree": 0,
+    "models": [
+      {
+        "providerId": "openrouter",
+        "providerModelId": "fixture/hub-alpha:free",
+        "displayName": "Synthetic Hub Alpha",
+        "inputModalities": ["text"],
+        "outputModalities": ["text"],
+        "contextWindow": 8192,
+        "accessClass": "unknown",
+        "catalogZeroPriceCandidate": true,
+        "discoveredAt": "2026-12-06T00:00:00Z",
+        "evidenceUrl": "https://openrouter.ai/api/v1/models",
+        "verificationStatus": "unknown",
+        "freeEligible": false,
+        "commercialUse": "unknown",
+        "paymentMethodRequired": "unknown"
+      },
+      {
+        "providerId": "openrouter",
+        "providerModelId": "fixture/hub-beta",
+        "displayName": "Synthetic Hub Beta",
+        "inputModalities": ["text"],
+        "outputModalities": ["text"],
+        "contextWindow": 8192,
+        "accessClass": "paid",
+        "catalogZeroPriceCandidate": false,
+        "discoveredAt": "2026-12-06T00:00:00Z",
+        "evidenceUrl": "https://openrouter.ai/api/v1/models",
+        "verificationStatus": "unknown",
+        "freeEligible": false,
+        "commercialUse": "unknown",
+        "paymentMethodRequired": "unknown"
+      }
+    ]
+  },
+  "direct": {
+    "providerId": "groq",
+    "discoveredAt": "2026-12-06T00:00:00Z",
+    "totalDiscovered": 1,
+    "zeroPriceCandidates": 0,
+    "verifiedHostedFree": 0,
+    "models": [
+      {
+        "providerId": "groq",
+        "providerModelId": "fixture/hub-direct",
+        "displayName": "Synthetic Hub Direct",
+        "inputModalities": [],
+        "outputModalities": [],
+        "contextWindow": 8192,
+        "accessClass": "unknown",
+        "catalogZeroPriceCandidate": false,
+        "discoveredAt": "2026-12-06T00:00:00Z",
+        "evidenceUrl": "https://api.groq.com/openai/v1/models",
+        "verificationStatus": "unknown",
+        "freeEligible": false,
+        "commercialUse": "unknown",
+        "paymentMethodRequired": "unknown",
+        "reportedMethods": [],
+        "inputTokenLimit": null,
+        "outputTokenLimit": 128
+      }
+    ]
+  },
+  "page": {
+    "provider": "openrouter",
+    "discoveredAt": "2026-12-06T00:00:00Z",
+    "totalDiscovered": 2,
+    "zeroPriceCandidates": 1,
+    "matching": 1,
+    "offset": 0,
+    "limit": 25,
+    "verifiedHostedFree": 0,
+    "inferenceEnabled": false,
+    "catalogSource": "registry",
+    "availability": "unknown",
+    "modelHub": true,
+    "models": [
+      {
+        "providerId": "openrouter",
+        "providerModelId": "fixture/hub-alpha:free",
+        "displayName": "Synthetic Hub Alpha",
+        "inputModalities": ["text"],
+        "outputModalities": ["text"],
+        "contextWindow": 8192,
+        "accessClass": "unknown",
+        "catalogZeroPriceCandidate": true,
+        "discoveredAt": "2026-12-06T00:00:00Z",
+        "evidenceUrl": "https://openrouter.ai/api/v1/models",
+        "verificationStatus": "unknown",
+        "freeEligible": false,
+        "commercialUse": "unknown",
+        "paymentMethodRequired": "unknown"
+      }
+    ],
+    "nextOffset": null
+  },
+  "detail": {
+    "metadata": {
+      "providerId": "openrouter",
+      "providerModelId": "fixture/hub-alpha:free",
+      "displayName": "Synthetic Hub Alpha",
+      "inputModalities": ["text"],
+      "outputModalities": ["text"],
+      "contextWindow": 8192,
+      "accessClass": "unknown",
+      "catalogZeroPriceCandidate": true,
+      "discoveredAt": "2026-12-06T00:00:00Z",
+      "evidenceUrl": "https://openrouter.ai/api/v1/models",
+      "verificationStatus": "unknown",
+      "freeEligible": false,
+      "commercialUse": "unknown",
+      "paymentMethodRequired": "unknown"
+    },
+    "availability": "unknown",
+    "executable": false
+  }
+}

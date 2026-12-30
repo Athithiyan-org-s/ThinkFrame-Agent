@@ -1,0 +1,9 @@
+// Operator configuration: place approved origins and public key in Local.xcconfig.
+// Use https:/$()/host.example syntax to preserve the two slashes in xcconfig.
+THINKFRAME_BROWSER_ORIGIN =
+THINKFRAME_API_ORIGIN =
+THINKFRAME_SUPABASE_ORIGIN =
+THINKFRAME_SUPABASE_PUBLIC_KEY =
+THINKFRAME_HYBRID_RECOVERY = false
+THINKFRAME_ORCID = false
+#include? "Local.xcconfig"

@@ -1,0 +1,45 @@
+# Optional private gRPC transport. Requires the grpc profile and operator-issued mTLS identities.
+services:
+  gateway:
+    build:
+      context: .
+      dockerfile: services/api-gateway/Dockerfile.grpc
+    depends_on: [core, grpc-bridge]
+    environment:
+      THINKFRAME_GATEWAY_TRANSPORT: grpc
+      THINKFRAME_GRPC_ADDRESS: 127.0.0.1:50051
+      THINKFRAME_GRPC_CA: /run/tls/ca.pem
+      THINKFRAME_GRPC_CLIENT_CERT: /run/tls/client.pem
+      THINKFRAME_GRPC_CLIENT_KEY: /run/tls/client.key
+      THINKFRAME_GATEWAY_LOCAL_AI_ENABLED: ${THINKFRAME_GATEWAY_LOCAL_AI_ENABLED:-false}
+    volumes:
+      - ${THINKFRAME_GRPC_CA_FILE:-./.local-runtime/tls/ca.pem}:/run/tls/ca.pem:ro
+      - ${THINKFRAME_GRPC_CLIENT_CERT_FILE:-./.local-runtime/tls/client.pem}:/run/tls/client.pem:ro
+      - ${THINKFRAME_GRPC_CLIENT_KEY_FILE:-./.local-runtime/tls/client.key}:/run/tls/client.key:ro
+  grpc-bridge:
+    profiles: ["grpc"]
+    build:
+      context: .
+      dockerfile: apps/core-api/Dockerfile.grpc
+    network_mode: host
+    depends_on: [core]
+    environment:
+      THINKFRAME_GRPC_ENABLED: "true"
+      THINKFRAME_GRPC_CA: /run/tls/ca.pem
+      THINKFRAME_GRPC_SERVER_CERT: /run/tls/server.pem
+      THINKFRAME_GRPC_SERVER_KEY: /run/tls/server.key
+      THINKFRAME_GRPC_WRITES_ENABLED: ${THINKFRAME_GRPC_WRITES_ENABLED:-false}
+      THINKFRAME_GRPC_STREAMS_ENABLED: ${THINKFRAME_GRPC_STREAMS_ENABLED:-false}
+      THINKFRAME_GRPC_GEMINI_CONNECTION_ENABLED: ${THINKFRAME_GRPC_GEMINI_CONNECTION_ENABLED:-false}
+      THINKFRAME_GRPC_GEMINI_CHAT_ENABLED: ${THINKFRAME_GRPC_GEMINI_CHAT_ENABLED:-false}
+      THINKFRAME_GRPC_LOCAL_AI_ENABLED: ${THINKFRAME_GRPC_LOCAL_AI_ENABLED:-false}
+    volumes:
+      - ${THINKFRAME_GRPC_CA_FILE:-./.local-runtime/tls/ca.pem}:/run/tls/ca.pem:ro
+      - ${THINKFRAME_GRPC_SERVER_CERT_FILE:-./.local-runtime/tls/server.pem}:/run/tls/server.pem:ro
+      - ${THINKFRAME_GRPC_SERVER_KEY_FILE:-./.local-runtime/tls/server.key}:/run/tls/server.key:ro
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 128

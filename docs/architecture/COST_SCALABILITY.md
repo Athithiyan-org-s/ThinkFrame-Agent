@@ -1,6 +1,6 @@
 # Cost and Scalability Planning
 
-**Status:** Proposed. **Pricing snapshot:** 2026-11-28. All figures are indicative USD; recheck official prices before procurement. AI inference excluded.
+**Status:** Historical indicative estimates, not a procurement plan. The mandatory stack in [ADR-008](adr/ADR-008-mandatory-polyglot-stack.md) supersedes earlier worker-service alternatives. **Pricing snapshot:** 2026-11-28. All figures are indicative USD; recheck official prices before procurement. AI inference excluded.
 
 ## Cost categories
 
@@ -47,7 +47,7 @@ These are budget envelopes, not provider quotes. They exclude model spend, which
 
 ## Scale path
 
-- MVP: modular monolith; one Supabase project per environment; managed web; one durable worker provider.
+- MVP: modular monolith; one Supabase project per environment; managed web; one Python durable job authority in PostgreSQL.
 - Early growth: optimize indexes/query plans, pool connections, move heavy reads/aggregations, tune worker concurrency and egress, batch ingestion.
 - Growth: scale DB compute, worker queues by workload class, separate media/parser workloads, cache non-sensitive catalog metadata, add read replicas only after measured need.
-- Large/enterprise: regional architecture and data residency, HA, dedicated workers, private networking, service extraction only where independent scaling/ownership/security justify.
+- Large/enterprise: regional architecture and data residency, HA, dedicated workers, private networking, mandatory Go ingress, Rust sandbox and Redis coordination as staged in the roadmap. Verify resource costs before activation. Budget separately for GPU/training and native build/signing; re-estimate Docker/Terraform infrastructure before procurement.

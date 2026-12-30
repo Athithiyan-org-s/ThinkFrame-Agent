@@ -1,0 +1,11 @@
+# Internal ledger writes require both owner gates in PostgreSQL as well.
+services:
+  core:
+    environment:
+      PYTHON_USAGE_READS_ENABLED: ${PYTHON_USAGE_READS_ENABLED:-false}
+      THINKFRAME_STATEMENT_WRITES: ${THINKFRAME_STATEMENT_WRITES:-false}
+      THINKFRAME_BILLING_WRITES: ${THINKFRAME_BILLING_WRITES:-false}
+      THINKFRAME_ENTITLEMENT_WRITES: ${THINKFRAME_ENTITLEMENT_WRITES:-false}
+  web:
+    environment:
+      PYTHON_USAGE_READS_ENABLED: ${PYTHON_USAGE_READS_ENABLED:-false}

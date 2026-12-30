@@ -1,0 +1,21 @@
+# Build from repository root. Optional build_ca supplies a build-only PEM trust bundle.
+FROM golang:1.26-trixie AS build
+RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler \
+    && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=secret,id=build_ca,target=/etc/ssl/certs/ca-certificates.crt \
+    go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.10 && \
+    go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
+COPY services/api-gateway/go.grpc.mod services/api-gateway/go.grpc.sum \
+    services/api-gateway/gateway.go services/api-gateway/query.go services/api-gateway/main.go \
+    services/api-gateway/ingress.go services/api-gateway/metrics.go services/api-gateway/transport_grpc.go \
+    contracts/grpc/thinkframe/v1/core.proto /src/
+RUN --mount=type=secret,id=build_ca,target=/etc/ssl/certs/ca-certificates.crt \
+    cd /src && mv go.grpc.mod go.mod && mv go.grpc.sum go.sum && \
+    go mod download && go mod verify && \
+    protoc -I. --go_out=. --go_opt=module=thinkframe/api-gateway \
+        --go-grpc_out=. --go-grpc_opt=module=thinkframe/api-gateway core.proto && \
+    CGO_ENABLED=0 GOPROXY=off go build -mod=readonly -tags grpc_transport -trimpath -o /out/thinkframe-gateway .
+FROM scratch
+COPY --from=build /out/thinkframe-gateway /thinkframe-gateway
+USER 65532:65532
+ENTRYPOINT ["/thinkframe-gateway"]

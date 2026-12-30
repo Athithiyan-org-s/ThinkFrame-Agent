@@ -1,0 +1,30 @@
+# Merge only with compose.yaml and compose.local-ai.yaml on an approved NVIDIA host.
+services:
+  core:
+    environment:
+      THINKFRAME_LOCAL_DEVICE: cuda
+  local-model:
+    build:
+      args:
+        BASE_IMAGE: ${THINKFRAME_CUDA_IMAGE:-nvidia/cuda:12.8.1-devel-ubuntu24.04}
+        ENABLE_CUDA: "ON"
+        CUDA_ARCHITECTURES: ${THINKFRAME_CUDA_ARCHITECTURES:-86}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${THINKFRAME_LOCAL_GPU_ID:?Select one approved NVIDIA GPU}"]
+              capabilities: [gpu]
+    environment:
+      THINKFRAME_GPU_UUID: ${THINKFRAME_LOCAL_GPU_UUID:?Supply the approved physical device UUID}
+      THINKFRAME_GPU_LOCK_FILE: /run/thinkframe/device.lock
+      THINKFRAME_LOCAL_GPU_LAYERS: ${THINKFRAME_LOCAL_GPU_LAYERS:?Set approved GPU layer count}
+      THINKFRAME_LOCAL_GPU_MEMORY_MIB: ${THINKFRAME_LOCAL_GPU_MEMORY_MIB:?Set approved memory admission budget}
+    volumes:
+      - type: bind
+        source: ${THINKFRAME_GPU_LOCK_HOST_FILE:?Supply the shared pre-existing device lease file}
+        target: /run/thinkframe/device.lock
+        read_only: true
+        bind:
+          create_host_path: false

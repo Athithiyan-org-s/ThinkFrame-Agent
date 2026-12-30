@@ -1,0 +1,79 @@
+{
+  "schema": "thinkframe.semantic-artifact.v1",
+  "model_id": "google/embeddinggemma-300m",
+  "revision": "<reviewed-40-character-model-revision>",
+  "dimensions": 256,
+  "max_sequence_tokens": 2048,
+  "approved_for_embeddings": false,
+  "review_reference": "<independent-operator-review-reference>",
+  "license": "<reviewed-license-identifier>",
+  "license_review": "<record-the-actual-approved-use-and-license-review>",
+  "runtime": {
+    "sentence_transformers": "5.1.2",
+    "transformers": "4.57.1",
+    "torch": "2.9.1",
+    "safetensors": "0.6.2"
+  },
+  "files": [
+    {
+      "path": "modules.json",
+      "sha256": "<actual-reviewed-file-sha256>",
+      "size_bytes": 0
+    },
+    {
+      "path": "config.json",
+      "sha256": "<actual-reviewed-file-sha256>",
+      "size_bytes": 0
+    },
+    {
+      "path": "config_sentence_transformers.json",
+      "sha256": "<actual-reviewed-file-sha256>",
+      "size_bytes": 0
+    },
+    {
+      "path": "sentence_bert_config.json",
+      "sha256": "<actual-reviewed-file-sha256>",
+      "size_bytes": 0
+    },
+    {
+      "path": "tokenizer_config.json",
+      "sha256": "<actual-reviewed-file-sha256>",
+      "size_bytes": 0
+    },
+    {
+      "path": "tokenizer.json",
+      "sha256": "<actual-reviewed-file-sha256>",
+      "size_bytes": 0
+    },
+    {
+      "path": "model.safetensors",
+      "sha256": "<actual-reviewed-file-sha256>",
+      "size_bytes": 0
+    },
+    {
+      "path": "1_Pooling/config.json",
+      "sha256": "<actual-reviewed-file-sha256>",
+      "size_bytes": 0
+    },
+    {
+      "path": "2_Dense/config.json",
+      "sha256": "<actual-reviewed-file-sha256>",
+      "size_bytes": 0
+    },
+    {
+      "path": "2_Dense/model.safetensors",
+      "sha256": "<actual-reviewed-file-sha256>",
+      "size_bytes": 0
+    },
+    {
+      "path": "3_Dense/config.json",
+      "sha256": "<actual-reviewed-file-sha256>",
+      "size_bytes": 0
+    },
+    {
+      "path": "3_Dense/model.safetensors",
+      "sha256": "<actual-reviewed-file-sha256>",
+      "size_bytes": 0
+    }
+  ]
+}

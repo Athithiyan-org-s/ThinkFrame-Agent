@@ -20,6 +20,7 @@ import {
   navigationItems,
 } from './routes';
 import { ShellIcon } from './icons';
+import { WorkspaceUpdates } from './workspace-updates';
 import { WorkspaceSelector } from './workspace-selector';
 import { AccountContext, type ThemeMode } from './account-context';
 const sidebarPreferenceKey = 'ai-platform-sidebar-collapsed';
@@ -122,7 +123,7 @@ const commands: Command[] = [
     detail:
       item.availability === 'planned'
         ? item.label + ' · Planned'
-        : item.label + ' · Available',
+        : item.label + (item.availability === 'conditional' ? ' · Access required' : ' · Available'),
     href: item.href,
   })),
   {
@@ -152,10 +153,12 @@ const commands: Command[] = [
 ];
 
 function CommandPalette({
+  capabilities,
   open,
   close,
   applyTheme,
 }: {
+  capabilities: Record<string,string>;
   open: boolean;
   close: () => void;
   applyTheme: (mode: ThemeMode) => void;
@@ -167,12 +170,14 @@ function CommandPalette({
   const closeRef = useRef<HTMLButtonElement>(null);
   const filtered = useMemo(
     () =>
-      commands.filter((command) =>
+      commands.map(command=>command.href && capabilities[command.href]
+        ? {...command,detail:command.detail.split(' · ')[0]+' · '+capabilities[command.href]}
+        : command).filter((command) =>
         (command.label + ' ' + command.detail)
           .toLowerCase()
           .includes(query.trim().toLowerCase()),
       ),
-    [query],
+    [query,capabilities],
   );
 
   useEffect(() => {
@@ -363,7 +368,7 @@ function CommandPalette({
   );
 }
 
-function Notifications({ open, close }: { open: boolean; close: () => void }) {
+function Notifications({ open, close, actor }: { actor: string; open: boolean; close: () => void }) {
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (open) closeButtonRef.current?.focus();
@@ -386,25 +391,20 @@ function Notifications({ open, close }: { open: boolean; close: () => void }) {
           <ShellIcon name="close" />
         </button>
       </div>
-      <div className="notification-empty" role="status">
-        <span className="notification-icon">
-          <ShellIcon name="bell" size={22} />
-        </span>
-        <strong>Notifications aren&apos;t available yet</strong>
-        <p>
-          Notification delivery is not connected. No activity is being tracked
-          or hidden here.
-        </p>
-      </div>
+      <WorkspaceUpdates actor={actor} close={close} />
     </div>
   );
 }
 
 export function AppShell({
+  actor = '',
+  capabilities = {},
   children,
   userEmail,
 }: {
   children: ReactNode;
+  actor?: string;
+  capabilities?: Record<string,string>;
   userEmail: string;
 }) {
   const pathname = usePathname() || '/app';
@@ -579,11 +579,10 @@ export function AppShell({
               key={item.href}
               href={item.href}
               aria-label={
-                item.label + (item.availability === 'planned' ? ' Planned' : '')
+                [item.label, capabilities[item.href]].filter(Boolean).join(' · ')
               }
               title={
-                item.label +
-                (item.availability === 'planned' ? ' · Planned' : '')
+                [item.label, item.description, capabilities[item.href]].filter(Boolean).join(' · ')
               }
               aria-current={
                 isNavigationActive(pathname, item) ? 'page' : undefined
@@ -592,12 +591,18 @@ export function AppShell({
                 'navigation-link' +
                 (isNavigationActive(pathname, item) ? ' active' : '')
               }
-              onClick={() => setMobileOpen(false)}
+              onClick={event => {
+                if (item.href === '/app/chat' && pathname === item.href && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+                  event.preventDefault();
+                  window.dispatchEvent(new Event('thinkframe:new-chat'));
+                }
+                setMobileOpen(false);
+              }}
             >
               <ShellIcon name={item.icon} size={18} />
               <span className="navigation-link-label">{item.label}</span>
-              {item.availability === 'planned' && (
-                <span className="navigation-status">{' Planned'}</span>
+              {capabilities[item.href] && (
+                <span className="navigation-status">{capabilities[item.href]}</span>
               )}
             </Link>
           ))}
@@ -765,7 +770,7 @@ export function AppShell({
               >
                 <ShellIcon name="bell" />
               </button>
-              <Notifications
+              <Notifications actor={actor}
                 open={notificationsOpen}
                 close={closeNotifications}
               />
@@ -836,13 +841,14 @@ export function AppShell({
             )}
           </div>
           <AccountContext.Provider
-            value={{ userEmail, themeMode, applyTheme, hydrated }}
+            value={{ actor, userEmail, themeMode, applyTheme, hydrated }}
           >
             {children}
           </AccountContext.Provider>
         </main>
       </div>
       <CommandPalette
+        capabilities={capabilities}
         open={paletteOpen}
         close={() => setPaletteOpen(false)}
         applyTheme={applyTheme}

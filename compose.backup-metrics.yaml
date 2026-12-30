@@ -1,0 +1,13 @@
+# Merge with the private metrics or production operations overlay on the backup host only.
+services:
+  core:
+    environment:
+      THINKFRAME_BACKUP_MARKERS: "true"
+      THINKFRAME_ARCHIVE_MARKERS: ${THINKFRAME_ARCHIVE_MARKERS:-false}
+    volumes:
+      - type: bind
+        source: /var/lib/thinkframe-backup-status
+        target: /run/thinkframe/backup-status
+        read_only: true
+        bind:
+          create_host_path: false

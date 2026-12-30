@@ -1,0 +1,19 @@
+# Explicit alternative for operators using the Python compatibility client.
+services:
+  core:
+    environment:
+      PYTHON_INVITATION_APP_URL: http://127.0.0.1:8010
+      PYTHON_GEMINI_BYOK_ENABLED: "false"
+  web:
+    build:
+      context: ./apps/core-api
+      dockerfile: Dockerfile.public-web
+      target: compatibility
+    command: ["python", "-m", "uvicorn", "python_web:app", "--host", "127.0.0.1", "--port", "8010", "--no-access-log", "--no-proxy-headers"]
+    environment:
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_PUBLIC_KEY: ${SUPABASE_PUBLIC_KEY:-}
+      PYTHON_WEB_ORIGIN: http://127.0.0.1:8010
+      PYTHON_WEB_CORE_URL: http://127.0.0.1:8000
+      PYTHON_WEB_INVITATIONS_ENABLED: ${PYTHON_WEB_INVITATIONS_ENABLED:-false}
+      PYTHON_GEMINI_BYOK_ENABLED: "false"

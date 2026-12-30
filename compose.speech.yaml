@@ -1,0 +1,70 @@
+# Add to the workflow and coordination profiles on a local Linux host.
+services:
+  core:
+    environment:
+      THINKFRAME_MEDIA_STORAGE_ENABLED: ${THINKFRAME_MEDIA_STORAGE_ENABLED:-false}
+      THINKFRAME_LOCAL_SPEECH: ${THINKFRAME_LOCAL_SPEECH:-false}
+      THINKFRAME_SPEECH_WORKSPACE: ${THINKFRAME_SPEECH_WORKSPACE:-}
+      THINKFRAME_SPEECH_DIGEST: ${THINKFRAME_SPEECH_DIGEST:-}
+  web:
+    environment:
+      THINKFRAME_MEDIA_STORAGE_ENABLED: ${THINKFRAME_MEDIA_STORAGE_ENABLED:-false}
+      THINKFRAME_LOCAL_SPEECH: ${THINKFRAME_LOCAL_SPEECH:-false}
+      THINKFRAME_SPEECH_WORKSPACE: ${THINKFRAME_SPEECH_WORKSPACE:-}
+  speech-worker:
+    profiles: ["speech"]
+    build:
+      context: ./apps/core-api
+      args:
+        INCLUDE_REDIS: "true"
+    command: ["python","-m","speech_worker"]
+    network_mode: host
+    environment:
+      THINKFRAME_LOCAL_SPEECH: ${THINKFRAME_LOCAL_SPEECH:-false}
+      THINKFRAME_SPEECH_WORKSPACE: ${THINKFRAME_SPEECH_WORKSPACE:-}
+      THINKFRAME_SPEECH_DIGEST: ${THINKFRAME_SPEECH_DIGEST:-}
+      THINKFRAME_LOCAL_WORKER_SUPABASE_URL: ${THINKFRAME_LOCAL_WORKER_SUPABASE_URL:-}
+      THINKFRAME_LOCAL_WORKER_SERVICE_ROLE_KEY_FILE: /run/secrets/speech-worker
+      THINKFRAME_REDIS_ENABLED: ${THINKFRAME_REDIS_ENABLED:-false}
+      THINKFRAME_REDIS_NAMESPACE: ${THINKFRAME_REDIS_NAMESPACE:-local}
+    volumes:
+      - ${THINKFRAME_REDIS_SOCKET_DIR:-./.local-runtime/redis}:/run/thinkframe/redis:ro
+      - ${THINKFRAME_SPEECH_SOCKET_DIR:-./.local-runtime/speech}:/run/thinkframe/speech:ro
+      - ${THINKFRAME_SPEECH_SECRET_PATH:-./.local-runtime/speech-worker-key}:/run/secrets/speech-worker:ro
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 32
+    restart: on-failure:3
+  speech-recognizer:
+    profiles: ["speech"]
+    build:
+      context: ./services/model-training
+      dockerfile: Dockerfile.inference
+    entrypoint: ["python","/app/speech.py"]
+    network_mode: none
+    init: true
+    environment:
+      THINKFRAME_SPEECH_DIGEST: ${THINKFRAME_SPEECH_DIGEST:-}
+      THINKFRAME_SPEECH_WORKSPACE: ${THINKFRAME_SPEECH_WORKSPACE:-}
+      THINKFRAME_SPEECH_CPU_MEMORY_MIB: "4096"
+      THINKFRAME_SPEECH_SUPERVISOR_RECEIPT_KEY_FILE: /run/secrets/speech-supervisor-receipt
+    volumes:
+      - ${THINKFRAME_SPEECH_SOCKET_DIR:-./.local-runtime/speech}:/run/thinkframe/speech:rw
+      - ${THINKFRAME_SPEECH_SUPERVISOR_RECEIPT_KEY_PATH:-./.local-runtime/speech-supervisor-receipt-key}:/run/secrets/speech-supervisor-receipt:ro
+      - ${THINKFRAME_SPEECH_MODEL:-./.local-models/speech}:/models/approved:ro
+      - ${THINKFRAME_SPEECH_MANIFEST:-./.local-models/speech.json}:/models/manifest.json:ro
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 2
+    mem_limit: 4g
+    pids_limit: 64
+    restart: on-failure:3
+    ulimits:
+      core: 0
+      nofile:
+        soft: 128
+        hard: 128

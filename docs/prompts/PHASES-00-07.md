@@ -1,8 +1,10 @@
-# Sequential Implementation Prompts — Phases 00–07
+# Sequential implementation prompts — Phases 00–07
 
-Run one phase at a time. Do not paste all phases into an agent at once. Each phase must end with tests, progress updates, a commit, and a feature branch/PR when authenticated. Follow AGENTS.md.
+Run one phase at a time. Follow AGENTS.md and the prompt-stage checklist. The owner-approved [mandatory technology stack](../architecture/TECH_STACK_FINAL.md) and [ADR-008](../architecture/adr/ADR-008-mandatory-polyglot-stack.md) govern all work. Do not substitute core technologies without explicit approval. Preserve existing features until verified parity; no live credentials, paid usage, hosted changes, merging or deployment without approval.
 
 ## Phase 00 — Repository audit and product discovery
+
+**Mandatory stack and exit scope:** Inventory actual Git branches, implementation, dependencies, security and test evidence; retain history.
 
 Inspect the repository and Git history without modifying user work. Record current branch, default branch, status, tracked files, workflows, existing conventions, dependencies, environment files, tests, and deployment configuration. Inspect the current runner workflow and preserve it.
 
@@ -17,19 +19,21 @@ Define users, jobs-to-be-done, top journeys, MVP exclusions, quality attributes,
 
 ## Phase 01 — Technology and architecture decisions
 
-Compare at least two credible options for web client, API/server runtime, provider SDK abstraction, durable agent/workflow execution, desktop shell, mobile strategy, UI system, testing, hosting, and observability. Supabase remains the chosen backend.
+**Mandatory stack and exit scope:** Adopt the mandatory stack and ADR-008, document interfaces and trust boundaries; no substitute technologies.
 
-For each decision, compare developer experience, maturity, ecosystem, security, deployment, cost, performance, and lock-in. Recommend a coherent stack and record ADRs under docs/architecture/adr/. Include local development, staging, and production topology, environment boundaries, data flow, trust boundaries, and migration strategy.
-
-Do not install dependencies yet. Present the recommendation and trade-offs for approval.
+Record the already-approved stack, ADR-008, data and trust boundaries, API and deployment topology, and staged migration. Compare implementation approaches within the selected technologies, not substitute stacks. Do not reopen the decision.
 
 ## Phase 02 — Project foundation
+
+**Mandatory stack and exit scope:** Next.js/React/TypeScript/JavaScript, Python/FastAPI/Pydantic, shared contracts, pinned tooling, Docker and GitHub Actions.
 
 After stack approval, scaffold only the selected architecture. Add package scripts, strict typing, formatter, linter, test runner, environment validation, structured logging, central error handling, health checks, typed configuration, CI validation, and developer setup documentation.
 
 Create safe .env.example. Add no secrets. Preserve the existing runner workflow; adjust it only if necessary and explain the change. Provide reproducible local commands. Verify install, lint, typecheck, tests, and build.
 
 ## Phase 03 — Supabase foundation
+
+**Mandatory stack and exit scope:** Supabase/PostgreSQL/SQL, Auth, RLS, Storage, migrations, generated types and pgvector ownership; test tenant isolation.
 
 Configure local and remote environment strategy, migrations, generated database types, auth integration foundations, storage buckets, RLS, and seed data limited to non-sensitive development fixtures. Create initial identity/tenancy tables from docs/architecture/data-model.md.
 
@@ -46,24 +50,32 @@ Do not apply destructive production migrations. Document Supabase setup and migr
 
 ## Phase 04 — Authentication and workspaces
 
+**Mandatory stack and exit scope:** Python domain services, Supabase identity/RLS, Next.js session BFF; migrate legacy logic with contract and rollback parity.
+
 Implement signup, login, logout, email verification, password recovery, session refresh, protected routes, user profile, avatar upload, personal workspace, organization creation, invitations, member listing, role assignment, and workspace switching.
 
 Backend must derive caller identity from a verified session. Never trust client-supplied user/workspace IDs alone. Test unauthorized, expired, and cross-tenant paths. Include clear loading, error, and success states.
 
 ## Phase 05 — Application shell and design system
 
+**Mandatory stack and exit scope:** Next.js/React/TypeScript accessible UI, authenticated Python dashboard reads, real metrics and responsive/browser acceptance.
+
 Implement responsive app layout, sidebar, top bar, workspace selector, user menu, theme switching, command palette, notifications foundation, breadcrumbs, navigation guards, reusable components, design tokens, keyboard/focus states, and accessible labels.
 
-Build only real navigable pages/placeholders that are explicitly labeled as not yet implemented. Do not show working-looking controls that are inert. Test desktop, tablet, and mobile breakpoints.
+Build the authenticated dashboard with real quick actions, activity, favorites, approvals and usage. Build only real navigable pages/placeholders that are explicitly labeled as not yet implemented. Do not show working-looking controls that are inert. Test desktop, tablet, and mobile breakpoints.
 
 ## Phase 06 — Provider gateway
 
-Define typed provider adapter interfaces and a server-side gateway. Implement secure credential references, connection tests, provider health, model discovery interface, normalized chat request/response, streaming, cancellation, error mapping, rate-limit handling, bounded retries, idempotency considerations, usage metadata, and capability declarations.
+**Mandatory stack and exit scope:** Python Gemini-only BYOK, encrypted user-owned keys, strict-free eligibility, quota, discovery, streaming, health and usage; Go/gRPC ingress contract and implementation after Python parity. No 200+ model target or other hosted providers.
 
-Start with a small provider set selected in ADRs. Use mocks for deterministic tests and real integration tests only when credentials are configured. Ensure secrets never reach client logs, browser responses, or telemetry. Document how to add an adapter.
+Implement the Python Gemini-only provider gateway with authenticated user-provided API keys. Mask key input; validate connection server-side, bind encrypted Supabase Vault references to the caller/workspace, rotate and revoke, and return only redacted status. No global credential fallback, arbitrary provider URL, other hosted provider, aggregator or 200+ model requirement. Keep earlier implementations as disabled references.
+
+Implement Gemini discovery, normalized generation and streaming, cancellation, timeout, health, error mapping, bounded retry, usage settlement and atomic account/model/user/workspace quotas. Verify free eligibility independently of key possession, fail closed on unknown/paid/trial/exhausted routes, and never silently fall back. Test isolation, key revocation, quotas, transport and cancellation with disposable fixtures. Live inference needs explicit approval; mocks do not prove access. Initial live acceptance is limited to one eligible Gemini text model; additional eligible models require their own validation and authorization.
 
 ## Phase 07 — Model registry and Model Hub
 
-Build database-backed provider/model records and a model catalog UI. Implement discovery where the provider supports it; otherwise support explicit manual model configuration. Store provider model IDs, capabilities, context limits, modalities, status, pricing snapshots, source, and updated_at.
+**Mandatory stack and exit scope:** Python Gemini registry and TypeScript UI; only validated models available to the user's own connection; truthful capabilities.
+
+Build database-backed provider/model records and a model catalog UI. Implement discovery where the provider supports it; otherwise mark discovery unavailable; accept only validated Gemini model IDs from the user's connection. Store provider model IDs, capabilities, context limits, modalities, status, pricing snapshots, source, and updated_at.
 
 Add search, filters, favorites, recently used, details, provider status, and access state. Make unsupported capabilities visible. Do not claim a model is callable unless the connection is valid and the model is accessible. Test stale catalog handling and permission boundaries.

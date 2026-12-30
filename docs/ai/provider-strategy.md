@@ -1,29 +1,7 @@
-# AI Provider and Model Strategy
+# ThinkFrame AI provider and model strategy
 
-Goal: a broad, extensible ecosystem using adapters and truthful capability metadata. “All models” cannot be guaranteed because access depends on providers, credentials, terms, regions, compatibility and model lifecycle.
+Status: Owner-approved Phase 06 Gemini-only BYOK. See [ADR-008](../architecture/adr/ADR-008-mandatory-polyglot-stack.md) and the [active Phase 06 implementation roadmap](../requirements/ai-model-integration/10-implementation-roadmap.md).
 
-## Provider candidates
+Python owns the normalized provider gateway. The authenticated user supplies their own Gemini API key; validate connection and ownership server-side, use an encrypted Vault reference, enforce least-privilege resolution, rotation/revocation and redacted status. Never expose raw keys or fall back to a global or another tenant's key.
 
-OpenAI, Anthropic, Gemini, Azure OpenAI, AWS Bedrock, Mistral, DeepSeek, xAI, Cohere, Groq, OpenRouter, Together AI, Fireworks AI, Perplexity, Hugging Face, Ollama, LM Studio, vLLM and custom OpenAI-compatible endpoints.
-
-## Adapter contract
-
-Normalize credential setup/validation, discovery when supported, chat/streaming, tool calls, structured outputs, embeddings, vision/audio/video capability, usage/pricing metadata, rate limits/retries, error types and provider health.
-
-Capabilities must be provider/model-specific. Never display unsupported features as available.
-
-## Model registry
-
-Track provider/external ID/display name, modality, context/output limits, tool/structured-output/streaming support, lifecycle, pricing and discovery timestamp. Separate user-defined models from discovered catalogs.
-
-## Routing
-
-Policies may optimize task fit, quality, cost, latency, privacy, context, capability, availability and user preference. Explain automatic selections and allow overrides.
-
-## Credentials
-
-Masked setup, server-side validation, rotation/removal, never log values, clear connection/error status.
-
-## MVP
-
-Start with a small verified provider set plus custom OpenAI-compatible endpoint; expand through adapter contract and tested integrations.
+Discover only models available under the user's authorized connection; independently verify free-only eligibility, terms, capabilities and quotas. Unknown or paid routes fail closed. No 200+ model count, aggregator, other hosted provider or arbitrary cloud endpoint. Preserve earlier adapters as disabled references. Local llama.cpp/PyTorch inference in Phase 17 is a distinct explicit route. Other cloud providers and changes to strict-free policy require owner approval; no real dispatch or deployment is authorized by documentation.

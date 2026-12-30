@@ -120,3 +120,14 @@ def test_workspace_endpoint_rejects_bad_token_without_data_access():
     response = api(handler).get("/v1/workspaces", headers=AUTH)
     assert response.status_code == 401
     assert response.headers["cache-control"] == "no-store"
+
+
+def test_version_is_offline_and_responses_have_unique_trace_ids():
+    from uuid import UUID
+
+    client = api(lambda _: pytest.fail("unexpected upstream request"))
+    version = client.get("/api/v1/version")
+    denied = client.get("/v1/profile")
+    assert version.json() == {"version": "1"}
+    assert denied.status_code == 401
+    assert UUID(version.headers["x-request-id"]) != UUID(denied.headers["x-request-id"])

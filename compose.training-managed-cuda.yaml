@@ -1,0 +1,26 @@
+# Additional explicit physical-device selection for the managed trainer.
+# The shared pre-existing host inode is also used by local/media GPU services.
+services:
+  training-supervisor:
+    build:
+      args:
+        TORCH_VARIANT: cu128
+    environment:
+      THINKFRAME_TRAINING_DEVICE: ${THINKFRAME_TRAIN_GPU_UUID:?Select the exact reviewed physical GPU UUID}
+      THINKFRAME_GPU_UUID: ${THINKFRAME_TRAIN_GPU_UUID:?Select the exact reviewed physical GPU UUID}
+      THINKFRAME_TRAINING_GPU_MEMORY_MIB: ${THINKFRAME_TRAINING_GPU_MEMORY_MIB:?Set the reviewed accelerator memory ceiling in MiB}
+      THINKFRAME_GPU_LOCK_FILE: /run/thinkframe/gpu.lock
+    volumes:
+      - type: bind
+        source: ${THINKFRAME_GPU_LOCK_HOST_FILE:?Select the shared pre-existing physical-device lock}
+        target: /run/thinkframe/gpu.lock
+        read_only: true
+        bind:
+          create_host_path: false
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${THINKFRAME_TRAIN_GPU_UUID:?Select the exact reviewed physical GPU UUID}"]
+              capabilities: [gpu]

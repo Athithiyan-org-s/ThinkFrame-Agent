@@ -1,0 +1,27 @@
+services:
+  model-registry:
+    profiles: ["model-registry"]
+    build:
+      context: ./services/model-training
+      dockerfile: Dockerfile.promotion
+    entrypoint: ["python", "/app/change_registry.py"]
+    network_mode: none
+    read_only: true
+    user: "65532:65532"
+    pids_limit: 16
+    cpus: 1
+    mem_limit: 128m
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - type: bind
+        source: ${THINKFRAME_REGISTRY_REVIEW_INPUTS:?Select immutable review inputs}
+        target: /inputs
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${THINKFRAME_REGISTRY_REVIEW_OUTPUTS:?Select a private staging root}
+        target: /outputs
+        bind:
+          create_host_path: false

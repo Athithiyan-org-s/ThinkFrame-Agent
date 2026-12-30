@@ -146,6 +146,20 @@ describe('avatar lifecycle', () => {
   });
 
   it('cleans up a losing concurrent upload without touching the winner', async () => {
+    // Hold the first upload until both requests have read the same profile.
+    let release!: () => void;
+    const bothStaged = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    upload
+      .mockImplementationOnce(async () => {
+        await bothStaged;
+        return { error: null };
+      })
+      .mockImplementationOnce(async () => {
+        release();
+        return { error: null };
+      });
     const results = await Promise.all([
       POST(imageRequest()),
       POST(imageRequest()),

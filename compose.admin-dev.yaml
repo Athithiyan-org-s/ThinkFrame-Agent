@@ -1,0 +1,38 @@
+# Optional overlay for the isolated loopback Supabase stack in compose.yaml.
+# Only Core receives the path to the local control database secret.
+services:
+  core:
+    environment:
+      THINKFRAME_LOCAL_ADMIN_ONLY: "true"
+      ADMIN_DATABASE_URL_FILE: /run/secrets/control_database
+      ADMIN_CORS_ORIGINS: http://127.0.0.1:5173,http://127.0.0.1:3000
+      SUPABASE_URL: http://127.0.0.1:54321
+    secrets: [control_database]
+  web:
+    environment:
+      NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
+  admin:
+    build:
+      context: ./apps/admin
+      dockerfile: Dockerfile.dev
+    network_mode: host
+    depends_on:
+      core:
+        condition: service_healthy
+    environment:
+      VITE_SUPABASE_URL: http://127.0.0.1:54321
+      VITE_SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLIC_KEY:?Local public key required}
+      VITE_CORE_API_URL: http://127.0.0.1:8000
+      THINKFRAME_ADMIN_CACHE: /tmp/vite
+    read_only: true
+    tmpfs: ["/tmp"]
+    volumes:
+      - ./apps/admin/src:/app/src:ro
+      - ./apps/admin/public:/app/public:ro
+      - ./apps/admin/index.html:/app/index.html:ro
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+secrets:
+  control_database:
+    file: ${THINKFRAME_LOCAL_CONTROL_DSN_FILE:?Private local database DSN file required}

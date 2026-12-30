@@ -1,0 +1,28 @@
+syntax = "proto3";
+package thinkframe.v1;
+option go_package = "thinkframe/api-gateway/transportv1;transportv1";
+
+// Internal mTLS-only transport. The caller token is forwarded unchanged.
+// Python, not the gateway, authenticates and authorizes the domain operation.
+service CoreTransport {
+  rpc Exchange(CoreRequest) returns (stream CoreFrame);
+}
+message CoreRequest {
+  string method = 1;
+  string path = 2;
+  string query = 3;
+  string bearer = 4;
+  bytes json_body = 5;
+  bool event_stream = 6;
+  string request_id = 7; // Gateway-generated correlation only; never authority.
+}
+message CoreHead {
+  uint32 status = 1;
+  string content_type = 2;
+}
+message CoreFrame {
+  oneof part {
+    CoreHead head = 1;
+    bytes chunk = 2;
+  }
+}

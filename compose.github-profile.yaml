@@ -1,0 +1,41 @@
+# Opt-in overlay. Configure the Next.js deployment separately. OAuth secrets
+# stay on the core. The consumer receives only a restricted profile-sync DSN.
+services:
+  core:
+    environment:
+      THINKFRAME_GITHUB_PROFILE_ENABLED: ${THINKFRAME_GITHUB_PROFILE_ENABLED:-false}
+      THINKFRAME_GITHUB_SYNC_ENABLED: ${THINKFRAME_GITHUB_SYNC_ENABLED:-false}
+      THINKFRAME_GITHUB_CALLBACK: ${THINKFRAME_GITHUB_CALLBACK:-}
+      THINKFRAME_GITHUB_CLIENT_ID: ${THINKFRAME_GITHUB_CLIENT_ID:-}
+      THINKFRAME_GITHUB_CLIENT_SECRET_FILE: /run/secrets/github-client
+      THINKFRAME_GITHUB_HOOK_SECRET_FILE: /run/secrets/github-hook
+      THINKFRAME_GITHUB_DSN_FILE: /run/secrets/github-broker
+    secrets: [github-client, github-hook, github-broker]
+  github-sync:
+    profiles: ["github-sync"]
+    build:
+      context: ./apps/core-api
+    command: ["python","-m","github_sync"]
+    environment:
+      THINKFRAME_GITHUB_PROFILE_ENABLED: ${THINKFRAME_GITHUB_PROFILE_ENABLED:-false}
+      THINKFRAME_GITHUB_SYNC_ENABLED: ${THINKFRAME_GITHUB_SYNC_ENABLED:-false}
+      THINKFRAME_SYNC_DSN_FILE: /run/secrets/profile-sync
+    secrets: [profile-sync]
+    read_only: true
+    user: "65532:65532"
+    tmpfs: ["/tmp:size=16m"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: on-failure:3
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 32
+secrets:
+  github-client:
+    file: ${THINKFRAME_GITHUB_CLIENT_HOST_FILE:?Mount a restricted GitHub App client secret}
+  github-hook:
+    file: ${THINKFRAME_GITHUB_HOOK_HOST_FILE:?Mount a restricted push signing secret}
+  github-broker:
+    file: ${THINKFRAME_GITHUB_BROKER_HOST_FILE:?Mount the profile broker DSN}
+  profile-sync:
+    file: ${THINKFRAME_SYNC_HOST_FILE:?Mount the profile synchronization DSN}

@@ -1,0 +1,22 @@
+# Optional owner-provisioned private HTTPS device ingress.
+services:
+  gateway:
+    environment:
+      THINKFRAME_GATEWAY_LISTEN: ${THINKFRAME_DEVICE_LISTEN:?Supply a private IP and port}
+      THINKFRAME_GATEWAY_DEVICE_HTTPS_ENABLED: ${THINKFRAME_GATEWAY_DEVICE_HTTPS_ENABLED:-false}
+      THINKFRAME_GATEWAY_DEVICE_HOST: ${THINKFRAME_GATEWAY_DEVICE_HOST:?Supply certificate host}
+      THINKFRAME_GATEWAY_TLS_CERT: /run/tls/device-cert.pem
+      THINKFRAME_GATEWAY_TLS_KEY: /run/tls/device-key.pem
+    volumes:
+      - type: bind
+        source: ${THINKFRAME_DEVICE_CERT_FILE:?Supply approved certificate path}
+        target: /run/tls/device-cert.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${THINKFRAME_DEVICE_KEY_FILE:?Supply approved private key path}
+        target: /run/tls/device-key.pem
+        read_only: true
+        bind:
+          create_host_path: false

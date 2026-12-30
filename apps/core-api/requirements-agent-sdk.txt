@@ -1,0 +1,10 @@
+# Optional governed agent SDK; no provider extras.
+pydantic-ai-slim==1.107.5
+# Linux runtime dependencies beyond requirements.txt.
+genai-prices==0.4.2
+griffelib==2.5.0
+httpcore2==2.3.0
+httpx2==2.3.0
+logfire-api==6.3.0
+pydantic-graph==1.107.5
+truststore==0.10.5

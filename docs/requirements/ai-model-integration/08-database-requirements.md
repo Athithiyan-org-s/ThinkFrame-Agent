@@ -1,5 +1,7 @@
 # 08 — Database and Data Requirements
 
+**Historical requirements — superseded 2026-12-06:** Earlier multi-provider and 200+ model requirements are not active Phase 06 scope. [ADR-008](../../architecture/adr/ADR-008-mandatory-polyglot-stack.md) and the [Gemini-only BYOK implementation roadmap](10-implementation-roadmap.md) override conflicting requirements. Preserve compatible security, quota and test evidence; do not enable other hosted providers or implement a model-count target.
+
 ## Architecture constraints
 
 Use the existing Supabase/PostgreSQL project, migration conventions, generated types and RLS standards. Inspect current schema before adding objects. Reuse existing provider, model, usage or secret abstractions where present; do not create duplicate tables or competing sources of truth.

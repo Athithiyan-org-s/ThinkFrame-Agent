@@ -1,0 +1,31 @@
+[Unit]
+Description=Archive cataloged ThinkFrame ciphertext with bounded readback
+After=network-online.target thinkframe-backup.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=thinkframe-backup
+Group=thinkframe-backup
+UMask=0077
+LoadCredential=archive:/etc/thinkframe/backup/archive.conf
+Environment=RCLONE_CONFIG=%d/archive
+EnvironmentFile=/etc/thinkframe/backup/archive.env
+ExecStart=/usr/bin/bash /opt/thinkframe/infra/backup/replicate-encrypted.sh
+StateDirectory=thinkframe-backups
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+TimeoutStartSec=2h
+TimeoutStopSec=30s
+KillMode=control-group
+LimitCORE=0
+LimitNOFILE=128
+MemoryMax=512M
+TasksMax=32

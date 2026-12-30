@@ -1,10 +1,6 @@
 # Python-first architecture migration
 
-Status: In Progress. Owner requested implementation of the polyglot target.
-This is a stacked draft on PR #46, preserving all earlier Phase 04–06
-changes. The separate agent runtime draft #27 and other open PRs are not
-merged, overwritten or closed. Phase 04/05 and strict-free provider release
-gates remain unchanged.
+Status: In progress. The owner requires the [mandatory technology stack](TECH_STACK_FINAL.md) and [ADR-008](adr/ADR-008-mandatory-polyglot-stack.md). PR #49 tracks integration; PR #81 reconciles Develop branding and binding architecture. Historical checkpoint records retain their original evidence. Phase 04/05 and strict-free release gates remain unchanged.
 
 ## Target boundaries
 
@@ -14,11 +10,12 @@ gates remain unchanged.
   agent and workflow execution after their acceptance gates.
 - Supabase/Postgres: authentication, authorization via RLS, persistent data
   and storage. Preserve SQL migrations, existing data and policies.
-- Go: measured high-concurrency routing needs, not an immediate dependency.
-- Rust: narrow native bridge and isolated secure execution where justified.
-- C++/CUDA/PyTorch: optional local inference/training; no requirement for
-  external API orchestration.
-- Tauri, SwiftUI and Kotlin: later client development.
+- Go/gRPC: mandatory ingress and high-concurrency services, staged after Python parity.
+- Rust: mandatory isolated execution and Tauri bridge.
+- C++/llama.cpp/CUDA and Python/PyTorch/Transformers: mandatory isolated Phase 17 inference, GPU and training; not required for external API agents.
+- Tauri/TypeScript/Rust, Swift/SwiftUI and Kotlin/Jetpack Compose: mandatory Phase 20 clients.
+- Redis: mandatory cache and dispatch coordination in Phase 14; PostgreSQL is the durable authority.
+- Docker, Terraform/HCL, Bash/YAML and GitHub Actions: mandatory infrastructure.
 
 ## First migration slice
 
@@ -46,14 +43,13 @@ paid services, deployments or production settings changes are included.
 2. Phase 04/05: reconcile existing acceptance PRs, verify live email and
    authenticated browser gates; port profile/workspace reads, then mutations
    and invitations with contract, concurrency, RLS and audit parity.
-3. Phase 06–09: port provider catalog, registry, policy, strict-free quota,
+3. Phase 06–09: Gemini-only BYOK; port provider catalog, registry, policy, strict-free quota,
    chat streaming and compare only after prerequisite verification. Never
    weaken existing fail-closed provider or entitlement checks.
 4. Phase 10–14: bounded agents, tools/approval, memory, multi-agent execution
    and workflows with durable persistence and restart, cancellation, budget
    and authorization tests.
-5. Phase 15–19: specialized workloads, optional local AI, integrations and
-   governance; evaluate Go/Rust/Redis based on measurable requirements.
+5. Phase 15–19: specialized workloads, mandatory local AI/training/GPU, integrations and governance. Deliver Go, Rust and Redis at their assigned phases; validate isolation, performance and recovery.
 6. Phase 20–21: native clients, release hardening, recovery and operations.
    Deploy only after explicit approval and all applicable acceptance gates.
 
@@ -144,3 +140,33 @@ request-size parity, live email/SMTP, hosted acceptance and strict-free
 provider entitlement remain open. Python writes remain disabled by default;
 no new executable provider, production deployment or hosted mutation is
 approved. No code or workflow changed in this documentation update.
+
+## ADR-010 implementation boundary
+
+PR #87 is the functional migration branch. The earlier slices above are
+historical evidence, not the current routing configuration. In the default
+launcher Python owns profile/avatar, workspace/member/organization, invitation,
+dashboard/activity/usage, model registry/connection, offline and local
+execution, governed Gemini, agent plans, knowledge/memory, approval and workflow
+domain operations and maintenance. The retained interactive client transports
+caller tokens, validates response contracts, manages browser cookies and renders
+the interface. Legacy implementations remain deliberate compatibility paths;
+Python-primary mode denies legacy administrative client creation.
+
+The Python web supports signup, verification resend and PKCE callback,
+password recovery, sign-out, account/workspace management, and the implemented
+AI modules. Authentication records may be held in memory for the local
+preview, encrypted single-process or same-host SQLite, or an explicitly
+provisioned encrypted PostgreSQL store for HTTPS replicas. The operator must
+install the separate session schema before using the distributed mode.
+
+The native launcher selects Python-primary development by default. An
+independent hosted-web profile can run authenticated direct-TLS Python web
+without enabling hosted inference; the independently authorized Gemini
+profile is separate. No deployment or live data change was performed.
+Production verification and remaining product-roadmap capabilities are not
+part of the source migration closeout.
+
+### Remaining migration integration closure
+
+The retained Activity screen reads Python audit pages, with workspace-bound pagination; standalone Python web exposes Agent Teams and shares the private local command dispatcher with the retained client. Hosted invitation transport now shares the private core command and isolates email credentials there. Ordinary application runtime selection defaults to Python, with explicit rollback and preserved isolated unit-test compatibility. See the Python core runtime guide for the opt-in hosted invitation profile. These changes close the previously identified source-level integration gaps; independent runtime parity, deployment configuration and future product-roadmap features remain separate.

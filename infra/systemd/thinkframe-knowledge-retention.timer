@@ -1,0 +1,11 @@
+[Unit]
+Description=Bounded ThinkFrame knowledge expiry maintenance
+
+[Timer]
+OnCalendar=*:0/5
+RandomizedDelaySec=30s
+Persistent=true
+Unit=thinkframe-knowledge-retention.service
+
+[Install]
+WantedBy=timers.target

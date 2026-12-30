@@ -1,0 +1,39 @@
+# Optional overlay for the local library. No hosts or credentials are supplied.
+services:
+  core:
+    environment:
+      THINKFRAME_ARTIFACT_DELIVERY: ${THINKFRAME_ARTIFACT_DELIVERY:-false}
+      THINKFRAME_APPROVALS_ENABLED: ${THINKFRAME_APPROVALS_ENABLED:-false}
+  web:
+    environment:
+      THINKFRAME_ARTIFACT_DELIVERY: ${THINKFRAME_ARTIFACT_DELIVERY:-false}
+      THINKFRAME_APPROVALS_ENABLED: ${THINKFRAME_APPROVALS_ENABLED:-false}
+  artifact-delivery:
+    profiles: ["artifact-delivery"]
+    build: ./apps/core-api
+    command: ["python", "-m", "artifact_dispatch"]
+    environment:
+      THINKFRAME_ARTIFACT_DELIVERY: ${THINKFRAME_ARTIFACT_DELIVERY:-false}
+      THINKFRAME_APPROVALS_ENABLED: ${THINKFRAME_APPROVALS_ENABLED:-false}
+      THINKFRAME_DELIVERY_HOST: ${THINKFRAME_DELIVERY_HOST:-}
+      THINKFRAME_DELIVERY_IP: ${THINKFRAME_DELIVERY_IP:-}
+      THINKFRAME_DELIVERY_WORKSPACE: ${THINKFRAME_DELIVERY_WORKSPACE:-}
+      THINKFRAME_DELIVERY_DSN_FILE: /run/secrets/delivery-dsn
+      THINKFRAME_DELIVERY_KEY_FILE: /run/secrets/delivery-key
+    secrets: [delivery-dsn, delivery-key]
+    user: "65532:65532"
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    restart: on-failure:3
+    cpus: 0.5
+    mem_limit: 192m
+    pids_limit: 32
+    logging:
+      driver: local
+      options: { max-size: "5m", max-file: "3" }
+secrets:
+  delivery-dsn:
+    file: ${THINKFRAME_DELIVERY_DSN_PATH:-./.local-runtime/delivery-dsn}
+  delivery-key:
+    file: ${THINKFRAME_DELIVERY_KEY_PATH:-./.local-runtime/delivery-key}

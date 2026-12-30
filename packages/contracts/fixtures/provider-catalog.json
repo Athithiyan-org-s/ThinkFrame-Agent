@@ -1,0 +1,301 @@
+{
+  "timestamp": "2026-12-05T00:00:00.000Z",
+  "cases": [
+    {
+      "name": "openrouter-pricing-and-duplicates",
+      "provider": "openrouter",
+      "pages": [
+        {
+          "data": [
+            {
+              "id": "sample/free:free",
+              "name": "sample/free:free",
+              "architecture": {
+                "input_modalities": ["text"],
+                "output_modalities": ["text"]
+              },
+              "context_length": 8192,
+              "pricing": {
+                "prompt": "0",
+                "completion": "0"
+              }
+            },
+            {
+              "id": "sample/paid",
+              "name": "sample/paid",
+              "architecture": {
+                "input_modalities": ["text"],
+                "output_modalities": ["text"]
+              },
+              "context_length": 8192,
+              "pricing": {
+                "prompt": "0.01",
+                "completion": "0"
+              }
+            },
+            {
+              "id": "sample/unknown:free",
+              "name": "sample/unknown:free",
+              "architecture": {
+                "input_modalities": ["text"],
+                "output_modalities": ["text"]
+              },
+              "context_length": 8192,
+              "pricing": {
+                "prompt": "0"
+              }
+            },
+            {
+              "id": "sample/duplicate:free",
+              "name": "sample/duplicate:free",
+              "architecture": {
+                "input_modalities": ["text"],
+                "output_modalities": ["text"]
+              },
+              "context_length": 8192,
+              "pricing": {
+                "prompt": "0",
+                "completion": "0"
+              }
+            },
+            {
+              "id": "sample/duplicate:free",
+              "name": "sample/duplicate:free",
+              "architecture": {
+                "input_modalities": ["text"],
+                "output_modalities": ["text"]
+              },
+              "context_length": 8192,
+              "pricing": {
+                "prompt": "1",
+                "completion": "1"
+              }
+            },
+            null
+          ]
+        }
+      ],
+      "expected": {
+        "discoveredAt": "2026-12-05T00:00:00.000Z",
+        "totalDiscovered": 3,
+        "zeroPriceCandidates": 1,
+        "verifiedHostedFree": 0,
+        "models": [
+          {
+            "providerId": "openrouter",
+            "providerModelId": "sample/free:free",
+            "displayName": "sample/free:free",
+            "inputModalities": ["text"],
+            "outputModalities": ["text"],
+            "contextWindow": 8192,
+            "accessClass": "unknown",
+            "catalogZeroPriceCandidate": true,
+            "discoveredAt": "2026-12-05T00:00:00.000Z",
+            "evidenceUrl": "https://openrouter.ai/api/v1/models",
+            "verificationStatus": "unknown",
+            "freeEligible": false,
+            "commercialUse": "unknown",
+            "paymentMethodRequired": "unknown"
+          },
+          {
+            "providerId": "openrouter",
+            "providerModelId": "sample/paid",
+            "displayName": "sample/paid",
+            "inputModalities": ["text"],
+            "outputModalities": ["text"],
+            "contextWindow": 8192,
+            "accessClass": "paid",
+            "catalogZeroPriceCandidate": false,
+            "discoveredAt": "2026-12-05T00:00:00.000Z",
+            "evidenceUrl": "https://openrouter.ai/api/v1/models",
+            "verificationStatus": "unknown",
+            "freeEligible": false,
+            "commercialUse": "unknown",
+            "paymentMethodRequired": "unknown"
+          },
+          {
+            "providerId": "openrouter",
+            "providerModelId": "sample/unknown:free",
+            "displayName": "sample/unknown:free",
+            "inputModalities": ["text"],
+            "outputModalities": ["text"],
+            "contextWindow": 8192,
+            "accessClass": "unknown",
+            "catalogZeroPriceCandidate": false,
+            "discoveredAt": "2026-12-05T00:00:00.000Z",
+            "evidenceUrl": "https://openrouter.ai/api/v1/models",
+            "verificationStatus": "unknown",
+            "freeEligible": false,
+            "commercialUse": "unknown",
+            "paymentMethodRequired": "unknown"
+          }
+        ]
+      }
+    },
+    {
+      "name": "gemini-pagination-and-duplicates",
+      "provider": "gemini",
+      "pages": [
+        {
+          "models": [
+            {
+              "name": "models/duplicate"
+            },
+            {
+              "name": "models/example",
+              "displayName": "Example",
+              "inputTokenLimit": 4096,
+              "outputTokenLimit": 512,
+              "supportedGenerationMethods": [
+                "generateContent",
+                "generateContent"
+              ]
+            }
+          ],
+          "nextPageToken": "next"
+        },
+        {
+          "models": [
+            {
+              "name": "models/duplicate"
+            },
+            {
+              "name": "invalid"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "discoveredAt": "2026-12-05T00:00:00.000Z",
+        "totalDiscovered": 1,
+        "zeroPriceCandidates": 0,
+        "verifiedHostedFree": 0,
+        "models": [
+          {
+            "providerId": "gemini",
+            "providerModelId": "models/example",
+            "displayName": "Example",
+            "inputModalities": [],
+            "outputModalities": [],
+            "contextWindow": null,
+            "accessClass": "unknown",
+            "catalogZeroPriceCandidate": false,
+            "discoveredAt": "2026-12-05T00:00:00.000Z",
+            "evidenceUrl": "https://generativelanguage.googleapis.com/v1beta/models",
+            "verificationStatus": "unknown",
+            "freeEligible": false,
+            "commercialUse": "unknown",
+            "paymentMethodRequired": "unknown",
+            "reportedMethods": ["generateContent"],
+            "inputTokenLimit": 4096,
+            "outputTokenLimit": 512
+          }
+        ],
+        "providerId": "gemini"
+      }
+    },
+    {
+      "name": "groq-metadata-and-duplicates",
+      "provider": "groq",
+      "pages": [
+        {
+          "data": [
+            {
+              "id": "sample/model",
+              "context_window": 8192,
+              "max_completion_tokens": 512
+            },
+            {
+              "id": "duplicate"
+            },
+            {
+              "id": "duplicate"
+            },
+            {
+              "id": "inactive",
+              "active": false
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "discoveredAt": "2026-12-05T00:00:00.000Z",
+        "totalDiscovered": 1,
+        "zeroPriceCandidates": 0,
+        "verifiedHostedFree": 0,
+        "models": [
+          {
+            "providerId": "groq",
+            "providerModelId": "sample/model",
+            "displayName": "sample/model",
+            "inputModalities": [],
+            "outputModalities": [],
+            "contextWindow": 8192,
+            "accessClass": "unknown",
+            "catalogZeroPriceCandidate": false,
+            "discoveredAt": "2026-12-05T00:00:00.000Z",
+            "evidenceUrl": "https://api.groq.com/openai/v1/models",
+            "verificationStatus": "unknown",
+            "freeEligible": false,
+            "commercialUse": "unknown",
+            "paymentMethodRequired": "unknown",
+            "reportedMethods": [],
+            "inputTokenLimit": null,
+            "outputTokenLimit": 512
+          }
+        ],
+        "providerId": "groq"
+      }
+    },
+    {
+      "name": "openrouter-empty",
+      "provider": "openrouter",
+      "pages": [
+        {
+          "data": []
+        }
+      ],
+      "expected": {
+        "discoveredAt": "2026-12-05T00:00:00.000Z",
+        "totalDiscovered": 0,
+        "zeroPriceCandidates": 0,
+        "verifiedHostedFree": 0,
+        "models": []
+      }
+    },
+    {
+      "name": "groq-empty",
+      "provider": "groq",
+      "pages": [
+        {
+          "data": []
+        }
+      ],
+      "expected": {
+        "discoveredAt": "2026-12-05T00:00:00.000Z",
+        "totalDiscovered": 0,
+        "zeroPriceCandidates": 0,
+        "verifiedHostedFree": 0,
+        "models": [],
+        "providerId": "groq"
+      }
+    },
+    {
+      "name": "gemini-empty",
+      "provider": "gemini",
+      "pages": [
+        {
+          "models": []
+        }
+      ],
+      "expected": {
+        "discoveredAt": "2026-12-05T00:00:00.000Z",
+        "totalDiscovered": 0,
+        "zeroPriceCandidates": 0,
+        "verifiedHostedFree": 0,
+        "models": [],
+        "providerId": "gemini"
+      }
+    }
+  ]
+}

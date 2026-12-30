@@ -5,6 +5,7 @@ import { createContext, useContext } from 'react';
 export type ThemeMode = 'light' | 'dark' | 'system';
 
 type AccountContextValue = {
+  actor?: string;
   userEmail: string;
   themeMode: ThemeMode;
   applyTheme: (mode: ThemeMode) => void;

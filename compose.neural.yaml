@@ -1,0 +1,87 @@
+# Add to the workflow and coordination profiles on a local Linux host.
+services:
+  core:
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=64m"]
+    environment:
+      THINKFRAME_MEDIA_STORAGE_ENABLED: ${THINKFRAME_MEDIA_STORAGE_ENABLED:-false}
+      THINKFRAME_NEURAL_ENABLED: ${THINKFRAME_NEURAL_ENABLED:-false}
+      THINKFRAME_NEURAL_REGISTRY_SHA256: ${THINKFRAME_NEURAL_REGISTRY_SHA256:-}
+    volumes:
+      - ${THINKFRAME_NEURAL_REGISTRY:-./.local-models/neural.json}:/run/thinkframe/neural.json:ro
+  web:
+    environment:
+      THINKFRAME_MEDIA_STORAGE_ENABLED: ${THINKFRAME_MEDIA_STORAGE_ENABLED:-false}
+      THINKFRAME_NEURAL_ENABLED: ${THINKFRAME_NEURAL_ENABLED:-false}
+  maintenance:
+    environment:
+      THINKFRAME_NEURAL_ENABLED: ${THINKFRAME_NEURAL_ENABLED:-false}
+      THINKFRAME_NEURAL_RECONCILIATION_ENABLED: ${THINKFRAME_NEURAL_RECONCILIATION_ENABLED:-false}
+      THINKFRAME_NEURAL_RECONCILIATION_SECRET_FILE: /run/secrets/neural-reconciliation
+    volumes:
+      - ${THINKFRAME_NEURAL_RECONCILIATION_SECRET_PATH:-./.local-runtime/neural-reconciliation-key}:/run/secrets/neural-reconciliation:ro
+      - ${THINKFRAME_NEURAL_SOCKET_DIR:-./.local-runtime/neural}:/run/thinkframe/neural:ro
+      - ${THINKFRAME_SPEECH_SOCKET_DIR:-./.local-runtime/speech}:/run/thinkframe/speech:ro
+  neural-worker:
+    profiles: ["neural"]
+    build:
+      context: ./apps/core-api
+      args:
+        INCLUDE_REDIS: "true"
+    depends_on:
+      neural-generator:
+        condition: service_healthy
+    command: ["python","-m","neural_worker"]
+    network_mode: host
+    environment:
+      THINKFRAME_NEURAL_ENABLED: ${THINKFRAME_NEURAL_ENABLED:-false}
+      THINKFRAME_NEURAL_REGISTRY_SHA256: ${THINKFRAME_NEURAL_REGISTRY_SHA256:-}
+      THINKFRAME_LOCAL_WORKER_SUPABASE_URL: ${THINKFRAME_LOCAL_WORKER_SUPABASE_URL:-}
+      THINKFRAME_LOCAL_WORKER_SERVICE_ROLE_KEY_FILE: /run/secrets/neural-worker
+      THINKFRAME_REDIS_ENABLED: ${THINKFRAME_REDIS_ENABLED:-false}
+      THINKFRAME_REDIS_NAMESPACE: ${THINKFRAME_REDIS_NAMESPACE:-local}
+    volumes:
+      - ${THINKFRAME_NEURAL_REGISTRY:-./.local-models/neural.json}:/run/thinkframe/neural.json:ro
+      - ${THINKFRAME_REDIS_SOCKET_DIR:-./.local-runtime/redis}:/run/thinkframe/redis:ro
+      - ${THINKFRAME_NEURAL_SOCKET_DIR:-./.local-runtime/neural}:/run/thinkframe/neural:ro
+      - ${THINKFRAME_SPEECH_SOCKET_DIR:-./.local-runtime/speech}:/run/thinkframe/speech:ro
+      - ${THINKFRAME_NEURAL_SECRET_PATH:-./.local-runtime/neural-worker-key}:/run/secrets/neural-worker:ro
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=64m"]
+    mem_limit: 256m
+    pids_limit: 32
+    restart: on-failure:3
+
+  neural-generator:
+    profiles: ["neural"]
+    build:
+      context: ./services/model-training
+      dockerfile: Dockerfile.neural
+    network_mode: none
+    init: true
+    environment:
+      THINKFRAME_NEURAL_SUPERVISOR_RECEIPT_KEY_FILE: /run/secrets/neural-supervisor-receipt
+      THINKFRAME_NEURAL_REGISTRY_SHA256: ${THINKFRAME_NEURAL_REGISTRY_SHA256:-}
+    volumes:
+      - ${THINKFRAME_NEURAL_REGISTRY:-./.local-models/neural.json}:/run/thinkframe/neural.json:ro
+      - ${THINKFRAME_NEURAL_SOCKET_DIR:-./.local-runtime/neural}:/run/thinkframe/neural:rw
+      - ${THINKFRAME_NEURAL_SUPERVISOR_RECEIPT_KEY_PATH:-./.local-runtime/neural-supervisor-receipt-key}:/run/secrets/neural-supervisor-receipt:ro
+      - ${THINKFRAME_NEURAL_MODELS:-./.local-models/neural}:/models:ro
+      - ${THINKFRAME_NEURAL_MANIFESTS:-./.local-models/manifests}:/manifests:ro
+      - ${THINKFRAME_SPEECH_SOCKET_DIR:-./.local-runtime/speech}:/run/thinkframe/speech:ro
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=64m"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 12g
+    cpus: 2
+    pids_limit: 96
+    restart: on-failure:3
+    ulimits:
+      core: 0
+    healthcheck:
+      test: ["CMD","python","-c","import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect('/run/thinkframe/neural/generator.sock'); s.close()"]
+      interval: 30s
+      timeout: 3s
+      retries: 3

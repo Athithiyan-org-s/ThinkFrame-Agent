@@ -1,0 +1,30 @@
+begin;
+create extension if not exists pgtap with schema extensions;
+select plan(14);
+select ok(not has_table_privilege('authenticated','private.offline_agent_versions','select'),'no raw definitions');
+select ok(not has_function_privilege('authenticated','public.read_offline_agent_context(uuid,uuid,bigint)','execute'),'worker context private');
+select ok(not has_function_privilege('authenticated','public.append_offline_agent_step(uuid,uuid,bigint,integer,text,text,integer,integer)','execute'),'worker output private');
+insert into auth.users(id,email,email_confirmed_at,raw_user_meta_data) values
+ ('c8100000-0000-4000-8000-000000000001','agent-owner@example.test',now(),'{}'),
+ ('c8100000-0000-4000-8000-000000000002','agent-other@example.test',now(),'{}');
+select set_config('agent.workspace',(select id::text from public.workspaces where created_by='c8100000-0000-4000-8000-000000000001' and kind='personal'),true);
+set local role authenticated;
+select set_config('request.jwt.claim.sub','c8100000-0000-4000-8000-000000000001',true);
+select is(public.save_offline_agent(current_setting('agent.workspace')::uuid,'c8200000-0000-4000-8000-000000000001',0,'Agent','Instruction','fixture/alpha',3,16000,60)->>'version','1','definition persisted');
+select is(public.save_offline_agent(current_setting('agent.workspace')::uuid,'c8200000-0000-4000-8000-000000000001',0,'Agent','Instruction','fixture/alpha',3,16000,60)->>'version','1','save idempotent');
+select is(public.save_offline_agent(current_setting('agent.workspace')::uuid,'c8200000-0000-4000-8000-000000000001',1,'Updated','Instruction','fixture/alpha',3,16000,60)->>'version','2','new immutable version');
+select throws_ok($q$select public.save_offline_agent(current_setting('agent.workspace')::uuid,'c8200000-0000-4000-8000-000000000001',0,'Conflict','Instruction','fixture/alpha',3,16000,60)$q$,'23505','Agent version conflict','stale edit rejected');
+select is(public.submit_offline_agent_run(current_setting('agent.workspace')::uuid,'c8300000-0000-4000-8000-000000000001','c8200000-0000-4000-8000-000000000001',1,'Objective')->>'state','queued','run and job atomic');
+select set_config('request.jwt.claim.sub','c8100000-0000-4000-8000-000000000002',true);
+select throws_ok($q$select public.list_offline_agents(current_setting('agent.workspace')::uuid)$q$,'42501','Forbidden','other account denied');
+reset role;
+select set_config('request.jwt.claim.sub','',true);
+set local role service_role;
+select is(public.claim_durable_job('c8400000-0000-4000-8000-000000000001',30,array['agent_run'])->>'id','c8300000-0000-4000-8000-000000000001','shared queue claim');
+select is(public.read_offline_agent_context('c8300000-0000-4000-8000-000000000001','c8400000-0000-4000-8000-000000000001',1)->'definition'->>'title','Agent','immutable version read');
+select throws_ok($q$select public.append_offline_agent_step('c8300000-0000-4000-8000-000000000001','c8400000-0000-4000-8000-000000000002',1,1,'draft','x',1,1)$q$,'42501','Lease lost','wrong worker denied');
+select is(public.append_offline_agent_step('c8300000-0000-4000-8000-000000000001','c8400000-0000-4000-8000-000000000001',1,1,'draft','x',1,1),'RECORDED','fenced step');
+select throws_ok($q$select public.append_offline_agent_step('c8300000-0000-4000-8000-000000000001','c8400000-0000-4000-8000-000000000001',1,2,'review','x',16000,1)$q$,'22023','Agent budget or sequence','budget enforced');
+reset role;
+select * from finish();
+rollback;

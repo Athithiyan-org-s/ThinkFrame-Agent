@@ -1,0 +1,24 @@
+.workspace{max-width:70rem;margin:auto;line-height:1.6;overflow-wrap:anywhere}
+.workspace :is(h2,h3,h4){letter-spacing:-.025em;margin:.7rem 0;font-weight:650}
+.workspace h2{font-size:clamp(1.45rem,3vw,2rem)}
+.workspace h3{font-size:1.2rem}
+.workspace p{margin:.65rem 0;color:hsl(var(--muted))}
+.workspace :is(details,fieldset){min-width:0;margin:1rem 0;padding:clamp(.85rem,2vw,1.4rem);border:1px solid hsl(var(--border));border-radius:16px;background:hsl(var(--surface))}
+.workspace :is(details,fieldset) :is(details,fieldset){background:transparent;border-radius:12px}
+.workspace :is(summary,legend){font-weight:600;letter-spacing:-.01em}
+.workspace summary{cursor:pointer}
+.workspace details[open]>summary{margin-bottom:1rem}
+.workspace label{display:block;font-size:.9rem;font-weight:550;margin:.85rem 0}
+.workspace label:has(input[type=checkbox]),.workspace label:has(input[type=radio]){display:inline-flex;align-items:center;gap:.5rem;margin:.6rem 1rem .6rem 0}
+.workspace :is(textarea,select,input:not([type=checkbox],[type=radio],[type=range],[type=color])){display:block;width:100%;max-width:100%;margin-top:.35rem;padding:.7rem .85rem;color:inherit;background:hsl(var(--background));border:1px solid hsl(var(--border));border-radius:10px;font-weight:400}
+.workspace textarea{min-height:8rem;resize:vertical;line-height:1.6}
+.workspace :is(input,textarea,select,button,summary):focus-visible{outline:2px solid hsl(var(--focus));outline-offset:3px}
+.workspace input{accent-color:hsl(var(--primary))}
+.workspace button{cursor:pointer;border-radius:10px;border:1px solid hsl(var(--border));padding:.55rem .9rem;font-size:.9rem;font-weight:550;margin:.3rem .4rem .3rem 0}
+.workspace button:not(:global(.button-primary)){background:hsl(var(--surface-raised));color:inherit}
+.workspace button:hover:not(:disabled){border-color:hsl(var(--primary))}
+.workspace button:disabled,.workspace fieldset:disabled button{opacity:.52;cursor:not-allowed}
+.workspace [role=status]:not(:empty){background:hsl(var(--accent));color:inherit;padding:.8rem 1rem;border-radius:12px}
+.workspace :is(pre,table){display:block;max-width:100%;overflow:auto;padding:1rem;border-radius:12px;background:hsl(var(--surface))}
+.workspace :is(td,th){text-align:left;padding:.65rem;border-bottom:1px solid hsl(var(--border))}
+.workspace :is(canvas,video,audio,img){max-width:100%}

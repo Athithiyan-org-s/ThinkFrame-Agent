@@ -1,0 +1,10 @@
+# Opt in after a registered pool overlay and migration 20261216015800.
+# Scope syntax is workspace-uuid:actor-uuid:digest1,digest2
+services:
+  local-ai-worker:
+    environment:
+      THINKFRAME_AUTO_SWITCH_SCOPE: ${THINKFRAME_AUTO_SWITCH_SCOPE:?}
+      THINKFRAME_SWITCH_ACTORS: ${THINKFRAME_SWITCH_ACTORS:?}
+      THINKFRAME_MODEL_CATALOG_ACTORS: ${THINKFRAME_MODEL_CATALOG_ACTORS:?}
+    volumes:
+      - ${THINKFRAME_SELECTION_DIR:?}:/run/thinkframe/selection:rw

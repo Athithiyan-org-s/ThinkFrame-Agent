@@ -2,18 +2,20 @@
 
 **Think beyond boundaries.**
 
-Unified workspace for multi-model AI, agents, workflows, knowledge and tools.
+Unified Python-first polyglot workspace for AI, agents, workflows, knowledge and tools.
 
 [Product identity and logo](docs/product/THINKFRAME_BRAND.md). The existing
 `AI-Agent` repository and technical identifiers are retained for compatibility.
 
 ## Vision
 
-A modular AI workspace that connects many AI providers and model families, chat, model comparison, autonomous agents, agent teams, workflows, research, coding, creative tools, knowledge and memory, integrations, and local AI.
+ThinkFrame's defining intelligence is **autonomous adaptive multi-agent execution**: one execution agent for simple objectives and dynamically selected specialist teams for complex work, with bounded self-planning, adaptation and verification. See the [core intelligence architecture](docs/architecture/AUTONOMOUS_INTELLIGENCE.md), [ADR-009](docs/architecture/adr/ADR-009-autonomous-adaptive-intelligence.md) and [implementation follow-ups](docs/AUTONOMOUS_INTELLIGENCE_FOLLOW_UPS.md). The integration draft implements adaptive local objectives. [Current phase coverage and open work](docs/ROADMAP.md) distinguish source delivery from release acceptance.
+
+A modular AI workspace starting with Gemini BYOK and supporting chat, model comparison, autonomous agents, agent teams, workflows, research, coding, creative tools, knowledge and memory, integrations, and local AI.
 
 ## Status
 
-Planning and foundation documentation. No production application features are claimed yet.
+The Python-first polyglot candidate and adaptive local runtime are integrated in [draft PR #90](https://github.com/Athithiyan-org-s/ThinkFrame-Agent/pull/90). See the [integration record](docs/migration/INTEGRATION_IMPLEMENTATION.md) for commits, dependencies and migration history. Production acceptance remains pending.
 
 ## Principles
 
@@ -27,8 +29,8 @@ Planning and foundation documentation. No production application features are cl
 ## Start Here
 
 - [Architecture](docs/architecture/overview.md)
-- [Technology Stack](docs/architecture/tech-stack.md)
-- [Roadmap](docs/roadmap.md)
+- [Mandatory Technology Stack](docs/architecture/TECH_STACK_FINAL.md)
+- [Roadmap](docs/ROADMAP.md)
 - [Database Plan](docs/architecture/database-plan.md)
 - [Security](docs/security.md)
 - [Provider Strategy](docs/ai/provider-strategy.md)
@@ -40,18 +42,18 @@ Supabase is the primary platform for PostgreSQL, Auth, Storage, Realtime, RLS, a
 
 ## Current State
 
-The repository contains initial documentation bootstrap and a GitHub Actions runner test workflow. Application stack selection and implementation remain pending.
+The final stack is owner-approved. PR #49 tracks Python migration; PR #81 reconciles branding and binding stack documentation.
 **Status:** Phase 03 hosted database foundation is complete. Phase 04 authentication and workspace management is **partially complete**: implementation, hosted database hardening, automated application checks, and database CI have passed. Live hosted Auth/SMTP and Resend email acceptance remain outstanding. The Vercel deployment step is intentionally deferred for a later deployment pass. Phase 05 production-readiness work is **in progress**; authenticated responsive viewport and automated accessibility/contrast verification, plus a passing acceptance CI run on the latest remediation, remain outstanding. The platform is not production-ready.
 
 ## Roadmap
 
 The complete phased plan, statuses, exit criteria, acceptance gates and architecture direction are maintained in **[docs/ROADMAP.md](docs/ROADMAP.md)**.
 
-Upcoming milestone: **Phase 06 — Production-grade AI Agent Runtime**, including the typed agent registry, runtime/task lifecycle, model-provider abstraction, planning/execution loop, secure tool registry, approvals, streaming events, retry/timeout/cancellation, output validation, observability and tests. Phase 06 should begin after Phase 05 exit criteria are met.
+Upcoming milestone: Phase 06 — Gemini-only provider gateway with user-provided keys, Python policy, streaming, quota and secure credential lifecycle. Phase 10 is the agent runtime.
 
 ## Stack
 
-Next.js App Router, TypeScript, pnpm/Turborepo, Tailwind, Supabase Auth/Postgres/Storage/RLS, Vitest, Playwright.
+Mandatory final target: [TECH_STACK_FINAL.md](docs/architecture/TECH_STACK_FINAL.md) and [ADR-008](docs/architecture/adr/ADR-008-mandatory-polyglot-stack.md). Next.js/React/TypeScript web, Python/FastAPI core, Go/gRPC ingress, Rust sandbox, Python/LangGraph orchestration, PyTorch/Transformers/llama.cpp/C++/CUDA, Supabase/PostgreSQL/pgvector, Python/Go/Redis workers, Tauri/SwiftUI/Jetpack Compose clients and Docker/Terraform/GitHub Actions. Delivery is staged, not a claim of current implementation.
 
 ## Hosted Supabase foundation
 
@@ -95,3 +97,52 @@ starts the incremental migration without replacing Supabase or changing
 hosted data. See the [core API](apps/core-api/README.md) and
 [architecture migration](docs/architecture/PYTHON_FIRST_MIGRATION.md).
 Existing phase acceptance and deployment restrictions remain in force.
+
+For the isolated Python migration, see the [repository audit and phase matrix](docs/migration/REPOSITORY_AUDIT.md),
+[private API setup and rollback controls](apps/core-api/README.md), and
+[service boundaries decision](docs/architecture/adr/ADR-007-python-core-boundaries.md).
+
+## Local startup
+
+From the repository root, activate the Python environment containing
+`apps/core-api/requirements-web.txt`, install the pinned frontend dependencies
+with `pnpm install --frozen-lockfile`, and start local Supabase. Export its API
+URL and anon/publishable key in the parent shell as `SUPABASE_URL` and
+`SUPABASE_PUBLIC_KEY`. The launcher also accepts their existing
+`NEXT_PUBLIC_SUPABASE_*` aliases.
+
+```bash
+pnpm dev
+```
+
+Open the **Official ThinkFrame Next.js frontend** address printed by the
+launcher (port 3000). The sidebar dashboard and all browser pages are in
+`apps/web`. FastAPI listens on loopback port 8000 for the Next.js server.
+Port 8010 can already be occupied. Only explicitly selected backend services
+or workers are started alongside this pair.
+
+`pnpm dev` enables local workspace writes and manual invitations. To also
+manage a Gemini connection, supply the existing dedicated
+`AI_GEMINI_BYOK_DSN` and `AI_GEMINI_MODEL_ID` to the parent shell and run:
+
+```bash
+python scripts/start_thinkframe.py --client next --enable-workspace-writes --enable-invitations --gemini-connection
+```
+
+The BYOK writer DSN reaches only the private core. Credential management and
+inference have separate gates. Keep local dotenv files out of `apps/web`.
+Use `--semantic`, `--local-model`, `--local-durable`, `--workflows`,
+`--workflow-schedules`, `--approvals` and `--maintenance` only with their
+existing prerequisites. Private media requires the workflow profile and the
+explicit `THINKFRAME_MEDIA_STORAGE_ENABLED=true` setting.
+
+For the temporary Python UI, select `--client python` or `pnpm dev:python`.
+It uses its own sessions and port 8010. Local Compose also starts Next.js by default. To select the Python client
+use `docker compose -f compose.yaml -f compose.python-compat.yaml up web`. Existing hosted TLS and
+landing-only profiles retain their separate compatibility entry points.
+`pnpm dev:legacy` selects the historical backend rollback before startup.
+
+See the [development setup](docs/DEVELOPMENT_SETUP.md), [browser and backend
+operation inventory](docs/architecture/CLIENT_ARCHITECTURE.md), and
+[Python service guide](apps/core-api/README.md). Development continues in
+[PR #90](https://github.com/Athithiyan-org-s/ThinkFrame-Agent/pull/90).

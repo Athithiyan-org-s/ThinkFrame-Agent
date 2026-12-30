@@ -1,0 +1,27 @@
+# Optional isolated PDF extraction for the existing Knowledge preview operation.
+services:
+  core:
+    environment:
+      THINKFRAME_PNG_OCR: ${THINKFRAME_PNG_OCR:-false}
+      THINKFRAME_PDF_OCR: ${THINKFRAME_PDF_OCR:-false}
+      THINKFRAME_PDF_PREVIEW: ${THINKFRAME_PDF_PREVIEW:-false}
+    volumes:
+      - ${THINKFRAME_PDF_SOCKET_DIR:-./.local-runtime/pdf}:/run/thinkframe/pdf:ro
+  pdf-preview:
+    profiles: ["pdf"]
+    build: ./services/pdf-preview
+    network_mode: none
+    user: "65532:65532"
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=8m"]
+    volumes:
+      - ${THINKFRAME_PDF_SOCKET_DIR:-./.local-runtime/pdf}:/run/thinkframe/pdf:rw
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 16
+    cpus: 1
+    mem_limit: 192m
+    restart: on-failure:3
+    ulimits:
+      core: 0
+      nofile: 64

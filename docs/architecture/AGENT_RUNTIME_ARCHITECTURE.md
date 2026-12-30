@@ -1,10 +1,10 @@
 # Agent Runtime
 
-Status: Proposed.
+Status: Mandatory target under [ADR-008](adr/ADR-008-mandatory-polyglot-stack.md).
 
 ## Decision
 
-Custom bounded TypeScript runtime/state machine for MVP. Persist runs and steps. Graph/DAG semantics later; evaluate LangGraph if branching, checkpoint and interrupt/resume complexity warrants.
+Custom bounded Python runtime/state machine, as specified in ADR-004 and ADR-007. Persist runs and steps. Phase 10 uses the custom Python engine and agent SDKs; Phase 13 requires LangGraph graph/DAG, checkpoint and interrupt/resume orchestration behind independent policy.
 
 ```mermaid
 flowchart TD

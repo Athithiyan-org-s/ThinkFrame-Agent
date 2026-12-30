@@ -1,0 +1,11 @@
+# Optional writable directory for the existing private operations dashboard.
+services:
+  operations:
+    environment:
+      THINKFRAME_OPS_HISTORY_DIR: /var/lib/thinkframe-operations
+    volumes:
+      - type: bind
+        source: ${THINKFRAME_OPS_HOST_HISTORY_DIR:?Select a private operations history directory}
+        target: /var/lib/thinkframe-operations
+        bind:
+          create_host_path: false

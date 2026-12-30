@@ -1,0 +1,20 @@
+services:
+  register-merge:
+    profiles: ["register-merge"]
+    build:
+      context: ./services/model-training
+      dockerfile: Dockerfile.promotion
+    entrypoint: ["python", "/app/register_merge.py"]
+    network_mode: none
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 16
+    cpus: 1
+    mem_limit: 256m
+    environment:
+      THINKFRAME_MERGE_REGISTRATION_SHA256: ${THINKFRAME_MERGE_REGISTRATION_SHA256:?}
+    volumes:
+      - ${THINKFRAME_MERGE_CANDIDATE:?}:/candidate:ro
+      - ${THINKFRAME_MERGE_REGISTRATION:?}:/review.json:ro
+      - ${THINKFRAME_MERGE_BUNDLES:?}:/inventory:rw

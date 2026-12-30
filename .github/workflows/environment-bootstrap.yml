@@ -1,0 +1,53 @@
+name: Bootstrap GitHub Environments
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Type CREATE_ENVIRONMENTS to register the three environment names
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: github-environment-bootstrap
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Require explicit confirmation
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Validate confirmation phrase
+        env:
+          CONFIRMATION: ${{ inputs.confirmation }}
+        shell: bash
+        run: |
+          if [[ "$CONFIRMATION" != "CREATE_ENVIRONMENTS" ]]; then
+            echo "::error::Enter CREATE_ENVIRONMENTS to continue."
+            exit 1
+          fi
+
+  initialize:
+    name: Register ${{ matrix.environment }}
+    needs: validate
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        environment:
+          - development
+          - staging
+          - production
+    environment:
+      name: ${{ matrix.environment }}
+      deployment: false
+    steps:
+      - name: Confirm environment registration
+        env:
+          TARGET_ENVIRONMENT: ${{ matrix.environment }}
+        shell: bash
+        run: |
+          printf 'GitHub Actions environment registered: %s\n' "$TARGET_ENVIRONMENT"
+          printf 'No secrets, deployments, or hosted services were accessed.\n'

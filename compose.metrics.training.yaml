@@ -1,0 +1,15 @@
+# Optional overlay with the existing managed-training worker profile.
+# The authenticated exporter stays on loopback; no private identifiers or
+# training data are included in its aggregate process/resource metrics.
+services:
+  training-worker:
+    environment:
+      THINKFRAME_WORKER_METRICS_ENABLED: "true"
+      THINKFRAME_METRICS_TOKEN_FILE: /run/secrets/metrics-token
+    volumes:
+      - type: bind
+        source: ${THINKFRAME_METRICS_HOST_TOKEN_FILE:-./.local-runtime/metrics-token}
+        target: /run/secrets/metrics-token
+        read_only: true
+        bind:
+          create_host_path: false

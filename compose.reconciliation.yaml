@@ -1,0 +1,39 @@
+# Standalone one-shot operator utility. Never include in a service startup.
+name: thinkframe-reconciliation
+services:
+  reconcile:
+    profiles: [operator]
+    build:
+      context: ./scripts
+      dockerfile: Dockerfile.reconciliation
+    read_only: true
+    user: "65532:65532"
+    restart: "no"
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    cpus: 1
+    pids_limit: 16
+    ulimits:
+      core: 0
+    environment:
+      AI_GEMINI_RECONCILIATION_DSN_FILE: /run/secrets/independent-login
+    volumes:
+      - type: bind
+        source: ${THINKFRAME_RECONCILIATION_LOGIN_FILE:?Independent reconciler login path}
+        target: /run/secrets/independent-login
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${THINKFRAME_RECONCILIATION_RECEIPT_FILE:?Separate operator receipt path}
+        target: /run/evidence/receipt.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${THINKFRAME_RECONCILIATION_EVIDENCE_FILE:?Independent zero cost evidence path}
+        target: /run/evidence/independent
+        read_only: true
+        bind:
+          create_host_path: false

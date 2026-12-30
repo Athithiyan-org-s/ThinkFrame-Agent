@@ -1,38 +1,31 @@
-# 09 — Testing and Acceptance Criteria
+# 09 — Gemini-only Phase 06 Testing and Acceptance
+
+This is the active acceptance contract under [ADR-008](../../architecture/adr/ADR-008-mandatory-polyglot-stack.md) and replaces the prior multi-provider and bulk model acceptance plan for Phase 06. The initial acceptance target is a single eligible Gemini text model using an authenticated user's own API key. Existing regression suites remain intact. The superseded checklist is preserved in Git history; it is not an additional exit gate.
 
 ## Required automated tests
 
-- AT-001: Provider adapter contract tests cover authentication mapping, request/response normalization, streaming, errors and usage extraction.
-- AT-002: Free-policy unit tests reject paid, trial-only, unknown, stale and disabled endpoints.
-- AT-003: Routing tests select only capability-compatible, quota-available free endpoints.
-- AT-004: Fallback tests cover 429, Retry-After, 5xx, timeout, circuit breaker, recovery and exhausted capacity.
-- AT-005: Concurrency tests prove quota reservations cannot oversubscribe configured internal limits.
-- AT-006: Security tests verify secrets are not returned to clients or written to logs.
-- AT-007: Authorization/RLS tests cover user, workspace and administrator boundaries.
-- AT-008: Multimodal contract tests cover supported input/output formats and explicit unsupported-capability behavior.
-- AT-009: Discovery tests prove unknown pricing remains ineligible and stale evidence is handled safely.
-- AT-010: API integration tests cover authentication, validation, errors, streaming and request correlation.
+- AT-001: Gemini adapter request, response, stream, error and usage contracts.
+- AT-002: Free-only policy denies paid, trial-only, unknown, stale, unsupported and disabled routes.
+- AT-003: Authenticated BYOK connection, secure Vault write, opaque binding, masked status, key replacement and disconnect.
+- AT-004: Missing, invalid, revoked and wrong-tenant credentials fail closed; no owner-key, alternate-key or provider fallback.
+- AT-005: Atomic request/token quotas across provider/account, model, workspace and user; concurrency, duplicate claims, expiry and reconciliation.
+- AT-006: Keys never appear in returned data, logs, telemetry, browser persistence, URLs or fixtures; dedicated broker grants and tenant RLS verified.
+- AT-007: Gemini model/project evidence, billing restrictions, discovery freshness and unsupported capability rejection.
+- AT-008: Bounded streaming, header/body cancellation, deadline and lease expiry, malformed/truncated response, rate limits and safe non-replay.
+- AT-009: Durable health, cooldowns, verified recovery and scheduled maintenance without billable probes or unsafe latches being cleared.
+- AT-010: Caller-scoped usage, redacted latency/error telemetry, token accounting and unknown-cost preservation.
 
 ## Acceptance checklist
 
-- [ ] Existing repository architecture and Phase 06 roadmap alignment are documented.
-- [ ] Both unified gateway and direct provider adapters are implemented and tested.
-- [ ] At least 200 distinct model records exist.
-- [ ] Verified hosted-free model count is separately calculated and evidence-backed.
-- [ ] No trial, paid, unknown or local-only record is misreported as a verified hosted-free API model.
-- [ ] All seven requested capability groups are represented and implemented where verified free endpoints exist.
-- [ ] Video understanding and generation are separately classified.
-- [ ] Paid routes and paid fallback are impossible under strict-free mode.
-- [ ] Exhausted free capacity returns a stable non-billing error.
-- [ ] Quota reservation, reconciliation, reset and concurrent access are tested.
-- [ ] Provider secrets remain server-side and are redacted.
-- [ ] RLS, authentication and admin authorization tests pass.
-- [ ] Provider evidence and verification freshness are visible to administrators.
-- [ ] Operational documentation and provider setup instructions are complete.
-- [ ] Formatting, lint, type-check, unit tests, production build and relevant browser tests pass.
-- [ ] Supabase migration replay, database lint, database security tests and generated-type checks pass.
-- [ ] Latest required Application CI and Database CI workflows pass on the implementation commit.
+- [ ] User can securely connect, validate, replace and disconnect their own Gemini key.
+- [ ] User/workspace ownership and authorization are enforced end to end.
+- [ ] The configured Gemini text model is eligible and callable under verified free-only conditions.
+- [ ] The production execution boundary performs eligibility, scoped reserve, atomic credential claim, stream, cancellation and accounting.
+- [ ] No paid requests, alternate-key substitution or other-provider execution is permitted.
+- [ ] Unknown cost is preserved and resolved through the approved reconciliation policy.
+- [ ] Durable quota, health, recovery and usage tests pass.
+- [ ] Setup documentation and safe connection/error states are complete.
+- [ ] Python, application, database, browser, build and runner checks pass on the exact final commit.
+- [ ] Explicitly approved bounded Gemini live acceptance succeeds without paid usage.
 
-## Release gate
-
-The feature MUST NOT be described as complete or production-ready while any mandatory acceptance item is unchecked. If a modality lacks a qualifying free endpoint, document it as unavailable/local-only rather than weakening the free-only policy.
+No minimum model count or additional provider is required. If actual credential access, verified free eligibility or live testing is blocked, record the blocker and keep inference disabled. Mock success alone is not production acceptance.

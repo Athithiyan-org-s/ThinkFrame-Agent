@@ -1,0 +1,46 @@
+# Optional operator-owned token file. Scrape on local loopback only.
+services:
+  core:
+    environment:
+      THINKFRAME_METRICS_ENABLED: "true"
+      THINKFRAME_METRICS_TOKEN_FILE: /run/secrets/metrics-token
+    volumes:
+      - ${THINKFRAME_METRICS_HOST_TOKEN_FILE:-./.local-runtime/metrics-token}:/run/secrets/metrics-token:ro
+  gateway:
+    environment:
+      THINKFRAME_METRICS_ENABLED: "true"
+      THINKFRAME_METRICS_TOKEN_FILE: /run/secrets/metrics-token
+    volumes:
+      - ${THINKFRAME_METRICS_HOST_TOKEN_FILE:-./.local-runtime/metrics-token}:/run/secrets/metrics-token:ro
+
+  operations:
+    profiles: ["operations"]
+    build:
+      context: ./apps/core-api
+      dockerfile: Dockerfile
+    command: ["python", "-m", "uvicorn", "ops_dashboard:app", "--host", "127.0.0.1", "--port", "8060", "--no-access-log", "--no-proxy-headers"]
+    network_mode: host
+    environment:
+      THINKFRAME_METRICS_TOKEN_FILE: /run/secrets/metrics-token
+      THINKFRAME_OPS_TOKEN_FILE: /run/secrets/ops-token
+      THINKFRAME_OPS_WORKERS: ${THINKFRAME_OPS_WORKERS:-}
+    volumes:
+      - type: bind
+        source: ${THINKFRAME_METRICS_HOST_TOKEN_FILE:-./.local-runtime/metrics-token}
+        target: /run/secrets/metrics-token
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${THINKFRAME_OPS_HOST_TOKEN_FILE:-./.local-runtime/ops-token}
+        target: /run/secrets/ops-token
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 64
+    restart: "no"

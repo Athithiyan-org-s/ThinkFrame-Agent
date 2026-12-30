@@ -1,17 +1,28 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
+import { useSessionRoute } from '../auth-session-test-helper';
 import userEvent from '@testing-library/user-event';
 
-const { auth, createSupabaseBrowserClient } = vi.hoisted(() => {
-  const auth = {
-    resetPasswordForEmail: vi.fn(),
-    getSession: vi.fn(),
-    updateUser: vi.fn(),
-  };
-  return { auth, createSupabaseBrowserClient: vi.fn(() => ({ auth })) };
+beforeEach(useSessionRoute);
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
 });
 
-vi.mock('@/server/supabase/browser', () => ({ createSupabaseBrowserClient }));
+const { auth, createSupabaseServerClient } = vi.hoisted(() => {
+  const auth = {
+    resetPasswordForEmail: vi.fn(),
+    exchangeCodeForSession: vi.fn(),
+    signOut: vi.fn(),
+    updateUser: vi.fn(),
+  };
+  return { auth, createSupabaseServerClient: vi.fn(() => ({ auth })) };
+});
+
+vi.mock('@/server/supabase/server', () => ({ createSupabaseServerClient }));
+
+const store = vi.hoisted(() => ({ get: vi.fn(), delete: vi.fn() }));
+vi.mock('next/headers', () => ({ cookies: async () => store }));
 
 import ForgotPassword from '../forgot-password/page';
 import ResetPassword from '../reset-password/page';
@@ -35,7 +46,7 @@ describe('password recovery request', () => {
     expect(auth.resetPasswordForEmail).toHaveBeenCalledWith(
       'user@example.test',
       {
-        redirectTo: `${window.location.origin}/auth/callback?next=/reset-password`,
+        redirectTo: `${window.location.origin}/auth/callback?next=%2Freset-password`,
       },
     );
     expect(screen.getByRole('status').textContent).toMatch(
@@ -47,7 +58,7 @@ describe('password recovery request', () => {
 describe('password recovery completion', () => {
   it('does not update a password when the recovery session has expired', async () => {
     const user = userEvent.setup();
-    auth.getSession.mockResolvedValueOnce({ data: { session: null } });
+    store.get.mockReturnValueOnce(undefined);
     render(<ResetPassword />);
 
     await user.type(
@@ -68,8 +79,9 @@ describe('password recovery completion', () => {
 
   it('updates the password only after an active recovery session is present', async () => {
     const user = userEvent.setup();
-    auth.getSession.mockResolvedValueOnce({
-      data: { session: { access_token: 'synthetic' } },
+    store.get.mockReturnValueOnce({ value: 'reviewed-code' });
+    auth.exchangeCodeForSession.mockResolvedValueOnce({
+      data: { session: { access_token: 'synthetic' }, redirectType: 'recovery' },
     });
     auth.updateUser.mockResolvedValueOnce({ error: null });
     render(<ResetPassword />);
@@ -89,6 +101,9 @@ describe('password recovery completion', () => {
         password: 'NewPassword123!',
       }),
     );
+    expect(store.delete).toHaveBeenCalledWith('thinkframe-recovery-code');
+    expect(auth.exchangeCodeForSession).toHaveBeenCalledWith('reviewed-code');
+    expect(auth.signOut).toHaveBeenCalledWith({ scope: 'local' });
     expect(screen.getByRole('status').textContent).toMatch(
       /password changed successfully/i,
     );
@@ -111,6 +126,6 @@ describe('password recovery completion', () => {
     expect(screen.getByRole('alert').textContent).toMatch(
       /passwords do not match/i,
     );
-    expect(createSupabaseBrowserClient).not.toHaveBeenCalled();
+    expect(createSupabaseServerClient).not.toHaveBeenCalled();
   });
 });

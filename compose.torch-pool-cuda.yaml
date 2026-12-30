@@ -1,0 +1,28 @@
+# Apply after compose.torch-pool.yaml for one approved NVIDIA device.
+x-device: &device
+  THINKFRAME_LOCAL_DEVICE: cuda
+  THINKFRAME_GPU_UUID: ${THINKFRAME_GPU_UUID:?}
+services:
+  core:
+    environment: *device
+  local-ai-worker:
+    environment: *device
+  local-model:
+    build:
+      args:
+        TORCH_VARIANT: cu128
+    environment:
+      THINKFRAME_REGISTRY_DEVICE: cuda
+      THINKFRAME_TORCH_DEVICE: cuda
+      THINKFRAME_GPU_UUID: ${THINKFRAME_GPU_UUID:?}
+      THINKFRAME_GPU_LOCK_FILE: /run/thinkframe/gpu.lock
+      THINKFRAME_TORCH_GPU_MEMORY_MIB: ${THINKFRAME_TORCH_GPU_MEMORY_MIB:?}
+    volumes:
+      - ${THINKFRAME_GPU_LOCK_FILE:?}:/run/thinkframe/gpu.lock:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${THINKFRAME_GPU_UUID:?}"]
+              capabilities: [gpu]
