@@ -19,7 +19,7 @@ from objective_assessment import EXTRACTION_KINDS, extraction_domains, followup_
 from objective_candidates import candidate_scope, read_candidates, review_candidates, turn_choices
 from objective_planning import (
     assigned_evidence_fits, conditional_evidence_safe, evidence_targets, finalize_direct_route,
-    propose_intake, retained_compaction, summary_revision, media_overlap_notes,
+    propose_intake, retained_compaction, summary_revision, media_overlap_notes, specialist_waves,
 )
 from objective_usage import attach_usage
 from objective_tools import PermitTool, PublishToolResult, QueueTools, ReviewTools, SaveRemaining, SaveToolResult, StopTools, tool_controls
@@ -1244,6 +1244,19 @@ def review_notes(plan):
     complexity = plan.get("complexity") or {}
     if "dependency_depth" in complexity:
         notes.append(f"Dependency depth {complexity['dependency_depth']} · {complexity.get('source_count', 0)} source references")
+    if plan.get("local_graph") and plan.get("local_policy"):
+        from local_agent import LocalGraph
+        try:
+            graph = LocalGraph.model_validate(plan["local_graph"])
+            waves = list(specialist_waves(graph))
+            limit = plan["local_policy"]["parallelism"]
+            notes.append(f"Local team · up to {limit} simultaneous specialists · "
+                         f"{plan['local_policy']['support_tokens']} shared support tokens. "
+                         "Capacity is checked again at launch.")
+            for index, wave in enumerate(waves, 1):
+                notes.append(f"Dependency level {index} · {', '.join(wave)}")
+        except ValueError:
+            notes.append("Local dependency schedule unavailable for this revision.")
     for worker in (plan.get("local_graph") or {}).get("tasks", []):
         covers = [task["id"] for task in plan["tasks"] if task.get("assignment") == worker["id"]]
         notes.append(f"{worker['id']} · {worker['role']} · {', '.join(covers) or worker['objective']}")

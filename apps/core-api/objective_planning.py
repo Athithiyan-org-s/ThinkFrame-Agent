@@ -381,6 +381,18 @@ def output_ceiling(plan, intake: "Intake") -> int:
     return max(1, min(256, cap // 2))
 
 
+def specialist_waves(graph):
+    """Use the executor's dependency rules to project readiness before claims."""
+    plan = graph.graph()
+    done = frozenset()
+    while len(done) < len(graph.tasks):
+        ready = plan.ready(completed=done, running=frozenset(), concurrency=len(graph.tasks))
+        if not ready:
+            raise ValueError("Specialist dependencies cannot be satisfied")
+        yield [task.task_id for task in ready]
+        done = done.union(task.task_id for task in ready)
+
+
 def local_team(plan, intake: "Intake", maximum):
     """Fit compatible obligations into the fewest supported worker assignments."""
     requirements = plan["requirements"]
@@ -429,8 +441,10 @@ def local_team(plan, intake: "Intake", maximum):
         plan["complexity"].update(specialist_calls=len(tasks),
                                   parallel_roots=sum(not task.after for task in tasks),
                                   coordination_steps=len(tasks))
-        return LocalGraph(tasks=tasks), AgentPolicy(
-            roles=sorted({task.role for task in tasks}), support_tokens=support, parallelism=2,
+        graph = LocalGraph(tasks=tasks)
+        return graph, AgentPolicy(
+            roles=sorted({task.role for task in tasks}), support_tokens=support,
+            parallelism=min(2,max(len(wave) for wave in specialist_waves(graph))),
         )
     return None, None
 
@@ -1719,8 +1733,15 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
                     "groups": groups, "omitted": [], "alternatives": ["sequential_review", "intermediate_synthesis"]}
     eligible = [item for item in routes if item["state"] == "eligible"]
     parallel_capacity = max((item.get("slots") or 0 for item in eligible), default=0)
-    if policy and (parallel_capacity < 2 or plan["complexity"]["parallel_roots"] < 2):
-        policy = policy.model_copy(update={"parallelism": 1})
+    if policy:
+        # A single coordinator can unlock several independent successors.
+        # Never advertise a route that launch would reject for this policy.
+        concurrency = min(policy.parallelism, max(1, parallel_capacity))
+        policy = policy.model_copy(update={"parallelism": concurrency})
+        for item in eligible:
+            if (item.get("slots") or 0) < concurrency:
+                item.update(state="blocked",reason="Insufficient free slots for the reviewed team")
+        eligible = [item for item in eligible if item["state"] == "eligible"]
     plan["complexity"].update(available_routes=len(eligible), observed_max_slots=parallel_capacity,
                               input_bytes=len(measured_prompt.encode()), seconds_remaining=seconds)
     for task in plan["tasks"]:
