@@ -2061,3 +2061,5 @@ Phase 16 · In Progress — page-local drafts survive switching, branching and r
 Phase 07 · In Progress — explicit model IDs must match the active endpoint, while implicit local routing records its resolved model. Owner validation pending.
 
 Phase 06 · In Progress — correct the discovery guard to inspect each tariff key before price lookup. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — paged flag history and privileged state restoration preserve other settings, check the current version and record provenance. Owner validation pending.

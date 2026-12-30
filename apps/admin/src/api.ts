@@ -269,6 +269,9 @@ export const adminApi = {
     ),
   features: (base: string, token: string) =>
     request<{ features: Array<Record<string, unknown>> }>(base, token, '/v1/admin/features'),
+  featureHistory:(base:string,token:string,id:string,before:number)=>
+    request<{versions:{version:number;enabled:boolean;created_at:string}[];more:boolean}>(
+      base,token,'/v1/admin/features/'+encodeURIComponent(id)+'/history?before='+before),
   upsertFeature: (
     base: string,
     token: string,
@@ -279,6 +282,7 @@ export const adminApi = {
       role_key: string;
       expected_version: number;
       config_key: string;
+      restore_version?:number;
       config_value: Record<string, unknown>;
       enabled: boolean;
     },

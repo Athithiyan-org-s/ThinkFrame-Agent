@@ -1,5 +1,5 @@
 import { ProviderLimits } from './ProviderLimits';
-import { WorkloadControls } from './WorkloadControls';
+import { FeatureHistory, WorkloadControls } from './WorkloadControls';
 import { Usage } from './Usage';
 import { Records } from './Records';
 import { Catalog } from './Catalog';
@@ -566,7 +566,9 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
               <h2>Workload admission</h2>
               {caps.permissions.includes('features.manage') && <WorkloadControls base={apiBase} token={token}
                 rows={rows} refresh={loadActiveTab}/>}
-              <Records key={tab} rows={rows} loading={loading}/>
+              <Records key={tab} rows={rows} loading={loading} action={row=>
+                <FeatureHistory key={String(row.id)+'-'+row.version} row={row} base={apiBase} token={token}
+                  manage={caps.permissions.includes('features.manage')} refresh={loadActiveTab}/>}/>
             </section>
           )}
 

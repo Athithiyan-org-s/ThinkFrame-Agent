@@ -90,3 +90,53 @@ export function WorkloadControls({base,token,rows,refresh}:{
     {error&&<p role="alert">{error}</p>}
   </>;
 }
+
+type PriorState={version:number;enabled:boolean;created_at:string};
+
+export function FeatureHistory({base,token,row,manage,refresh}:{
+  base:string;token:string;row:Record<string,unknown>;manage:boolean;refresh:()=>Promise<void>;
+}){
+  const [versions,setVersions]=useState<PriorState[]>([]);
+  const [more,setMore]=useState(true);
+  const [pending,setPending]=useState(false);
+  const [error,setError]=useState('');
+  const version=Number(row.version);
+  async function load(){
+    if(pending)return;
+    setPending(true);setError('');
+    try{
+      const result=await adminApi.featureHistory(base,token,String(row.id),versions.at(-1)?.version??version);
+      setVersions(old=>old.concat(result.versions));
+      setMore(result.more);
+    }catch{setError('History unavailable. Try again.');}
+    finally{setPending(false);}
+  }
+  async function restore(state:PriorState){
+    const scope=[row.scope_type,row.scope_id,row.client_type,row.role_key].join(' · ');
+    if(pending||!window.confirm('Restore '+row.config_key+' to '+(state.enabled?'enabled':'disabled')+
+      ' from version '+state.version+' for '+scope+'? Other configuration stays unchanged.'))return;
+    setError('');setPending(true);
+    try{
+      const result=await adminApi.upsertFeature(base,token,{
+        scope_type:String(row.scope_type),scope_id:String(row.scope_id),client_type:String(row.client_type),
+        role_key:String(row.role_key),config_key:String(row.config_key),config_value:{enabled:state.enabled},
+        enabled:state.enabled,expected_version:version,restore_version:state.version,
+      });
+      if(result.feature.id!==row.id||result.feature.version!==version+1||result.feature.enabled!==state.enabled)throw Error();
+      await refresh();
+    }catch(e){setError(e instanceof AdminApiError?e.message:'Restore unconfirmed. Refresh before retrying.');}
+    finally{setPending(false);}
+  }
+  if(version===1)return <>Initial version</>;
+  return <details>
+    <summary>Prior states</summary>
+    {versions.map(state=><p key={state.version}>
+      v{state.version} · {state.enabled?'Enabled':'Disabled'} · {new Date(state.created_at).toLocaleString()}
+      {manage&&state.enabled!==row.enabled&&<button disabled={pending} onClick={()=>void restore(state)}>Restore state</button>}
+    </p>)}
+    {more&&<button disabled={pending} onClick={()=>void load()}>{versions.length?'Older states':'Load history'}</button>}
+    {!more&&!versions.length&&<p>No earlier states retained.</p>}
+    {pending&&<span role="status">Updating…</span>}
+    {error&&<p role="alert">{error}</p>}
+  </details>;
+}

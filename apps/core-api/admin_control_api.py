@@ -521,6 +521,7 @@ class RoleAssignRequest(BaseModel):
 
 
 class FeatureConfigRequest(BaseModel):
+    restore_version: int | None = Field(default=None,strict=True,ge=1,le=2147483646)
     expected_version: int = Field(strict=True, ge=0, le=2147483646)
     scope_type: str = Field(default="global", pattern="^(global|organization|workspace|user|client|role)$")
     scope_id: str = "global"
@@ -1442,6 +1443,25 @@ def install_admin_routes(app: FastAPI, identity) -> None:
             await conn.close()
         return {"features": [dict(r) for r in rows]}
 
+    @router.get("/features/{feature_id}/history")
+    async def feature_history(feature_id: UUID, before: int = Query(2147483648,ge=1,le=2147483648),
+                              actor: UUID = Depends(identity)):
+        await _require_admin(actor, "features.read")
+        conn = await _db_conn()
+        try:
+            rows = await conn.fetch("""
+                select (metadata->>'version')::bigint as version,
+                       (metadata->>'enabled')::boolean as enabled,created_at
+                  from public.audit_events
+                 where workspace_id is null and event_type='admin.feature_updated'
+                   and metadata->>'id'=$1 and jsonb_typeof(metadata->'enabled')='boolean'
+                   and (metadata->>'version')::bigint < $2
+                 order by version desc limit 51
+            """,str(feature_id),before)
+            return {"versions":[dict(r) for r in rows[:50]],"more":len(rows)>50}
+        finally:
+            await conn.close()
+
     @router.put("/features")
     async def upsert_feature(body: FeatureConfigRequest, actor: UUID = Depends(identity)):
         caller = await _require_admin(actor, "features.manage")
@@ -1456,6 +1476,18 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         try:
             async with conn.transaction():
                 key = (body.scope_type, body.scope_id, body.client_type, body.role_key, body.config_key)
+                if body.restore_version is not None:
+                    if body.restore_version >= body.expected_version or not await conn.fetchval("""
+                        select 1 from private.admin_feature_configs f join public.audit_events e
+                          on e.metadata->>'id'=f.id::text and e.workspace_id is null
+                         and e.event_type='admin.feature_updated'
+                        where f.scope_type=$1 and f.scope_id=$2 and f.client_type=$3
+                          and f.role_key=$4 and f.config_key=$5 and f.enabled<>$6
+                          and e.metadata->'enabled'=to_jsonb($6::boolean)
+                          and e.metadata->'version'=to_jsonb($7::integer)
+                    """, *key,body.enabled,body.restore_version):
+                        raise HTTPException(409,"Prior feature state unavailable. Refresh before restoring.")
+                    body.config_value = {"enabled":body.enabled}
                 if body.expected_version == 0:
                     row = await conn.fetchrow("""
                         insert into private.admin_feature_configs
@@ -1479,7 +1511,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                     """insert into public.audit_events(actor_user_id,event_type,metadata)
                        values ($1,'admin.feature_updated',$2::jsonb)""",
                     caller.user_id, json.dumps({"id": str(row["id"]), "version": row["version"],
-                                               "enabled": body.enabled}),
+                                               "enabled": body.enabled, "restored_from":body.restore_version}),
                 )
         finally:
             await conn.close()
