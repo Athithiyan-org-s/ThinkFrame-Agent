@@ -1,3 +1,4 @@
+import {conversationCopies} from "./conversation-copies";
 import {personalProviders} from "./provider-preferences";
 import {privateMedia} from "./private-media";
 import {mediaRender} from "./media-render";
@@ -1999,6 +2000,7 @@ function render(){
     case "Hosted chat":hostedChat();break;
     case "Local chat":{
       const prompt=field("Private message","",true),parent=field("Optional previous message ID");
+      mountCopies(prompt);
       button(page,"Send locally",async()=>runs([await call("local",{
         operation:"submit",mode:"chat",id:uuid(),prompt:prompt.value,parent_id:parent.value.trim()||undefined,
       })],"local"));
@@ -2555,7 +2557,21 @@ async function hosted(root:string,change:Row={operation:"objective_read"}){
   }
 }
 
+function mountCopies(prompt?:HTMLInputElement|HTMLTextAreaElement){
+  const workspace=space.value,user=actor;
+  const container=document.createElement("section");
+  page.append(container);
+  return conversationCopies(container,workspace,user,async(resource,payload)=>{
+    const active=()=>container.isConnected&&space.value===workspace&&actor===user;
+    if(!active())throw Error();
+    const result=await call(resource,payload);
+    if(!active())throw Error();
+    return result;
+  },button,download,prompt);
+}
+
 function hostedChat(){
+  const exportsFor=mountCopies();
   const contextBox=document.createElement("section");page.append(contextBox);
   const reviewedWorkspace=space.value,reviewedActor=actor;
   workspaceGeminiContext(contextBox,reviewedWorkspace,reviewedActor,payload=>call("gemini",payload),
@@ -2571,6 +2587,7 @@ function hostedChat(){
       const panel=card((row.pinned?"Pinned · ":"")+(row.title||row.preview));
       text(panel,row.turn_count+" saved · "+row.state);
       button(panel,"Open thread",()=>threadPage(row.id,0));
+      exportsFor(panel,row);
       if(row.objective)button(panel,"Open objective",()=>hosted(row.id));
       const name=document.createElement("input");
       name.maxLength=100;name.value=row.title??"";

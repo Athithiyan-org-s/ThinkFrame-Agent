@@ -404,6 +404,49 @@ pub(crate) async fn desktop_request(window:WebviewWindow,state:State<'_,DesktopS
         }
         return Ok(json!({"workspace_id":w,"actor_id":actor,"connection":result}));
     }
+    if resource=="chatCopies" {
+        use base64::{Engine,engine::general_purpose::STANDARD};
+        let action=payload["action"].as_str().ok_or(INVALID)?;
+        let expected:&[&str]=match action {
+            "list"=>&["action"],
+            "read"=>&["action","id"],
+            "delete"=>&["action","id","confirm"],
+            "save"=>&["action","id","confirm","ciphertext"],
+            _=>return Err(INVALID.into())
+        };
+        if !audit_fields(&payload,expected) ||
+            (action!="list" && !payload["id"].as_str().is_some_and(uuid)) ||
+            (matches!(action,"save"|"delete") && payload["confirm"]!=true) {
+            return Err(INVALID.into());
+        }
+        let archive_size=|value:&Value|->Option<usize>{
+            let data=value.as_str().filter(|s|s.len()<=1398104)?;
+            let bytes=STANDARD.decode(data).ok()?;
+            ((80..=1048576).contains(&bytes.len()) &&
+                bytes.starts_with(b"ThinkFrame private conversation v1\n")).then_some(bytes.len())
+        };
+        let size=archive_size(&payload["ciphertext"]);
+        if action=="save" && size.is_none(){return Err(INVALID.into());}
+        let mut body=payload.clone();
+        body["actor_id"]=json!(actor);
+        body["workspace_id"]=json!(w);
+        let request=service.http.post(format!("{}/v1/chat/copies",service.api)).bearer_auth(token).json(&body);
+        let result=read(request,if action=="read"{1408000}else{8192}).await?;
+        let entries=result["copies"].as_array().ok_or(UNAVAILABLE)?;
+        let mut ids=std::collections::HashSet::new();
+        if result["actor_id"]!=actor || result["workspace_id"]!=w || result["action"]!=action ||
+            result["id"]!=payload["id"] || !result["enabled"].is_boolean() || entries.len()>20 ||
+            !entries.iter().all(|r|r["id"].as_str().is_some_and(|id|uuid(id)&&ids.insert(id)) &&
+                r["bytes"].as_u64().is_some_and(|n|(80..=1048576).contains(&n)) && r["created_at"].is_string()) {
+            return Err(UNAVAILABLE.into());
+        }
+        let item=entries.iter().find(|row|row["id"]==payload["id"]).and_then(|v|v["bytes"].as_u64());
+        if (action=="delete" && item.is_some()) ||
+            (action=="save" && item!=size.map(|v|v as u64)) ||
+            (action=="read" && (item.is_none() || item!=archive_size(&result["ciphertext"]).map(|v|v as u64))) ||
+            (action!="read" && !result["ciphertext"].is_null()) {return Err(UNAVAILABLE.into());}
+        return Ok(result);
+    }
     if resource=="personalProviders" {
         if payload.to_string().len()>65536 {return Err(INVALID.into());}
         let action=payload.as_object_mut().ok_or(INVALID)?.remove("action").ok_or(INVALID)?;

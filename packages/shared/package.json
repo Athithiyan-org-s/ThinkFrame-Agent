@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./conversation-file": "./src/conversation-file.ts"
   },
   "scripts": {
     "lint": "eslint src",
