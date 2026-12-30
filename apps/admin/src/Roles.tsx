@@ -7,6 +7,7 @@ type Assignment = {
   workspace: string | null;
   organization: string | null;
   suspended: boolean;
+  updated_at:string;
 };
 
 export function Roles({ base, token, capabilities, users, refresh }: {
@@ -67,17 +68,21 @@ export function Roles({ base, token, capabilities, users, refresh }: {
         const grants: Assignment[] = Array.isArray(u.assignments) ? u.assignments : [];
         const suspend = grants.some(g => !g.suspended);
         return <tr key={id}>
-          <td>{String(u.display_name || u.email || 'Account')}{own && ' · You'}<br/><small>{id}</small></td>
+          <td>{String(u.display_name || u.email || 'Account')}{own && ' · You'}<br/><small>{id}</small><br/>
+            {u.eligible===true?'Confirmed and active':u.banned_until&&Date.parse(String(u.banned_until))>Date.now()?
+              'Sign-in suspended until '+new Date(String(u.banned_until)).toLocaleString():'Ineligible for administration'}
+          </td>
           <td>{!grants.length && 'No grants'}{grants.map(g => <p key={g.id}>
             {g.role} · {g.workspace || g.organization || 'Platform'} {g.suspended && '· Suspended '}
             {delegate && !own && <button type="button" disabled={saving} onClick={() => {
               if (window.confirm('Revoke this ' + g.role + ' assignment?')) void change(() => adminApi.revokeRole(base, token, g.id));
             }}>Revoke</button>}
           </p>)}</td>
-          <td>{delegate && !own && <button type="button" disabled={saving} onClick={() => setTarget(id)}>Select</button>}
-          {manage && !own && grants.length > 0 && <button type="button" disabled={saving} onClick={() => {
+          <td>{delegate && !own && u.eligible===true && <button type="button" disabled={saving} onClick={() => setTarget(id)}>Select</button>}
+          {manage && !own && grants.length > 0 && <button type="button" disabled={saving||(!suspend&&u.eligible!==true)} onClick={() => {
             const reason = window.prompt((suspend ? 'Suspend' : 'Restore') + ' all administrative grants. Enter the audit reason.');
-            if (reason?.trim()) void change(() => adminApi.suspendUser(base, token, id, suspend, reason.trim()));
+            if (reason?.trim()) void change(() => adminApi.suspendUser(base, token, id, suspend, reason.trim(),
+              Object.fromEntries(grants.map(grant=>[grant.id,grant.updated_at]))));
           }}>{suspend ? 'Suspend grants' : 'Restore grants'}</button>}</td>
         </tr>;
       })}</tbody>

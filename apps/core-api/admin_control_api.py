@@ -145,7 +145,8 @@ async def _guard_role_change(conn, actor, target, permission, role=None):
         join private.admin_roles r using (role_key)
         join private.admin_role_permissions rp using (role_key)
         where a.user_id=$1 and a.organization_id is null and a.workspace_id is null
-          and a.revoked_at is null and a.suspended_at is null for share of a
+          and private.admin_account_active(a.user_id)
+          and a.revoked_at is null and a.suspended_at is null for share of a,r,rp
     """, actor)
     permissions = {g["permission_key"] for g in grants}
     if permission not in permissions:
@@ -153,7 +154,7 @@ async def _guard_role_change(conn, actor, target, permission, role=None):
     owner = any(g["role_key"] == "owner" for g in grants)
     rank = max(g["rank"] for g in grants)
     targets = await conn.fetch("""
-        select r.rank, a.suspended_at from private.admin_role_assignments a
+        select a.id,a.updated_at,r.rank,a.suspended_at from private.admin_role_assignments a
         join private.admin_roles r using (role_key)
         where user_id=$1 and revoked_at is null for update of a
     """, target)
@@ -162,7 +163,7 @@ async def _guard_role_change(conn, actor, target, permission, role=None):
     if role is None:
         if not targets:
             raise HTTPException(404, "No administrative assignments")
-        return
+        return targets
     if any(t["suspended_at"] is not None for t in targets):
         raise HTTPException(409, "Resolve suspended assignments before granting roles")
     requested = await conn.fetch("""
@@ -508,7 +509,8 @@ def _page(name,rows,limit):
     } if more else None}
 
 
-class UserSuspendRequest(BaseModel):
+class UserSuspendRequest(BaseModel, extra="forbid"):
+    expected_assignments: dict[UUID, datetime] = Field(min_length=1, max_length=1024)
     suspended: StrictBool
     reason: str = Field(min_length=1, max_length=256)
 
@@ -1068,11 +1070,12 @@ def install_admin_routes(app: FastAPI, identity) -> None:
             rows = await conn.fetch(
                 """
                 select u.id, u.email, u.created_at, u.banned_until, p.display_name,
+                       private.admin_account_active(u.id) as eligible,
                        coalesce(array_agg(distinct a.role_key) filter (where a.id is not null and a.revoked_at is null and
                            a.suspended_at is null), '{}') as admin_roles,
                        coalesce(jsonb_agg(jsonb_build_object('id',a.id,'role',a.role_key,
                             'organization',a.organization_id,'workspace',a.workspace_id,
-                            'suspended',a.suspended_at is not null) order by a.created_at)
+                            'suspended',a.suspended_at is not null,'updated_at',a.updated_at) order by a.created_at)
                             filter (where a.id is not null and a.revoked_at is null),'[]'::jsonb) as assignments
                 from auth.users u
                 left join public.profiles p on p.user_id = u.id
@@ -1095,16 +1098,29 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         conn = await _db_conn()
         try:
             async with conn.transaction():
-                await _guard_role_change(conn, actor, user_id, "users.manage")
-                await conn.execute(
-                    "update private.admin_role_assignments set updated_at=now(), suspended_at = case when $2 then now() else null end where user_id = $1 and revoked_at is null",
-                    user_id,
-                    body.suspended,
-                )
+                grants = await _guard_role_change(conn, actor, user_id, "users.manage")
+                if not body.reason.strip():
+                    raise HTTPException(422,"An audit reason is required")
+                if body.expected_assignments != {g["id"]:g["updated_at"] for g in grants}:
+                    raise HTTPException(409,"Assignments changed. Review the current grants.")
+                if not body.suspended and not await conn.fetchval(
+                    "select private.admin_account_active($1)",user_id
+                ):
+                    raise HTTPException(409,"Only active confirmed accounts may resume administration")
+                changed = await conn.fetch("""
+                    update private.admin_role_assignments set updated_at=clock_timestamp(),
+                        suspended_at=case when $2 then clock_timestamp() else null end
+                    where user_id=$1 and revoked_at is null and (suspended_at is null)=$2
+                    returning id
+                """,user_id,body.suspended)
+                if not changed:
+                    raise HTTPException(409,"Grant state already changed. Refresh before retrying.")
                 await conn.execute(
                     "insert into public.audit_events (actor_user_id, event_type, metadata) values ($1, 'admin.user_suspension_changed', $2::jsonb)",
                     caller.user_id,
-                    json.dumps({"target_user_id": str(user_id), "suspended": body.suspended, "reason": redact_secrets(body.reason[:256])}),
+                    json.dumps({"target_user_id": str(user_id), "suspended": body.suspended,
+                                "assignments":[str(g["id"]) for g in changed],
+                                "reason": redact_secrets(body.reason.strip())}),
                 )
         except asyncpg.PostgresError as exc:
             raise HTTPException(409, "Administrative change denied") from None

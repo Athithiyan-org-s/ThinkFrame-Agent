@@ -3570,3 +3570,5 @@ Phase 19 · In Progress — iOS validates copy receipts, encrypts settled export
 Phase 16 · In Progress — Python Web verifies encrypted archive scope locally before upload and provides authenticated download and deletion. Navigation exposes existing projects, library, team and objectives. Owner validation pending.
 
 Phase 20 · In Progress — Tauri exports settled conversations, validates scoped copy receipts, opens device and workspace archives and accepts selected references into local drafts. Owner validation pending.
+
+Phase 20 · In Progress — stale grant sets fail closed, restoration requires an active confirmed target and audit records identify changed grants. Owner validation pending.

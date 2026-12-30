@@ -176,12 +176,12 @@ export const adminApi = {
     }>(base, token, '/v1/admin/overview'),
   users: (base:string,token:string,filter:Search) =>
     directory<{users:Array<Record<string,unknown>>}>(base,token,'users',filter),
-  suspendUser: (base: string, token: string, userId: string, suspended: boolean, reason: string) =>
+  suspendUser: (base: string, token: string, userId: string, suspended: boolean, reason: string, expected_assignments:Record<string,string>) =>
     request<{ user_id: string; suspended: boolean }>(
       base,
       token,
       `/v1/admin/users/${encodeURIComponent(userId)}/suspend`,
-      { method: 'POST', body: JSON.stringify({ suspended, reason }) },
+      { method: 'POST', body: JSON.stringify({ suspended, reason, expected_assignments }) },
     ),
   revokeRole: (base: string, token: string, id: string) =>
     request<{revoked: boolean}>(base, token, '/v1/admin/roles/' + encodeURIComponent(id), {method: 'DELETE'}),
