@@ -15,6 +15,7 @@ function jobEvidence(parent:HTMLElement,job:Row){
   text(parent,'Created '+job.created_at+' · Deadline '+job.deadline+' · Retained until '+job.retained_until);
   text(parent,`Attempt ${job.attempt} · Worker fence ${job.fence} · Dispatch fence ${job.dispatch_fence??'not dispatched'} · Cancellation ${job.cancel_requested?'requested':'not requested'}`);
   if(job.error_code)text(parent,'Reported error '+job.error_code);
+  if(job.platform_review)text(parent,'Platform review · '+job.platform_review.replaceAll('_',' '));
   text(parent,job.release_unconfirmed?'Process release unconfirmed: occupied capacity and unresolved holds remain.':'No unconfirmed process release reported.');
   text(parent,'Erasure '+(job.erased_at?'completed at '+job.erased_at:job.erase_requested_at?'requested at '+job.erase_requested_at+'; physical cleanup pending':'not requested'));
   const receipt=job.receipt;

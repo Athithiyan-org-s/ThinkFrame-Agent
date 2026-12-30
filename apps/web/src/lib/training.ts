@@ -58,6 +58,7 @@ const interval = z.object({
   outcome: z.enum(['interrupted', 'succeeded', 'failed', 'cancelled', 'reconciliation_required']).nullable(), reserved_time_ms: safe.nullable(),
 }).strict();
 export const trainingJob = z.object({
+  platform_review:z.enum(['awaiting_review','approved','paused','expired','dispatched','closed']).optional(),
   id, workspace_id: id, actor_id: id, state: z.enum(['queued', 'running', 'succeeded', 'failed', 'cancelled', 'reconciliation_required']),
   attempt: z.number().int().min(0).max(2), fence: safe, dispatch_fence: fence.nullable(), created_at: timestamp, deadline: timestamp,
   cancel_requested: z.boolean(), error_code: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/).nullable(),

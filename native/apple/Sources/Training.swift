@@ -167,6 +167,7 @@ private struct TrainingJobView:View {
         Text("Attempt \(job.attempt) · Worker fence \(job.fence) · Dispatch fence "+(job.dispatch_fence.map(String.init) ?? "not dispatched"))
         Text("Cancellation "+(job.cancel_requested ? "requested":"not requested"))
         if let error=job.error_code {Text("Reported error "+error)}
+        if let review=job.platform_review {Text("Platform review · "+review.rawValue.replacingOccurrences(of:"_",with:" "))}
         Text(job.release_unconfirmed ? "Process release unconfirmed: occupied capacity and unresolved holds remain." : "No unconfirmed process release reported.")
         Text("Erasure "+(job.erased_at.map{"completed at "+$0} ?? job.erase_requested_at.map{"requested at "+$0+"; physical cleanup pending"} ?? "not requested"))
         Text("Profile SHA-256 "+job.profile_sha256+" · Registry SHA-256 "+job.registry_sha256).font(.caption).textSelection(.enabled)

@@ -126,6 +126,8 @@ struct TrainingJob:Codable,Identifiable {
     let receipt_digest:String?
     let retained_until:String
     let erase_requested_at,erased_at:String?
+    enum Review:String,Decodable {case awaiting_review,approved,paused,expired,dispatched,closed}
+    let platform_review:Review?
     let release_unconfirmed,activated:Bool
     let compute_intervals:[Interval]
 }

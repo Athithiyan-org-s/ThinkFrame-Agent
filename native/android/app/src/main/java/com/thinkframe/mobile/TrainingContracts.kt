@@ -83,6 +83,7 @@ internal fun confirmedTraining(raw:String,workspace:String,actor:String,command:
         trainingScope(job,workspace,actor);trainingId(job.getString("id"))
         val state=job.getString("state");val fence=trainingInt(job,"fence",0,9007199254740991)
         val dispatch=if(job.isNull("dispatch_fence"))null else trainingInt(job,"dispatch_fence",1,9007199254740991)
+        if(job.has("platform_review"))require(job.getString("platform_review") in listOf("awaiting_review","approved","paused","expired","dispatched","closed"))
         val release=trainingBool(job,"release_unconfirmed");val profile=job.optJSONObject("profile");val receipt=job.optJSONObject("receipt")
         require(state in listOf("queued","running","succeeded","failed","cancelled","reconciliation_required")&&!trainingBool(job,"activated")&&
             (dispatch==null||dispatch==fence)&&(!release||dispatch!=null&&receipt==null)&&(state!="queued"||dispatch==null)&&

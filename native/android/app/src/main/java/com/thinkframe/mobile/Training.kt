@@ -165,6 +165,7 @@ private fun TrainingJobDetails(job:JSONObject){
     Text("Attempt ${job.getInt("attempt")} · Worker fence ${job.getLong("fence")} · Dispatch fence "+if(job.isNull("dispatch_fence"))"not dispatched"else job.getLong("dispatch_fence").toString())
     Text("Cancellation "+if(job.getBoolean("cancel_requested"))"requested"else"not requested")
     if(!job.isNull("error_code"))Text("Reported error "+job.getString("error_code"))
+    if(job.has("platform_review"))Text("Platform review · "+job.getString("platform_review").replace('_',' '))
     Text(if(job.getBoolean("release_unconfirmed"))"Process release unconfirmed: occupied capacity and unresolved holds remain."else"No unconfirmed process release reported.")
     Text("Erasure "+when{!job.isNull("erased_at")->"completed at "+job.getString("erased_at");!job.isNull("erase_requested_at")->"requested at "+job.getString("erase_requested_at")+"; physical cleanup pending";else->"not requested"})
     val receipt=job.optJSONObject("receipt")

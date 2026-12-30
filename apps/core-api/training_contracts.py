@@ -220,6 +220,7 @@ class TrainingJob(Record):
     retained_until: AwareDatetime
     erase_requested_at: AwareDatetime | None
     erased_at: AwareDatetime | None
+    platform_review: Literal["awaiting_review","approved","paused","expired","dispatched","closed"] | None = None
     release_unconfirmed: StrictBool
     activated: Literal[False]
     compute_intervals: list[TrainingInterval] = Field(max_length=2)

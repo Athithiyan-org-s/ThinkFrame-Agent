@@ -104,7 +104,9 @@ export default function TrainingWorkspace({ workspace, actor, canStart }: { work
       <p>The list contains up to 30 retained caller-owned jobs. Read an older known job by its exact ID.</p>
       {!report.jobs.length && <p>No retained training jobs were returned.</p>}
       {report.jobs.map((job) => <article key={job.id}>
-        <h4>{job.state.replaceAll('_', ' ')} · {job.id}</h4><Job job={job} />
+        <h4>{job.state.replaceAll('_', ' ')} · {job.id}</h4>
+        {job.platform_review && <p>Platform review · {job.platform_review.replaceAll('_',' ')}</p>}
+        <Job job={job} />
         <button type="button" disabled={busy} onClick={() => void read(job.id)}>Read current job</button>
         {['queued', 'running'].includes(job.state) && <button type="button" disabled={busy || !!recovery || job.cancel_requested} onClick={() => { setChange({ action: 'cancel', job }); setChangeConfirmed(false); setReview(undefined); }}>Review cancellation</button>}
         {!['queued', 'running'].includes(job.state) && job.erase_requested_at === null && <button type="button" disabled={busy || !!recovery} onClick={() => { setChange({ action: 'erase', job }); setChangeConfirmed(false); setReview(undefined); }}>Review private artifact erasure</button>}

@@ -117,6 +117,8 @@ def install_training_forms(app, *, invoke, access, ui, action, hidden, read_form
         for job in result["jobs"]:
             job_path = target + "/jobs/" + job["id"]
             content += "<article><h3>" + e(job["state"].replace("_", " ")) + " · " + e(job["id"]) + "</h3>" + link(job_path, "Read current durable job")
+            if job.get("platform_review"):
+                content += "<p>Platform review · " + e(job["platform_review"].replace("_"," ")) + "</p>"
             content += "<p>Attempt " + str(job["attempt"]) + " · Worker fence " + str(job["fence"]) + " · Dispatch fence " + e(job["dispatch_fence"] if job["dispatch_fence"] is not None else "not dispatched") + "</p>"
             content += "<p>Deadline " + e(job["deadline"]) + " · Retained until " + e(job["retained_until"]) + "</p>"
             content += "<p>Process release " + ("unconfirmed; process occupancy and resource holds remain" if job["release_unconfirmed"] else "has no unconfirmed release reported") + ".</p>"

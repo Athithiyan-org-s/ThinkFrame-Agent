@@ -44,6 +44,7 @@ export async function confirmedTraining(value:TrainingRow,workspace:string,actor
   }
   for(const job of value.jobs){
     if(!scoped(job)||!uuid(job.id)||!['queued','running','succeeded','failed','cancelled','reconciliation_required'].includes(job.state)||
+      job.platform_review!==undefined&&!['awaiting_review','approved','paused','expired','dispatched','closed'].includes(job.platform_review)||
       !integer(job.attempt,0,2)||!integer(job.fence)||!maybe(job.dispatch_fence,value=>integer(value,1)&&value===job.fence)||
       !timestamp(job.created_at)||!timestamp(job.deadline)||!timestamp(job.retained_until)||Date.parse(job.deadline)<Date.parse(job.created_at)||Date.parse(job.retained_until)<Date.parse(job.deadline)||
       typeof job.cancel_requested!=='boolean'||!maybe(job.error_code,value=>typeof value==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(value))||

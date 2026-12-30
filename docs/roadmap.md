@@ -2045,3 +2045,5 @@ Phase 20 · AAI-08 · In Progress — Chat and Compare preview the actual select
 Phase 20 · S2-05 · In Progress — Admin selects an allowed GPU UUID and offload layers, reads per-device telemetry, enforces GPU and model permissions, and isolates native process environments. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — Managed llama.cpp uses authenticated loopback, pinned catalog publication and actor checks. Loading alone no longer exposes a private model to users. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — Scoped training receipts distinguish waiting, approved, paused, expired, dispatched and closed requests without exposing administrator identities. Owner validation pending.
