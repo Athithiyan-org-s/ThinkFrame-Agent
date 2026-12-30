@@ -2095,3 +2095,5 @@ Phase 20 · S2-05 · In Progress — authenticated table summaries reuse bounded
 Phase 20 · S2-05 · In Progress — desktop private data analysis supports grouped statistics with scoped response validation. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — mobile private CSV summaries bind group names, measures and row counts. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — Admin admission and workspace CPU restrictions cover analysis paths across clients. Owner validation pending.

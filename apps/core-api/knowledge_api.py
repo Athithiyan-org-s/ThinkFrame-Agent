@@ -192,6 +192,8 @@ def install_knowledge_routes(app,credentials,authenticated_user,client):
                     from workspace_entitlements import require_execution_entitlement
                     await authorize_workspace(upstream, headers, body.workspace_id, actor)
                     await require_execution_entitlement(upstream, headers, body.workspace_id, actor, "knowledge")
+                    if body.kind == "xlsx_csv":
+                        await require_execution_entitlement(upstream, headers, body.workspace_id, actor, "cpu_compute")
                     text = await DocumentProcessor.extract_preview(body.kind, body.content, body.include_images)
                     if body.kind == "xlsx_csv":
                         from local_tasks import profile_csv

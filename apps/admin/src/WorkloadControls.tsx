@@ -9,6 +9,7 @@ const workloads = {
   model_training_enabled:'Training',
   tools_enabled:'Direct tools and approvals',sandbox_enabled:'Objective sandbox grants and dispatch',
   knowledge_enabled:'Knowledge context access',
+  cpu_compute_enabled:'CPU table analysis, workbook import and data workbook export',
   marketplace_publish_enabled:'Template publishing and sharing',marketplace_install_enabled:'Template installation and upgrades',
   github_profile_enabled:'GitHub connections and sync',knowledge_sharing_enabled:'Knowledge sharing approvals and execution',
   artifact_delivery_enabled:'External artifact approvals and delivery',

@@ -389,6 +389,7 @@ def install_local_routes(app, credentials, authenticated_user, client):
                 profile=None
                 if body.task is not None:
                     if body.task=="data":
+                        await require_execution_entitlement(upstream, headers, body.workspace_id, user_id, "cpu_compute")
                         try:
                             profile=profile_csv(body.data_csv)
                         except (ValueError,TypeError) as exc:

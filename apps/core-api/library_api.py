@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from artifact_dispatch import Delivery, Inbox, enabled as delivery_enabled
 from knowledge_context import authorize_workspace
+from workspace_entitlements import require_execution_entitlement
 from local_agent import AgentPolicy
 from local_tasks import DataProfile, profile_csv, GroupedTable, grouped_csv
 from local_run_contracts import local_database
@@ -428,6 +429,8 @@ async def export_document(upstream, headers, actor, body: ExportDocument, authen
     from studio_documents import render_artifact
 
     item = await current_export(upstream, headers, actor, body)
+    if body.format == "xlsx" and item.content.studio == "data":
+        await require_execution_entitlement(upstream, headers, body.workspace_id, actor, "cpu_compute")
     data = await asyncio.to_thread(render_artifact, item.title, item.content.text, item.content.studio, body.format)
     if await authenticated_user(upstream, headers) != actor:
         raise HTTPException(403, "Document access changed")
@@ -452,6 +455,7 @@ def install_library_routes(app, credentials, authenticated_user, client):
                 actor = await authenticated_user(upstream, headers)
                 await authorize_workspace(upstream, headers, body.workspace_id, actor)
                 if isinstance(body,(ProfileTable,GroupTable)):
+                    await require_execution_entitlement(upstream, headers, body.workspace_id, actor, "cpu_compute")
                     try:
                         if isinstance(body,GroupTable):
                             return grouped_csv(body.csv,body.group_by,body.measure)
