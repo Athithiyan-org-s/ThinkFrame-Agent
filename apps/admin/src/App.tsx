@@ -89,11 +89,15 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
   const [trainingEnabled,setTrainingEnabled]=useState(false);
   const [modelsScan, setModelsScan] = useState<LocalModelInspectResponse | null>(null);
   const [vramCheck, setVramCheck] = useState<LocalModelInspectResponse | null>(null);
+  const [gpuId,setGpuId]=useState('');
+  const [layers,setLayers]=useState('99');
+  const device=modelsScan?.devices?.find(g=>g.uuid===gpuId);
+  const gpuControl=caps?.permissions.includes('models.manage')&&caps.permissions.includes('gpu.manage');
   const [context,setContext]=useState('2048');
   const [threads,setThreads]=useState('');
   const [ram,setRam]=useState('0');
   const [reserve,setReserve]=useState('0');
-  const resources={context_length:Number(context),threads:threads?Number(threads):undefined,
+  const resources={gpu_uuid:gpuId||undefined,n_gpu_layers:Number(layers),context_length:Number(context),threads:threads?Number(threads):undefined,
     min_free_ram_mib:Number(ram),reserve_vram_mib:Number(reserve)};
   const [modelQuery,setModelQuery]=useState('');
   const [inferPrompt, setInferPrompt] = useState('Summarize ThinkFrame autonomous execution in one sentence.');
@@ -187,6 +191,8 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
         });
         if(stale())return;
         setModelsScan(scan);
+        setGpuId(previous=>scan.devices?.some(d=>d.uuid===previous)?previous:scan.devices?.[0]?.uuid??'');
+        setVramCheck(null);
       } else if (tab === 'usage') {
         const res = await adminApi.usage(apiBase, token);
         if(stale())return;
@@ -384,8 +390,8 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                     {hardware.ram.used_pct ?? '?'}% used)
                   </p>
                   {hardware.gpu.gpus.map((g) => (
-                    <p key={g.name}>
-                      GPU: {g.name} · {g.vram_free_mib} / {g.vram_total_mib} MiB free · {g.temperature_c}°C
+                    <p key={g.uuid}>
+                      GPU: {g.name} · {g.vram_free_mib} / {g.vram_total_mib} MiB free · {g.temperature_c==null?'Temperature unavailable':g.temperature_c+'°C'} · {g.utilization_pct==null?'Utilization unavailable':g.utilization_pct+'% utilization'}
                     </p>
                   ))}
                   <p>
@@ -415,11 +421,17 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
           {caps && tab === 'models' && modelsScan && (
             <section className="card">
               <h2>Approved GGUF models</h2>
-              <p>{modelsScan.gpu_available ? modelsScan.vram_available_mib+' MiB VRAM free' : 'GPU unavailable. Loading and GPU inference are disabled.'}</p>
+              <p>{device ? device.vram_free_mib+' MiB VRAM free on selected device' : modelsScan.gpu_restricted?'CUDA visibility restricts device selection. A full allowed GPU UUID is required.': 'GPU unavailable. Loading and GPU inference are disabled.'}</p>
               <p>Managed server · {modelsScan.loaded_filename ?? 'No model loaded'}</p>
               <form onSubmit={event=>event.preventDefault()}>
                 <fieldset className="resource-inputs" disabled={loading} onChange={()=>setVramCheck(null)}>
                   <legend>Resource checks for the next request</legend>
+                  <label>CUDA device<select value={gpuId} disabled={!modelsScan.gpu_available}
+                    onChange={e=>setGpuId(e.target.value)}>
+                    {!modelsScan.gpu_available&&<option value="">Unavailable</option>}
+                    {modelsScan.devices?.map(g=><option key={g.uuid} value={g.uuid}>{g.name} · {g.uuid.slice(-8)}</option>)}
+                  </select></label>
+                  <label>GPU layers<input type="number" required min={1} max={200} value={layers} onChange={e=>setLayers(e.target.value)}/></label>
                   <label>Context tokens<input type="number" required min={512} max={8192} value={context} onChange={e=>setContext(e.target.value)}/></label>
                   <label>CPU threads<input type="number" min={1} max={Math.min(256,modelsScan.cpu_slots??256)} placeholder="Automatic" value={threads} onChange={e=>setThreads(e.target.value)}/></label>
                   <label>Minimum free RAM (MiB)<input type="number" required min={0} max={1048576} value={ram} onChange={e=>setRam(e.target.value)}/></label>
@@ -428,7 +440,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                 <p>Memory thresholds apply at admission. Actual allocation varies by model and context.</p>
                 <div className="record-controls">
                   <input type="search" placeholder="Filter models" aria-label="Filter models" value={modelQuery} onChange={e=>setModelQuery(e.target.value)}/>
-                  {caps.permissions.includes("models.manage") && <button type="button" disabled={loading||!modelsScan.loaded_filename}
+                  {gpuControl && <button type="button" disabled={loading||!modelsScan.loaded_filename}
                     onClick={async()=>{
                       if(!window.confirm('Stop the managed model server? Active requests may be interrupted.'))return;
                       setLoading(true);setError(null);
@@ -441,7 +453,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                     }}>Unload managed model</button>}
                 </div>
                 {!modelsScan.files.length && <p>No GGUF files found in approved directories.</p>}
-                {caps.permissions.includes("models.manage") &&
+                {gpuControl &&
                   <label>Diagnostic prompt<input value={inferPrompt} maxLength={8192} onChange={e=>setInferPrompt(e.target.value)}/></label>}
                 <div className="table-wrap">
                   <table><thead><tr><th>Filename</th><th>Size (GiB)</th><th>Actions</th></tr></thead>
@@ -455,8 +467,8 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                         catch{setError('Resource check unavailable. Refresh the inventory.');}
                         finally{setLoading(false);}
                       }}>Check resources</button>
-                      {caps.permissions.includes('models.manage') && <>
-                        <button type="button" disabled={loading||!modelsScan.gpu_available||Boolean(modelsScan.loaded_filename)}
+                      {gpuControl && <>
+                        <button type="button" disabled={loading||!device||Boolean(modelsScan.loaded_filename)}
                           onClick={async event=>{
                             if(!event.currentTarget.form?.reportValidity())return;
                             setLoading(true);setError(null);setInferOutput(null);
@@ -467,7 +479,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                             }catch(e){setError(e instanceof Error?e.message:'Load unconfirmed. Refresh before retrying.');}
                             finally{setLoading(false);}
                           }}>Load GPU</button>
-                        <button type="button" disabled={loading||!modelsScan.gpu_available||!inferPrompt.trim()}
+                        <button type="button" disabled={loading||!device||!inferPrompt.trim()}
                           onClick={async event=>{
                             if(!event.currentTarget.form?.reportValidity())return;
                             setLoading(true);setError(null);setInferOutput(null);
@@ -550,7 +562,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
               <p>CPU Cores: {hardware.cpu_count}</p>
               <p>RAM: {hardware.ram.available_mib ?? '?'} / {hardware.ram.total_mib ?? '?'} MiB free</p>
               {hardware.gpu.gpus.map((g) => (
-                <p key={g.name}>{g.name} · {g.vram_free_mib} / {g.vram_total_mib} MiB free · {g.temperature_c}°C</p>
+                <p key={g.uuid}>{g.name} · {g.vram_free_mib} / {g.vram_total_mib} MiB free · {g.temperature_c==null?'Temperature unavailable':g.temperature_c+'°C'} · {g.utilization_pct==null?'Utilization unavailable':g.utilization_pct+'% utilization'}</p>
               ))}
             </section>
           )}

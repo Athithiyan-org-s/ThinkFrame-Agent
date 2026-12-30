@@ -2041,3 +2041,5 @@ Phase 20 · S2-05 · In Progress — Reject inactive administrator identities an
 Phase 20 · AAI-06 · In Progress — Enforce policy during direct execution, owner grants and agent capability evaluation. Direct local chat respects workspace membership and registered compute requirements. Owner validation pending.
 
 Phase 20 · AAI-08 · In Progress — Chat and Compare preview the actual selected exchanges, omit excluded or unconfirmed output, and send structured local history within the stream contract. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — Admin selects an allowed GPU UUID and offload layers, reads per-device telemetry, enforces GPU and model permissions, and isolates native process environments. Owner validation pending.

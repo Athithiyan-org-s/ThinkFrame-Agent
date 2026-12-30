@@ -182,7 +182,7 @@ def _gpu_telemetry() -> dict[str, Any]:
         res = subprocess.run(
             [
                 nvidia,
-                "--query-gpu=name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu",
+                "--query-gpu=name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu,uuid",
                 "--format=csv,noheader,nounits",
             ],
             capture_output=True,
@@ -193,15 +193,17 @@ def _gpu_telemetry() -> dict[str, Any]:
         gpus = []
         for line in res.stdout.strip().splitlines():
             parts = [p.strip() for p in line.split(",")]
-            if len(parts) >= 6:
+            if len(parts)==7 and re.fullmatch(r"GPU-[a-fA-F0-9-]{36}",parts[6]):
+                if not all(value.isdecimal() for value in parts[1:4]):
+                    continue
                 gpus.append(
                     {
-                        "name": parts[0],
+                        "name": parts[0], "uuid":parts[6],
                         "vram_total_mib": int(float(parts[1])),
                         "vram_used_mib": int(float(parts[2])),
                         "vram_free_mib": int(float(parts[3])),
-                        "utilization_pct": int(float(parts[4])),
-                        "temperature_c": int(float(parts[5])),
+                        "utilization_pct": int(parts[4]) if parts[4].isdecimal() else None,
+                        "temperature_c": int(parts[5]) if parts[5].isdecimal() else None,
                     }
                 )
         return {"available": bool(gpus), "gpus": gpus}
@@ -305,6 +307,7 @@ async def _await_model(proc, port, alias):
 
 
 class ModelResources(BaseModel):
+    gpu_uuid: str | None = Field(default=None,pattern=r"^GPU-[a-fA-F0-9-]{36}$")
     threads: int | None = Field(default=None, strict=True, ge=1, le=256)
     min_free_ram_mib: int = Field(default=0, strict=True, ge=0, le=1048576)
     reserve_vram_mib: int = Field(default=0, strict=True, ge=0, le=1048576)
@@ -324,8 +327,21 @@ def _cpu_slots():
     return max(1, slots)
 
 
+def _admitted_devices(gpu):
+    devices = gpu["gpus"]
+    visible = os.getenv("CUDA_VISIBLE_DEVICES")
+    if visible is None:
+        return devices
+    # Do not reinterpret an operator's CUDA ordinals as nvidia-smi indices.
+    ids = [value.strip() for value in visible.split(",")]
+    if any(not re.fullmatch(r"GPU-[a-fA-F0-9-]{36}", value) for value in ids):
+        return []
+    return sorted((g for g in devices if g["uuid"] in ids),key=lambda g:ids.index(g["uuid"]))
+
+
 def _resource_check(body, model_path, gpu):
-    free = gpu["gpus"][0]["vram_free_mib"] if gpu["gpus"] else None
+    device = next((d for d in _admitted_devices(gpu) if not body.gpu_uuid or d["uuid"]==body.gpu_uuid),None)
+    free = device["vram_free_mib"] if device else None
     available = _ram_telemetry()["available_mib"]
     estimate = int(model_path.stat().st_size / 1048576 * 1.08) + body.context_length // 8
     required = estimate + body.reserve_vram_mib
@@ -338,7 +354,7 @@ def _resource_check(body, model_path, gpu):
         issues.append("Free RAM threshold cannot be met")
     if body.threads and body.threads > _cpu_slots():
         issues.append("Thread count exceeds CPU allocation")
-    return {"estimated_required_mib":required, "fits_vram":free is not None and free >= required,
+    return {"gpu_uuid":device["uuid"] if device else None, "estimated_required_mib":required, "fits_vram":free is not None and free >= required,
             "admissible":not issues, "reason":" · ".join(issues) or f"Resource check passed for approximately {required} MiB VRAM including reserve"}
 
 
@@ -346,7 +362,16 @@ def _resource_arguments(body, model_path):
     result = _resource_check(body, model_path, _gpu_telemetry())
     if not result["admissible"]:
         raise HTTPException(409, result["reason"])
-    return ["--threads", str(body.threads), "--threads-batch", str(body.threads)] if body.threads else []
+    args = ["--threads", str(body.threads), "--threads-batch", str(body.threads)] if body.threads else []
+    # Do not pass database credentials, BYOK encryption material or service keys
+    # into the native inference process.
+    env = {k:v for k,v in os.environ.items() if k.upper() in {
+        "PATH","SYSTEMROOT","WINDIR","TEMP","TMP","TMPDIR","HOME","USERPROFILE",
+        "LD_LIBRARY_PATH","CUDA_PATH","NVIDIA_VISIBLE_DEVICES","NVIDIA_DRIVER_CAPABILITIES",
+        "LANG","LC_ALL"
+    }}
+    env["CUDA_VISIBLE_DEVICES"] = result["gpu_uuid"]
+    return args,env
 
 
 class JobCancellation(BaseModel, extra="forbid"):
@@ -752,7 +777,9 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         await _require_admin(actor, "models.read")
         files = _scan_gguf_files()
         gpu = _gpu_telemetry()
-        vram_avail = gpu["gpus"][0]["vram_free_mib"] if gpu["gpus"] else 0
+        devices = _admitted_devices(gpu)
+        selected = next((g for g in devices if not body.gpu_uuid or g["uuid"]==body.gpu_uuid),None)
+        vram_avail = selected["vram_free_mib"] if selected else None
 
         if body.action == "scan":
             return {
@@ -760,7 +787,9 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                 "context_length": body.context_length,
                 "vram_available_mib": vram_avail,
                 "files": files,
-                "gpu_available": bool(gpu["gpus"]),
+                "gpu_available": bool(devices),
+                "devices": devices,
+                "gpu_restricted":bool(gpu["gpus"] and not devices),
                 "cpu_slots": _cpu_slots(),
                 "loaded_filename": _LLAMA_SERVER_MODEL if _LLAMA_SERVER_PROC and _LLAMA_SERVER_PROC.returncode is None else None,
             }
@@ -779,6 +808,8 @@ def install_admin_routes(app: FastAPI, identity) -> None:
     @router.post("/local-models/load")
     async def load_local_model(body: LocalModelLoadRequest, actor: UUID = Depends(identity)):
         caller = await _require_admin(actor, "models.manage")
+        if "gpu.manage" not in caller.permissions:
+            raise HTTPException(403,"GPU management permission required")
         async with _LLAMA_LOCK:
             return await _load_server(body, caller)
 
@@ -790,7 +821,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
             raise HTTPException(503, "llama-server unavailable")
         if _LLAMA_SERVER_PROC and _LLAMA_SERVER_PROC.returncode is None:
             raise HTTPException(409, "Unload the active model before starting another")
-        resources = await asyncio.to_thread(_resource_arguments, body, model_path)
+        resources,environment = await asyncio.to_thread(_resource_arguments, body, model_path)
 
         alias = "local-" + secrets.token_hex(12)
         conn = await _db_conn()
@@ -798,11 +829,11 @@ def install_admin_routes(app: FastAPI, identity) -> None:
             _LLAMA_SERVER_PROC = await asyncio.create_subprocess_exec(
                 str(exe), *resources, "-m", str(model_path), "-ngl", str(body.n_gpu_layers),
                 "-c", str(body.context_length), "--port", str(body.port),
-                "--host", "127.0.0.1", "--alias", alias,
+                "--host", "127.0.0.1", "--alias", alias, env=environment,
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             )
             await _await_model(_LLAMA_SERVER_PROC, body.port, alias)
-            result = {**body.model_dump(), "pid": _LLAMA_SERVER_PROC.pid}
+            result = {**body.model_dump(), "gpu_uuid":environment["CUDA_VISIBLE_DEVICES"], "pid": _LLAMA_SERVER_PROC.pid}
             await conn.execute(
                 "insert into public.audit_events (actor_user_id, event_type, metadata) values ($1, 'admin.local_model_loaded', $2::jsonb)",
                 caller.user_id, json.dumps(result),
@@ -822,6 +853,8 @@ def install_admin_routes(app: FastAPI, identity) -> None:
     @router.post("/local-models/unload")
     async def unload_local_model(actor: UUID = Depends(identity)):
         caller = await _require_admin(actor, "models.manage")
+        if "gpu.manage" not in caller.permissions:
+            raise HTTPException(403,"GPU management permission required")
         async with _LLAMA_LOCK:
             unloaded_model = _LLAMA_SERVER_MODEL
             if unloaded_model is None:
@@ -840,6 +873,8 @@ def install_admin_routes(app: FastAPI, identity) -> None:
     @router.post("/local-models/infer")
     async def run_local_model_inference(body: LocalModelInferRequest, actor: UUID = Depends(identity)):
         caller = await _require_admin(actor, "models.manage")
+        if "gpu.manage" not in caller.permissions:
+            raise HTTPException(403,"GPU management permission required")
         async with _LLAMA_LOCK:
             return await _infer_once(body, caller)
 
@@ -849,7 +884,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         if not exe:
             raise HTTPException(503, "llama-completion.exe not found")
 
-        resources = await asyncio.to_thread(_resource_arguments, body, model_path)
+        resources,environment = await asyncio.to_thread(_resource_arguments, body, model_path)
 
         conn = await _db_conn()
         try:
@@ -871,7 +906,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
             str(body.max_tokens),
             "-no-cnv",
             "-p",
-            body.prompt,
+            body.prompt, env=environment,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )

@@ -14,12 +14,13 @@ export interface AdminCapabilities {
 }
 
 export interface GpuInfo {
+  uuid:string;
   name: string;
   vram_total_mib: number;
   vram_used_mib: number;
   vram_free_mib: number;
-  utilization_pct: number;
-  temperature_c: number;
+  utilization_pct: number|null;
+  temperature_c: number|null;
 }
 
 export interface HardwareTelemetry {
@@ -46,6 +47,8 @@ export interface LocalModelFile {
 }
 
 export type ModelResources = {
+  gpu_uuid?:string;
+  n_gpu_layers?:number;
   context_length:number;
   threads?:number;
   reserve_vram_mib?:number;
@@ -54,12 +57,14 @@ export type ModelResources = {
 
 export interface LocalModelInspectResponse {
   gpu_available?:boolean;
+  devices?:GpuInfo[];
+  gpu_restricted?:boolean;
   loaded_filename?:string|null;
   cpu_slots?:number;
   admissible?:boolean;
   action: 'scan' | 'check_vram';
   context_length: number;
-  vram_available_mib: number;
+  vram_available_mib: number|null;
   files: LocalModelFile[];
   size_gb?: number;
   estimated_required_mib?: number;
