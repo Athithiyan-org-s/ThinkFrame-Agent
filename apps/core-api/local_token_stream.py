@@ -61,14 +61,14 @@ def normalize_image(encoded):
         raise HTTPException(400, "Invalid local image") from None
 
 
-async def payloads(response: httpx.Response) -> AsyncIterator[bytes]:
+async def payloads(response: httpx.Response, *, max_frames: int = MAX_FRAMES, max_bytes: int = MAX_UPSTREAM) -> AsyncIterator[bytes]:
     pending = bytearray()
     data = None
     total = frames = 0
     done = False
     async for chunk in response.aiter_raw():
         total += len(chunk)
-        if total > MAX_UPSTREAM:
+        if total > max_bytes:
             raise ValueError("Stream exceeds byte limit")
         pending.extend(chunk)
         while (index := pending.find(b"\n")) >= 0:
@@ -79,7 +79,7 @@ async def payloads(response: httpx.Response) -> AsyncIterator[bytes]:
             if not line:
                 if data is not None:
                     frames += 1
-                    if frames > MAX_FRAMES:
+                    if frames > max_frames:
                         raise ValueError("Stream frame limit")
                     if done:
                         raise ValueError("Unexpected frame after completion")

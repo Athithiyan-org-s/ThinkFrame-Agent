@@ -3612,3 +3612,5 @@ Phase 19 · In Progress — directory actions preselect scoped rules and sensiti
 AAI-08 · Phase 13 · In Progress — older pages bind the cursor to an unexpired retained objective owned by the caller in the current workspace. Owner validation pending.
 
 Phase 08 · In Progress — history supports answer search and quoted drafts, clears passphrases on hide and rejects changed archive selections. Owner validation pending.
+
+Phase 08 · AAI-07 · In Progress — local releases recheck the published endpoint and membership while paid releases follow committed settlement and current policy. Owner validation pending.

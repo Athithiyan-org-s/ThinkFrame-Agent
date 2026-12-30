@@ -26,7 +26,7 @@ from admin_ssrf import resolve_and_pin_url
 import re
 from decimal import Decimal
 from provider_budget import (discovery_limits, local_provider_available, require_local_provider,
-                             reserve, settle, tariff, read_tariffs, provider_admission)
+                             reserve, settle, tariff, read_tariffs, provider_admission, require_paid_release)
 
 _PROVIDER_COOLDOWNS: dict[str, float] = {}
 
@@ -262,6 +262,43 @@ async def _paid_response(client, target, provider, headers, payload):
         raise HTTPException(502,"Provider response unconfirmed. Review the retained reservation.") from None
 
 
+async def _current_local(user_id, workspace_id, model_id, expected=None):
+    conn = await _db_conn()
+    try:
+        endpoint = await require_local_provider(conn, user_id, workspace_id, model_id)
+        if expected is not None and endpoint != expected:
+            raise HTTPException(409, "Local publication changed")
+        return endpoint
+    finally:
+        await conn.close()
+
+
+async def _local_response(local, payload):
+    url = f"http://127.0.0.1:{local.port}/v1/chat/completions"
+    try:
+        async with asyncio.timeout(60), httpx.AsyncClient(timeout=60, trust_env=False) as client:
+            async with client.stream("POST", url, headers={**local.headers,"Accept-Encoding":"identity"},
+                                     json=payload) as response:
+                if (response.status_code != 200 or response.headers.get("content-encoding","identity") != "identity"
+                        or response.headers.get("content-type","").split(";")[0].strip().lower() != "application/json"):
+                    raise ValueError
+                raw=bytearray()
+                async for chunk in response.aiter_raw():
+                    if len(raw)+len(chunk)>524288:
+                        raise ValueError
+                    raw.extend(chunk)
+        data=decode_execution_json(raw)
+        text=data["choices"][0]["message"]["content"]
+        incoming=data["usage"]["prompt_tokens"]
+        outgoing=data["usage"]["completion_tokens"]
+        if (not isinstance(text,str) or not text.strip() or len(text.encode())>131072
+                or any(type(v) is not int or not 0<=v<=100000000 for v in (incoming,outgoing))):
+            raise ValueError
+        return text,incoming,outgoing
+    except (ValueError,TypeError,KeyError,IndexError,TimeoutError,httpx.HTTPError):
+        raise HTTPException(502,"Local response unavailable") from None
+
+
 async def execute_provider_chat(
     *,
     user_id: UUID,
@@ -295,28 +332,10 @@ async def execute_provider_chat(
         raise HTTPException(422, "Expected text messages")
 
     if provider_key == "local_llama_cpp":
-        conn = await _db_conn()
-        try:
-            local = await require_local_provider(conn, user_id, workspace_id, model_id)
-        finally:
-            await conn.close()
+        local = await _current_local(user_id, workspace_id, model_id)
         model_id = local.model_id
-        port = local.port
-        url = f"http://127.0.0.1:{port}/v1/chat/completions"
-        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0), trust_env=False) as client:
-            resp = await client.post(
-                url,
-                headers=local.headers, json={"model": local.alias, "messages": messages, "max_tokens": max_tokens, "temperature": temperature},
-            )
-        if resp.status_code != 200:
-            raise HTTPException(502, f"Local llama-server error {resp.status_code}")
-        data = resp.json()
-        text = data["choices"][0]["message"]["content"]
-        usage = data.get("usage", {})
-        in_tok = usage.get("prompt_tokens")
-        out_tok = usage.get("completion_tokens")
-        if any(type(v) is not int or v < 0 for v in (in_tok, out_tok)):
-            raise HTTPException(502, "Local token usage missing")
+        text,in_tok,out_tok = await _local_response(local, {
+            "model":local.alias,"messages":messages,"max_tokens":max_tokens,"temperature":temperature})
         await _record_usage_receipt(
             user_id=user_id,
             workspace_id=workspace_id,
@@ -326,8 +345,11 @@ async def execute_provider_chat(
             input_tokens=in_tok,
             output_tokens=out_tok,
         )
+        await _current_local(user_id, workspace_id, model_id, local)
         return {"provider_key": "local_llama_cpp", "model_id": model_id, "content": text, "input_tokens": in_tok, "output_tokens": out_tok, "cost_usd": 0.0}
 
+    if workspace_id is None:
+        raise HTTPException(403, "Paid execution requires a workspace")
     if paid_consent is not True or request_id is None:
         raise HTTPException(403, "Explicit paid consent and a unique request ID are required")
     if not model_id or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,159}", model_id) or ".." in model_id:
@@ -390,6 +412,7 @@ async def execute_provider_chat(
     else:
         in_tok,out_tok = usage.get("prompt_tokens"),usage.get("completion_tokens")
     actual_cost = await settle(receipt,price,in_tok,out_tok)
+    await require_paid_release(user_id, workspace_id, provider_key, credential_id, receipt)
     try:
         if provider_key=="gemini":
             parts = data["candidates"][0]["content"]["parts"]
@@ -463,11 +486,7 @@ async def stream_provider_chat(
         or m["role"] not in ("user", "assistant", "system") for m in messages
     ):
         raise HTTPException(422, "Invalid local conversation")
-    conn = await _db_conn()
-    try:
-        local = await require_local_provider(conn, user_id, workspace_id, model_id)
-    finally:
-        await conn.close()
+    local = await _current_local(user_id, workspace_id, model_id)
     return _local_events(user_id, workspace_id, local.model_id, messages, max_tokens, temperature,local)
 
 
@@ -475,19 +494,20 @@ async def _local_events(user_id, workspace_id, model_id, messages, max_tokens, t
     url = f"http://127.0.0.1:{local.port}/v1/chat/completions"
     payload = {"model": local.alias, "messages": messages, "max_tokens": max_tokens,
                "temperature": temperature, "stream": True, "stream_options": {"include_usage": True}}
+    from local_token_stream import payloads
     usage = {}
     size = 0
+    checked = 0.0
     try:
-        async with httpx.AsyncClient(timeout=60, trust_env=False) as client:
-            async with client.stream("POST", url, json=payload,headers=local.headers) as response:
-                response.raise_for_status()
-                async for line in response.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if data == "[DONE]":
+        async with asyncio.timeout(65), httpx.AsyncClient(timeout=60, trust_env=False) as client:
+            async with client.stream("POST", url, json=payload,headers={**local.headers,"Accept-Encoding":"identity"}) as response:
+                if (response.status_code!=200 or response.headers.get("content-encoding","identity")!="identity"
+                        or response.headers.get("content-type","").split(";")[0].strip().lower()!="text/event-stream"):
+                    raise ValueError
+                async for data in payloads(response,max_frames=8192,max_bytes=4*1024*1024):
+                    if data == b"[DONE]":
                         break
-                    event = json.loads(data)
+                    event = decode_execution_json(data)
                     if event.get("usage"):
                         usage = event["usage"]
                     choices = event.get("choices")
@@ -498,18 +518,22 @@ async def _local_events(user_id, workspace_id, model_id, messages, max_tokens, t
                         size += len(text.encode())
                         if size > 131072:
                             raise ValueError
+                        if not checked or time.monotonic()-checked>=2:
+                            await _current_local(user_id,workspace_id,model_id,local)
+                            checked=time.monotonic()
                         yield "data: " + json.dumps({"delta": text}, ensure_ascii=False) + "\n\n"
                 else:
                     raise ValueError
         incoming, outgoing = usage.get("prompt_tokens"), usage.get("completion_tokens")
-        if any(type(n) is not int or n < 0 for n in (incoming, outgoing)):
+        if not size or any(type(n) is not int or not 0<=n<=100000000 for n in (incoming, outgoing)):
             raise ValueError
         await _record_usage_receipt(user_id=user_id, workspace_id=workspace_id,
                                     provider_key="local_llama_cpp", model_id=model_id,
                                     is_paid=False, input_tokens=incoming, output_tokens=outgoing)
+        await _current_local(user_id,workspace_id,model_id,local)
         yield "data: " + json.dumps({"output_tokens": outgoing, "input_tokens": incoming, "cost_usd": 0}) + "\n\n"
         yield "data: [DONE]\n\n"
-    except (httpx.HTTPError, ValueError, TypeError, AttributeError, IndexError, KeyError):
+    except (httpx.HTTPError, HTTPException, TimeoutError, ValueError, TypeError, AttributeError, IndexError, KeyError):
         yield 'data: {"error":"Local generation interrupted"}\n\n'
 
 

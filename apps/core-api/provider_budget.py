@@ -240,6 +240,27 @@ async def reserve(uid, workspace, provider, model, amount, request_id, *, creden
         await conn.close()
 
 
+async def require_paid_release(uid, workspace, provider, credential_id, receipt):
+    # Accounting must commit even if the caller loses access during execution.
+    conn = await _db_conn()
+    try:
+        async with conn.transaction():
+            org = await provider_admission(conn, uid, workspace)
+            rows = await _policies(conn, uid, workspace, org, lock=False)
+            if not _consented(rows, uid, provider) or not await conn.fetchval("""
+                select 1 from private.provider_usage_receipts r
+                join private.provider_byok_credentials c on c.owner_user_id=r.user_id
+                  and c.provider_key=r.provider_key and c.scope_type='user'
+                where r.id=$1 and r.user_id=$2 and r.workspace_id=$3
+                  and r.organization_id is not distinct from $4::uuid and r.provider_key=$5
+                  and c.id=$6 and c.is_paid and c.revoked_at is null
+                  and r.is_paid_execution and r.settlement_status='reported'
+            """, receipt,uid,workspace,org,provider,credential_id):
+                raise HTTPException(403, "Provider release unavailable. Review the usage receipt.")
+    finally:
+        await conn.close()
+
+
 async def settle(receipt, price, inputs, outputs):
     if any(type(v) is not int or not 0 <= v <= 100000000 for v in (inputs, outputs)) or not inputs:
         raise HTTPException(502, "Usage unavailable, reservation retained")
