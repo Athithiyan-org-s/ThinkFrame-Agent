@@ -3600,3 +3600,5 @@ Phase 20 · S2-05 · In Progress — Admin admission and workspace CPU restricti
 Phase 18 · In Progress — recent activity uses the existing private feed with active workspace and caller checks. Owner validation pending.
 
 Phase 04 · In Progress — scoped local logout, authenticated factor status and TOTP verification, explicit AAL2 revocation of other sessions. Owner validation pending.
+
+Phase 04 · In Progress — Python Web uses verified GoTrue factors, fresh session cookies and guarded other-session revocation. Owner validation pending.

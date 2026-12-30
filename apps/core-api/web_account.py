@@ -6,6 +6,7 @@ local mode use manual links; explicit HTTPS mode requires the shared email deliv
 Avatar lifecycle operations use the shared Python account data service.
 """
 
+import base64
 import hmac
 import json
 import os
@@ -136,7 +137,7 @@ def theme_css(theme):
     return ''
 
 
-def install_account_routes(app, auth, visible, transport, *, render, form, hidden, csrf_value, read_form, redirect, invoke=None):
+def install_account_routes(app, auth, visible, transport, *, render, form, hidden, csrf_value, read_form, redirect, invoke=None, session_response=None):
     api = CallerAPI(transport)
 
     def ui(request, title, content):
@@ -186,16 +187,76 @@ def install_account_routes(app, auth, visible, transport, *, render, form, hidde
                   '<p>The email provider accepted the invitation request. Delivery to the recipient inbox is not guaranteed.</p>'
                   + link(f'/app/workspaces/{workspace_id}/invitations', 'Back to invitations'))
 
+    async def security_identity(access, actor):
+        # Decode assurance only after GoTrue has authenticated this exact bearer.
+        identity = await auth.call('GET', '/user', bearer=access)
+        if (identity.get('id') != str(actor) or not identity.get('email_confirmed_at')
+                or identity.get('is_anonymous') is True):
+            error(401, 'Verified identity required')
+        factors = identity.get('factors') or []
+        if not isinstance(factors, list) or any(not isinstance(f, dict) for f in factors):
+            error(502, 'Invalid factor response')
+        authenticators = [uuid_value(f.get('id'), upstream=True) for f in factors
+                          if f.get('status') == 'verified' and f.get('factor_type') == 'totp']
+        elevated = False
+        try:
+            _, payload, _ = access.split('.')
+            claims = json.loads(base64.urlsafe_b64decode(payload + '==='))
+            elevated = isinstance(claims, dict) and claims.get('sub') == str(actor) and claims.get('aal') == 'aal2'
+        except (ValueError, UnicodeError, RecursionError):
+            pass
+        return identity, authenticators, elevated
+
+    @app.post('/app/account-settings/security')
+    async def security_change(request: Request):
+        values = await read_form(request)
+        session = await auth.current(request)
+        if values.get('actor') != str(session.user_id):
+            error(403, 'Account changed')
+        _, factors, elevated = await security_identity(session.access, session.user_id)
+        if values == {'actor':str(session.user_id), 'others':'confirmed'}:
+            if not elevated or not factors:
+                error(403, 'Verify your authenticator first')
+            await auth.call('POST', '/logout', bearer=session.access, params={'scope':'others'})
+            return ui(request, 'Other sessions signed out',
+                      '<p>Existing access tokens may remain valid until expiry.</p>'+link('/app/account-settings','Account settings'))
+        if set(values) != {'actor','factor','code'} or values['factor'] not in factors or not session_response:
+            error(403, 'Authenticator unavailable')
+        code = values['code']
+        if len(code) != 6 or not code.isascii() or not code.isdigit():
+            error(400, 'Enter a six-digit verification code')
+        path = '/factors/' + values['factor']
+        challenge = await auth.call('POST', path+'/challenge', bearer=session.access, body={})
+        result = await auth.call('POST', path+'/verify', bearer=session.access, body={
+            'challenge_id':uuid_value(challenge.get('id'),upstream=True), 'code':code})
+        access, _, _ = auth.credentials(result)
+        _, current, verified = await security_identity(access, session.user_id)
+        if not verified or values['factor'] not in current:
+            error(403, 'Verification could not be confirmed')
+        identifier = await auth.start(result)
+        return await session_response(request, auth, identifier, '/app/account-settings')
+
     @app.get('/app/account-settings')
     async def account_settings(request: Request):
         session = await auth.current(request)
-        identity = await auth.call('GET', '/user', bearer=session.access)
-        if identity.get('id') != str(session.user_id) or not identity.get('email_confirmed_at'):
-            error(401, 'Verified identity required')
+        identity, factors, elevated = await security_identity(session.access, session.user_id)
         theme = request.cookies.get(THEME_COOKIE, 'system')
         content = '<p>Sign-in email: ' + e(identity.get('email') or 'Unavailable') + '</p><p>Verified account.</p>'
         content += action(request, '/app/account-settings/theme', select('Appearance theme', 'theme', THEMES, theme), 'Save appearance')
         content += '<p>' + link('/app/profile', 'Edit profile') + ' · ' + link('/forgot-password', 'Request password recovery') + ' · ' + link('/app/ai-settings', 'Gemini connection') + ' · ' + link('/app/training', 'My training requests and results') + '</p>'
+        content += '<h2>Session security</h2><p>' + ('Two-factor assurance (AAL2)' if elevated else 'Two-factor assurance not confirmed')
+        content += f' · Verified authenticators: {len(factors)}</p>'
+        actor = hidden('actor',str(session.user_id))
+        if elevated and factors:
+            content += action(request, '/app/account-settings/security', actor +
+                '<label><input type="checkbox" name="others" value="confirmed" required>Sign out every other session, including Admin and mobile. Existing access tokens may remain valid until expiry.</label>',
+                'Sign out other sessions')
+        elif factors and session_response:
+            options = ''.join(f'<option value="{factor}">Authenticator {i}</option>' for i,factor in enumerate(factors,1))
+            content += action(request, '/app/account-settings/security', actor +
+                '<label>Authenticator<select name="factor" required>'+options+'</select></label>'
+                '<label>Verification code<input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></label>',
+                'Verify this session')
         return ui(request, 'Account settings', content)
 
     @app.post('/app/account-settings/theme')
