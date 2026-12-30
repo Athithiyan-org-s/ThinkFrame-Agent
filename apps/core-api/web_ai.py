@@ -40,6 +40,7 @@ FEATURES = {"media":"Private media", "creative": "Creative", "integrations": "In
 FEATURES["marketplace"] = "Templates and marketplace"
 FEATURES["training"] = "My training requests"
 FEATURES.update(objectives="Objectives", projects="Projects", library="Workspace library")
+FEATURES["chat-copies"] = "Private chat copies"
 FEATURES["providers"] = "Personal providers"
 
 

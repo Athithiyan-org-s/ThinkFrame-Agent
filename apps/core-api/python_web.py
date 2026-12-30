@@ -23,13 +23,14 @@ from web_auth import (CSRF_COOKIE, FLOW_COOKIE, FLOW_SECONDS, SESSION_COOKIE,
                       random_id, set_cookie, valid_id, web_origin)
 
 NAVIGATION = (
-    ("Create", (("chat","New Chat"), ("","Dashboard"), ("models","Models"), ("compare","Compare"),
+    ("Create", (("chat","New Chat"), ("","Dashboard"), ("projects","Projects"), ("library","Library"),
+                ("chat-copies","Private chat copies"), ("models","Models"), ("compare","Compare"),
                 ("local-ai","Local AI"), ("gemini-chat","Gemini chat"))),
-    ("Automate", (("agents","Agents"), ("agent-teams","Agent teams"), ("workflows","Workflows"),
+    ("Automate", (("objectives","Objectives"), ("agents","Agents"), ("agent-teams","Agent teams"), ("workflows","Workflows"),
                   ("marketplace","Templates and marketplace"), ("approvals","Approvals"))),
     ("Explore", (("knowledge","Knowledge"), ("documents","Documents"), ("research","Research"),
                  ("coding","Coding"), ("data","Data"), ("creative","Creative"), ("media","Media"))),
-    ("Workspace", (("workspaces","Workspaces"), ("integrations","Integrations"), ("activity","Activity"),
+    ("Workspace", (("workspaces","Workspaces"), ("team","Team"), ("integrations","Integrations"), ("activity","Activity"),
                    ("providers","Personal providers"), ("usage","Usage"))),
     ("Account", (("profile","Profile"), ("ai-settings","AI settings"),
                  ("account-settings","Account settings"), ("help","Help"))),
@@ -82,6 +83,8 @@ def page(title: str, content: str, *, csrf: str | None = None, private=False, st
         script += '<script defer src="/assets/comparison-ratings.js"></script>'
     if private and "data-media-upload=" in content:
         script += '<script defer src="/assets/media-upload.js"></script>'
+    if private and "data-copy-upload" in content:
+        script += '<script defer src="/assets/chat-copy.js"></script>'
     if private and "data-local-token-stream=" in content:
         script += '<script defer src="/assets/local-token-stream.js"></script>'
     response = HTMLResponse(f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(title)} | ThinkFrame</title><link rel="icon" href="/brand/thinkframe.svg"><link rel="stylesheet" href="/assets/thinkframe-landing.css"><link rel="stylesheet" href="/assets/python-web.css">{script}</head><body><div class="frame"><header><a class="brand" href="/" aria-label="ThinkFrame home"><img src="/brand/thinkframe.svg" width="36" height="36" alt="">ThinkFrame</a>{nav}</header><main class="web-main"><h1>{escape(title)}</h1>{content}</main><footer>{'Python secure web' if https_enabled() else 'Python local preview'}</footer></div></body></html>''', status_code=status, headers=FORM_HEADERS if csrf else WEB_HEADERS)
@@ -147,6 +150,8 @@ async def core(transport, session, method: str, path: str, body=None, *, array=F
                     and body.get('operation') in ('preview', 'submit'))
     response_ceiling = (2 * 1024 * 1024 if path == '/v1/workflows' and isinstance(body, dict)
                         and body.get('operation') in ('caption_revisions', 'caption_regeneration') else 1024 * 1024)
+    if path == "/v1/chat/copies" and method == "POST" and isinstance(body,dict) and body.get("action") == "read":
+        response_ceiling = 1408000
     semantic_timeout = None
     if method == 'POST' and isinstance(body, dict):
         if (path in ('/v1/local/runs', '/internal/local/command')
@@ -372,6 +377,10 @@ def create_app(auth_transport=None, core_transport=None) -> FastAPI:
     @app.get("/health")
     async def health():
         return {"status": "ok", "service": "python-web-preview"}
+
+    @app.get("/assets/chat-copy.js")
+    async def chat_copy_script():
+        return FileResponse(ASSETS / "chat-copy.js",media_type="text/javascript")
 
     @app.get("/assets/import-document.js")
     async def import_document_script():

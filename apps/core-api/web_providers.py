@@ -1,4 +1,6 @@
 """Session-bound personal provider controls for Python Web."""
+import base64
+from fastapi.responses import Response
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Request
@@ -10,6 +12,76 @@ PAID = ["openai", "anthropic", "gemini", "openrouter", "compatible"]
 def install_provider_forms(app, invoke, access, ui, action, hidden, read_form, redirect):
     route = "/app/workspaces/{workspace_id}/providers"
     core = "/v1/providers/"
+
+    copies_route = "/app/workspaces/{workspace_id}/chat-copies"
+
+    async def private_copies(session, workspace, operation, identifier=None, ciphertext=None):
+        actor = str(session.user_id)
+        result = await invoke(session, "POST", "/v1/chat/copies", {
+            "actor_id":actor, "workspace_id":str(workspace), "action":operation, "id":identifier,
+            "ciphertext":ciphertext, "confirm":operation in ("save","delete"),
+        })
+        if (not isinstance(result,dict) or result.get("workspace_id") != str(workspace)
+                or result.get("actor_id") != actor or result.get("action") != operation
+                or result.get("id") != identifier):
+            raise HTTPException(502,"Copy scope changed. Refresh the index.")
+        return result
+
+    @app.get(copies_route)
+    async def copies(request:Request, workspace_id:UUID):
+        session, row = await access(request,workspace_id)
+        result = await private_copies(session,workspace_id,"list")
+        entries = rows(result["copies"],20)
+        path = copies_route.format(workspace_id=workspace_id)
+        account = hidden("actor",str(session.user_id))
+        content = (f"<p>{len(entries)}/20 encrypted text copies · 1 MiB each. Download and open in "
+                   "ThinkFrame Chat with your original passphrase. Keep that passphrase separately.</p>")
+        if result.get("enabled") is True and len(entries)<20:
+            content += action(request,path+"/save",account + hidden("id",str(uuid4())) +
+                f'<label>Encrypted .tfc for this account and workspace<input data-copy-upload="{workspace_id}" '
+                'type="file" accept=".tfc" required></label>'
+                '<label>Verify locally<input type="password" required autocomplete="off" minlength="16" maxlength="256"></label>'
+                '<label><input type="checkbox" name="confirm" required value="yes">Store this encrypted file until deleted</label>'
+                '<output role="status"></output>',"Save private copy")
+        elif not result.get("enabled"):
+            content += "<p>New saves are disabled by policy.</p>"
+        for item in entries:
+            identity = account + hidden("id",uid(item["id"],upstream=True))
+            content += ("<section><h2>"+e(item["created_at"])+"</h2><p>"+e(item["bytes"])+" bytes</p>"
+                        + action(request,path+"/read",identity,"Download encrypted file")
+                        + action(request,path+"/delete",identity +
+                            '<label><input type="checkbox" name="confirm" value="yes" required>'
+                            'Permanently delete this workspace copy</label>',"Delete copy")+"</section>")
+        return ui(request,"Private chat copies",content,row=row)
+
+    @app.post(copies_route+"/{operation}")
+    async def manage_copy(request:Request, workspace_id:UUID, operation:str):
+        choice(operation,["read","save","delete"])
+        fields = await read_form(request,max_bytes=1600000 if operation=="save" else 2048)
+        session,_ = await access(request,workspace_id)
+        if fields.pop("actor",None)!=str(session.user_id):
+            raise HTTPException(403,"Account changed")
+        if operation!="read" and fields.pop("confirm",None)!="yes":
+            invalid()
+        encrypted = fields.pop("ciphertext",None) if operation=="save" else None
+        exact(fields,"id")
+        identifier = uid(fields["id"])
+        if operation=="save" and (not encrypted or len(encrypted)>1398104):
+            invalid()
+        result = await private_copies(session,workspace_id,operation,identifier,encrypted)
+        if operation=="read":
+            try:
+                raw = base64.b64decode(result["ciphertext"],validate=True)
+                if not 80<=len(raw)<=1048576 or not raw.startswith(b"ThinkFrame private conversation v1\n"):
+                    raise ValueError
+            except (KeyError,TypeError,ValueError):
+                raise HTTPException(502,"Copy unavailable") from None
+            return Response(raw,media_type="application/octet-stream",headers={
+                "Content-Disposition":'attachment; filename="thinkframe-conversation.tfc"',
+                "Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff",
+                "Content-Security-Policy":"default-src 'none'; sandbox",
+            })
+        return redirect(copies_route.format(workspace_id=workspace_id))
 
     @app.get(route)
     async def providers(request: Request, workspace_id: UUID):

@@ -3566,3 +3566,5 @@ Phase 20 · S2-05 · In Progress — paged flag history and privileged state res
 Phase 18 · In Progress — authenticated Android copy browsing, decryption, consented saves from settled history, deletion and manual reference selection reuse the conversation archive. Owner validation pending.
 
 Phase 19 · In Progress — iOS validates copy receipts, encrypts settled exports before upload and opens scoped copies for user-selected references or deletion. Owner validation pending.
+
+Phase 16 · In Progress — Python Web verifies encrypted archive scope locally before upload and provides authenticated download and deletion. Navigation exposes existing projects, library, team and objectives. Owner validation pending.
