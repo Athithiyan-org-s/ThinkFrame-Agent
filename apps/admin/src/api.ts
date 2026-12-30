@@ -194,12 +194,12 @@ export const adminApi = {
       '/v1/admin/roles/assign',
       { method: 'POST', body: JSON.stringify({ user_id, role_key, organization_id, workspace_id }) },
     ),
-  cancelObjective: (base: string, token: string, objectiveId: string) =>
+  cancelObjective: (base:string,token:string,objectiveId:string,row:Record<string,unknown>,reason:string) =>
     request<{ objective_id: string; status: string }>(
       base,
       token,
       `/v1/admin/objectives/${encodeURIComponent(objectiveId)}/cancel`,
-      { method: 'POST' },
+      { method:'POST',body:JSON.stringify({workspace_id:row.workspace_id,expected_version:row.version,reason}) },
     ),
   loadLocalModel: (base: string, token: string, filename: string, resources: ModelResources & {serve_chat:boolean}) =>
     request<{ loaded: boolean; filename: string; pid: number; port: number }>(
@@ -224,8 +224,8 @@ export const adminApi = {
     }),
   workspaces: (base:string,token:string,filter:Search) =>
     directory<{workspaces:Array<Record<string,unknown>>}>(base,token,'workspaces',filter),
-  objectives: (base: string, token: string) =>
-    request<{ objectives: Array<Record<string, unknown>> }>(base, token, '/v1/admin/objectives'),
+  objectives: (base:string,token:string,filter:Search)=>
+    directory<{objectives:Array<Record<string,unknown>>}>(base,token,'objectives',filter),
   cancelJob:(base:string,token:string,row:Record<string,unknown>,reason:string)=>
     request<{job_id:string;status:'cancelled'|'cancel_requested'}>(base,token,
       '/v1/admin/jobs/'+encodeURIComponent(String(row.id))+'/cancel',{

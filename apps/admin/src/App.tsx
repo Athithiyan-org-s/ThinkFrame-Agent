@@ -173,10 +173,11 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
         setRows(res.workspaces);
       } else if (tab === 'objectives') {
         const [objRes, agRes] = await Promise.all([
-          adminApi.objectives(apiBase, token),
+          adminApi.objectives(apiBase, token,search),
           c.permissions.includes('agents.read') ? adminApi.agents(apiBase, token) : { agents: [], teams: [], jobs: [] },
         ]);
         if(stale())return;
+        setNextPage(objRes.next);
         setRows([...agRes.jobs,...objRes.objectives.map(item => ({ ...item, kind: 'objective' })),
           ...agRes.agents.map(item => ({ ...item, kind: 'agent' })),
           ...agRes.teams.map(item => ({ ...item, kind: 'team' }))]);
@@ -371,13 +372,13 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
           <div className="section-title"><h2>{TABS.find(t=>t.key===tab)?.label}</h2>
             {['overview','hardware','infrastructure'].includes(tab) && !error && <span role="status">{loading?'Refreshing…':'Refreshes every 15 seconds while visible'}</span>}
           </div>
-          {['users','workspaces','security','marketplace'].includes(tab)&&<form key={tab} className="card record-controls"
+          {['users','workspaces','security','marketplace','objectives'].includes(tab)&&<form key={tab} className="card record-controls"
             onSubmit={event=>{
               event.preventDefault();
               const query=String(new FormData(event.currentTarget).get('q')??'').trim();
               setSearch({query,history:[]});
             }}>
-            <label>{tab==='marketplace'?'Listing, publisher, workspace ID or status':tab==='users'?'Email, name or ID':tab==='security'?'Audit event, actor or workspace ID':'Workspace name, type or ID'}
+            <label>{tab==='objectives'?'Objective, workspace ID or status':tab==='marketplace'?'Listing, publisher, workspace ID or status':tab==='users'?'Email, name or ID':tab==='security'?'Audit event, actor or workspace ID':'Workspace name, type or ID'}
               <input type="search" name="q" maxLength={128} autoComplete="off" defaultValue={search.query}/>
             </label>
             <button disabled={loading}>Search all</button>
@@ -689,31 +690,30 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                     type="button" onClick={()=>void cancelJob(row)}>Request cancellation</button>:undefined}/>
             </section>}
 
-          {caps && tab === 'objectives' && caps.permissions.includes('objectives.cancel') &&
-            rows.filter(row => row.kind === 'objective' && (row.status === 'active' || Number(row.active_requests) > 0))
-              .map(row => (
-                <section className="card" key={String(row.id)}>
-                  <p>Objective {String(row.id)} · workspace {String(row.workspace_id)}</p>
-                  <p>{String(row.status)} · {Number(row.active_requests)} pending or running</p>
-                  <button type="button" disabled={loading} onClick={async () => {
-                    if (!window.confirm('Cancel this intake and request cancellation of its active AAI jobs?')) return;
+          {caps && tab==='objectives' && <section className="card">
+            <h2>Objective activity</h2>
+            <p>Stopping an intake also requests cancellation of linked execution and local model work. Running workers keep their leases until reconciliation.</p>
+            <Records key={search.history.length+search.query} rows={rows.filter(r=>r.kind==='objective')} loading={loading}
+              action={caps.permissions.includes('objectives.cancel')?row=>
+                row.status!=='erased'&&(row.status==='active'||Number(row.active_requests)>0||['queued','running'].includes(String(row.local_run)))?
+                  <button type="button" disabled={loading} onClick={async()=>{
+                    const reason=window.prompt('Stop objective '+row.id+' revision '+row.version+' in workspace '+row.workspace_id+
+                      '? Enter an audit reason. Completed actions cannot be reversed.')?.trim();
+                    if(!reason)return;
                     setLoading(true);
-                    try {
-                      await adminApi.cancelObjective(apiBase, token, String(row.id));
+                    try{
+                      const result=await adminApi.cancelObjective(apiBase,token,String(row.id),row,reason);
+                      if(result.objective_id!==row.id)throw Error();
                       await loadActiveTab();
-                    } catch {
-                      setError('Cancellation unconfirmed. Refresh before retrying.');
-                    } finally {
-                      setLoading(false);
-                    }
-                  }}>Request cancellation</button>
-                </section>
-              ))}
+                    }catch(e){setError(e instanceof AdminApiError?e.message:'Cancellation unconfirmed. Refresh before retrying.');}
+                    finally{setLoading(false);}
+                  }}>Request cancellation</button>:'—':undefined}/>
+          </section>}
 
-          {caps && !['marketplace','usage', 'overview', 'models', 'security', 'maintenance', 'users', 'features', 'providers', 'hardware', 'infrastructure'].includes(tab) && (
+          {caps && (tab!=='objectives'||caps.permissions.includes('agents.read')) && !['marketplace','usage', 'overview', 'models', 'security', 'maintenance', 'users', 'features', 'providers', 'hardware', 'infrastructure'].includes(tab) && (
             <section className="card">
-              <h2>{TABS.find((t) => t.key === tab)?.label}</h2>
-              <Records key={tab+search.history.length+search.query} rows={rows.filter(r=>!isActiveJob(r))} loading={loading}/>
+              <h2>{tab==='objectives'?'Recent agents and teams':TABS.find((t) => t.key === tab)?.label}</h2>
+              <Records key={tab+search.history.length+search.query} rows={rows.filter(r=>!isActiveJob(r)&&r.kind!=='objective')} loading={loading}/>
             </section>
           )}
         </main>

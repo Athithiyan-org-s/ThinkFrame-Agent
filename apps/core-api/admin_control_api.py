@@ -471,6 +471,12 @@ def _resource_arguments(body, model_path):
     return args,env
 
 
+class ObjectiveCancellation(BaseModel, extra="forbid"):
+    workspace_id: UUID
+    expected_version: int = Field(strict=True,ge=1,le=16)
+    reason: str = Field(min_length=1,max_length=256)
+
+
 class JobCancellation(BaseModel, extra="forbid"):
     workspace_id: UUID
     kind: str = Field(pattern="^(agent_run|team_run|workflow_run)$")
@@ -1390,69 +1396,104 @@ def install_admin_routes(app: FastAPI, identity) -> None:
 
     @router.get("/objectives")
     async def list_objectives(limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
+        return await search_objectives(DirectorySearch(),limit,actor)
+
+    @router.post("/objectives/search")
+    async def search_objectives(body: DirectorySearch,limit:int=Query(default=50,ge=1,le=200),
+                                actor:UUID=Depends(identity)):
         await _require_admin(actor, "objectives.read")
         conn = await _db_conn()
         try:
-            rows = await conn.fetch(
-                """select o.id, o.workspace_id, o.created_at, o.version,
-                    case when o.erased_at is not null then 'erased'
-                         when o.cancelled_at is not null then 'cancelled'
-                         when o.expires_at<=now() then 'expired' else 'active' end as status,
+            rows = await conn.fetch("""
+                with scopes as (
+                    select id,workspace_id,actor_id,created_at,expires_at,version,
+                        case when erased_at is not null then 'erased'
+                             when cancelled_at is not null then 'cancelled'
+                             when expires_at<=now() then 'expired' else 'active' end as status
+                    from private.objective_intakes
+                    where ($3::timestamptz is null or (created_at,id)<($3,$4::uuid))
+                )
+                select o.id,o.workspace_id,o.created_at,o.expires_at,o.version,o.status,
                     (select count(*) from private.aai_execution_requests r
                      left join private.durable_jobs j on j.id=r.job_id and j.workspace_id=r.workspace_id
+                       and j.actor_id=r.actor_id and j.resource_id=r.objective_id and j.kind='team_run'
                      where r.objective_id=o.id and r.workspace_id=o.workspace_id and r.actor_id=o.actor_id
                        and (r.status='pending' or (r.status='dispatched' and j.state in ('queued','running'))))
-                    as active_requests
-                    from private.objective_intakes o order by o.created_at desc limit $1""",
-                limit,
-            )
+                    as active_requests,
+                    (select j.state from private.objective_model_runs b
+                     join private.durable_jobs j on j.id=b.run_id and j.workspace_id=b.workspace_id
+                       and j.actor_id=b.actor_id and j.kind='local_chat'
+                     where b.objective_id=o.id and b.workspace_id=o.workspace_id and b.actor_id=o.actor_id
+                       and b.objective_version=o.version) as local_run
+                from scopes o where $2::text='' or strpos(lower(concat_ws(' ',o.workspace_id,o.id,o.status)),lower($2))>0
+                order by o.created_at desc,o.id desc limit $1
+            """,*body.parameters(limit))
+            return _page("objectives",[dict(r) for r in rows],limit)
         finally:
             await conn.close()
-        return {"objectives": [dict(r) for r in rows]}
 
     @router.post("/objectives/{objective_id}/cancel")
-    async def cancel_objective(objective_id: UUID, actor: UUID = Depends(identity)):
+    async def cancel_objective(objective_id: UUID, body: ObjectiveCancellation, actor: UUID = Depends(identity)):
         caller = await _require_admin(actor, "objectives.cancel")
+        if not body.reason.strip():
+            raise HTTPException(422,"An audit reason is required")
         conn = await _db_conn()
         try:
             async with conn.transaction():
                 requests = await conn.fetch("""
                     select id from private.aai_execution_requests
-                    where objective_id=$1 and status in ('pending','dispatched')
+                    where objective_id=$1 and workspace_id=$2 and status in ('pending','dispatched')
                     order by id for update
-                """, objective_id)
+                """, objective_id,body.workspace_id)
                 row = await conn.fetchrow("""
-                    select workspace_id, actor_id, cancelled_at, expires_at>now() as active
-                    from private.objective_intakes where id=$1 and erased_at is null for update
-                """, objective_id)
+                    select workspace_id,actor_id,cancelled_at,expires_at>clock_timestamp() as active
+                    from private.objective_intakes
+                    where id=$1 and workspace_id=$2 and version=$3 and erased_at is null for update
+                """, objective_id,body.workspace_id,body.expected_version)
                 if not row:
-                    raise HTTPException(404, "Objective not found")
-                scope = (objective_id, row["workspace_id"], row["actor_id"])
+                    raise HTTPException(409,"Objective changed. Refresh and review the latest revision.")
+                if not await conn.fetchval("""
+                    select 1 from private.admin_role_assignments a
+                    join private.admin_role_permissions p using(role_key)
+                    where a.user_id=$1 and p.permission_key='objectives.cancel'
+                      and a.workspace_id is null and a.organization_id is null
+                      and a.revoked_at is null and a.suspended_at is null
+                      and private.admin_account_active(a.user_id) for share of a,p
+                """,actor):
+                    raise HTTPException(403,"Objective administration unavailable")
+                scope = (objective_id,row["workspace_id"],row["actor_id"])
                 if row["active"] and not row["cancelled_at"]:
                     await conn.execute("""
                         update private.objective_intakes set cancelled_at=clock_timestamp(),version=version+1
-                        where id=$1
-                    """, objective_id)
-                await conn.execute("""
+                        where id=$1 and workspace_id=$2 and actor_id=$3
+                    """, *scope)
+                pending = await conn.fetch("""
                     update private.aai_execution_requests set status='cancelled',
                         cancelled_at=clock_timestamp(),updated_at=clock_timestamp()
                     where objective_id=$1 and workspace_id=$2 and actor_id=$3 and status='pending'
+                    returning id
                 """, *scope)
                 jobs = await conn.fetch("""
-                    select j.id,j.state from private.aai_execution_requests r
-                    join private.durable_jobs j on j.id=r.job_id and j.workspace_id=r.workspace_id
-                      and j.actor_id=r.actor_id and j.resource_id=r.objective_id and j.kind='team_run'
-                    where r.objective_id=$1 and r.workspace_id=$2 and r.actor_id=$3
-                      and r.status='dispatched' and j.state in ('queued','running')
-                    order by j.id for update of j
-                """, *scope)
+                    select j.id,j.state from private.durable_jobs j
+                    where j.workspace_id=$2 and j.actor_id=$3 and j.state in ('queued','running') and (
+                        (j.kind='team_run' and j.resource_id=$1 and exists(
+                            select from private.aai_execution_requests r where r.job_id=j.id and r.objective_id=$1
+                              and r.workspace_id=$2 and r.actor_id=$3 and r.status='dispatched'))
+                        or (j.kind='local_chat' and exists(
+                            select from private.objective_model_runs b where b.run_id=j.id and b.objective_id=$1
+                              and b.workspace_id=$2 and b.actor_id=$3 and b.objective_version=$4))
+                    ) order by j.id for update of j
+                """,*scope,body.expected_version)
+                if not pending and not jobs and (not row["active"] or row["cancelled_at"]):
+                    raise HTTPException(409,"No current objective work to cancel.")
                 for job in jobs:
                     await _request_job_cancellation(conn, job["id"])
                 status = "cancel_requested" if any(j["state"] == "running" for j in jobs) else "cancelled"
                 await conn.execute(
-                    "insert into public.audit_events (actor_user_id, event_type, metadata) values ($1, 'admin.objective_cancel_requested', $2::jsonb)",
-                    caller.user_id,
-                    json.dumps({"objective_id": str(objective_id), "requests": len(requests), "status": status}),
+                    "insert into public.audit_events (actor_user_id,workspace_id,event_type,metadata) values ($1,$2,'admin.objective_cancel_requested',$3::jsonb)",
+                    caller.user_id,body.workspace_id,
+                    json.dumps({"objective_id":str(objective_id),"requests":len(requests),"status":status,
+                                "version":body.expected_version,"reason":redact_secrets(body.reason.strip())}),
                 )
         finally:
             await conn.close()
