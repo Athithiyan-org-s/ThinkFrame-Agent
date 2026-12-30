@@ -89,6 +89,8 @@ async function request<T>(
 ): Promise<T> {
   const res = await fetch(`${baseUrl.replace(/\/$/, '')}${path}`, {
     ...init,
+    signal:init?.signal??AbortSignal.timeout(path.endsWith('/transfer')?3660000:
+      path.endsWith('/load')||path.endsWith('/infer')?150000:45000),
     redirect: "error", cache: "no-store", credentials: "omit",
     headers: {
       'Content-Type': 'application/json',

@@ -13,6 +13,9 @@ export function AdminSession({ children }: {
   const [factors, setFactors] = useState<Factor[]>([]);
   const [factor, setFactor] = useState('');
   const [qr, setQr] = useState('');
+  const [checking,setChecking]=useState(Boolean(client));
+  const [retry,setRetry]=useState(0);
+  const [unavailable,setUnavailable]=useState(false);
   const [token, setToken] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -21,6 +24,7 @@ export function AdminSession({ children }: {
 
   function clear() {
     generation.current++;
+    setChecking(false);setUnavailable(false);
     setToken('');
     setStep('password');
     setFactor('');
@@ -45,47 +49,55 @@ export function AdminSession({ children }: {
     const auth = client.auth;
     let active = true;
     const {data} = auth.onAuthStateChange((event, session) => {
-      if (event === 'SIGNED_OUT') clear();
+      if (event==='SIGNED_OUT'||(event==='INITIAL_SESSION'&&!session))clear();
       if ((event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') && session) {
         const version = ++generation.current;
+        setChecking(true);setUnavailable(false);
         const restore = async () => {
           const level = await auth.mfa.getAuthenticatorAssuranceLevel(session.access_token);
           if (!active || version !== generation.current) return;
+          if(level.error)throw level.error;
           if (level.data?.currentLevel !== 'aal2' || !session.user.email_confirmed_at) {
             clear();
             forgetPreview();
             return;
           }
-          for (const delay of [0, 1000, 2500, 5000]) {
+          for (const delay of [0, 1000, 2500, 5000,10000,15000]) {
             if (delay) await new Promise(resolve=>window.setTimeout(resolve,delay));
             if (!active || version !== generation.current) return;
             try {
               const caps = await adminApi.capabilities(apiBase, session.access_token);
               if (!active || version !== generation.current) return;
               if (caps.user_id !== session.user.id || !caps.permissions.includes('dashboard.read')) break;
+              if(!session.expires_at||session.expires_at*1000<=Date.now())break;
+              setChecking(false);
               setToken(session.access_token);
               setNotice('');
               return;
             } catch (error) {
-              if (error instanceof AdminApiError && error.status < 500) break;
+              if (error instanceof AdminApiError && [401,403].includes(error.status)) break;
+              if(delay===15000)throw error;
               if (active && version === generation.current) {
                 setToken('');
                 setNotice('Reconnecting to the administration service…');
               }
             }
           }
-          throw Error();
+          if(active&&version===generation.current){
+            clear();forgetPreview();
+            setNotice('Administrator access expired. Sign in again.');
+          }
         };
         window.setTimeout(() => void restore().catch(() => {
           if (active && version === generation.current) {
-            clear();
-            setNotice('Administrator access expired. Sign in again.');
+            setToken('');setChecking(false);setUnavailable(true);
+            setNotice('Unable to confirm administrator access. Reconnect when the service is available.');
           }
         }), 0);
       }
     });
     return () => { active = false; data.subscription.unsubscribe(); };
-  }, []);
+  }, [retry]);
 
   useEffect(() => {
     if (!token || !client) return;
@@ -94,7 +106,10 @@ export function AdminSession({ children }: {
     const renew = async () => {
       const {data, error} = await auth.getSession();
       if (generation.current !== current) return;
-      if (error || !data.session || data.session.expires_at! * 1000 <= Date.now()) {
+      if(error&&(!error.status||error.status>=500)){
+        setToken('');setChecking(true);setRetry(n=>n+1);return;
+      }
+      if (error || !data.session || !data.session.expires_at || data.session.expires_at * 1000 <= Date.now()) {
         clear();
         forgetPreview();
         setNotice('Session expired. Sign in again.');
@@ -109,7 +124,8 @@ export function AdminSession({ children }: {
   }, [token]);
 
   async function submit(data: FormData) {
-    if (busy || !client || !apiBase) return;
+    if (busy || checking || !client || !apiBase) return;
+    setUnavailable(false);
     const auth = client.auth;
     setBusy(true);
     setNotice('');
@@ -209,9 +225,13 @@ export function AdminSession({ children }: {
             pattern="[0-9]{6}" maxLength={6} placeholder="000000" required /></label>
         </>}
         <div role="alert">{!client || !apiBase ? 'Admin authentication is not configured.' : notice}</div>
-        <button className="access-primary" disabled={busy || !client || !apiBase} type="submit">
-          {busy ? 'Please wait…' : login ? 'Continue →' : step === 'enroll' ? 'Generate private QR code' : 'Verify and open dashboard'}
+        <button className="access-primary" disabled={busy || checking || !client || !apiBase} type="submit">
+          {checking?'Confirming session…':busy ? 'Please wait…' : login ? 'Continue →' : step === 'enroll' ? 'Generate private QR code' : 'Verify and open dashboard'}
         </button>
+        {unavailable&&<button type="button" disabled={busy} onClick={()=>{
+          setChecking(true);setUnavailable(false);setRetry(n=>n+1);
+        }}>Reconnect session</button>}
+        {checking&&<button type="button" disabled={busy} onClick={()=>void disconnect()}>Sign out</button>}
         {!login && <button type="button" disabled={busy} onClick={() => void disconnect()}>Back to sign-in</button>}
       </form>
       <footer>Restricted access · Multi-factor authentication required</footer>

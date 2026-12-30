@@ -222,7 +222,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
       setHardware(null);
       setOverview(null);
       setServices([]);
-      setRetryRead(err instanceof TypeError || (err instanceof AdminApiError && err.status >= 500));
+      setRetryRead(err instanceof TypeError || (err instanceof DOMException && err.name==="TimeoutError") || (err instanceof AdminApiError && err.status >= 500));
       if (err instanceof AdminApiError) {
         setError(`[${err.status}] ${err.message}`);
       } else {

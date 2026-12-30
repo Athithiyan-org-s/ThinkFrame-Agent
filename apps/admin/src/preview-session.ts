@@ -50,7 +50,10 @@ export function previewStorage(channel:string,envelope:string) {
     },
     async setItem(name:string,value:string) {
       name=physical(name);
-      const version=invalidate(name);
+      // Keep the last complete envelope until its replacement is encrypted.
+      // A refresh or HMR remount during WebCrypto must not erase the session.
+      const version=(versions.get(name)??0)+1;
+      versions.set(name,version);
       const iv=crypto.getRandomValues(new Uint8Array(12));
       const data=await crypto.subtle.encrypt({
         name:'AES-GCM',iv,additionalData:encoder.encode(name),
