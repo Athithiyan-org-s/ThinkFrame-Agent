@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {adminApi, AdminApiError, type ApprovedSource, type CatalogEntry} from './api';
+import {adminApi, AdminApiError, type MergeQueue, type ApprovedSource, type CatalogEntry} from './api';
 
 export function Catalog({base, token, manage}: {base: string; token: string; manage: boolean}) {
   const [models, setModels] = useState<CatalogEntry[]>([]);
@@ -55,6 +55,7 @@ export function Catalog({base, token, manage}: {base: string; token: string; man
         </button>
       </details>)}
     </>}
+    {manage && <MergeKit base={base} token={token}/> }
     <p role="status">{status}</p>
     {models.length > 0 && <div className="table-wrap"><table>
       <thead><tr><th>Model</th><th>Engine</th><th>Size</th><th>Catalog</th><th>Actions</th></tr></thead>
@@ -71,4 +72,45 @@ export function Catalog({base, token, manage}: {base: string; token: string; man
       </tr>)}</tbody>
     </table></div>}
   </section>;
+}
+
+function MergeKit({base,token}:{base:string;token:string}){
+  const [report,setReport]=useState<MergeQueue>();
+  const [pending,setPending]=useState(false);
+  const [message,setMessage]=useState('');
+  async function update(review?:string,job?:string){
+    if(pending)return;
+    if(review&&!window.confirm(job?'Request cancellation of '+job+'?':'Dispatch the entire reviewed CPU queue '+review+'?'))return;
+    setPending(true);
+    setMessage('Reading offline worker receipts…');
+    try{
+      if(review){
+        const receipt=await adminApi.mergeCommand(base,token,review,job);
+        if(receipt.review!==review||receipt.action!==(job?'cancel':'start'))throw Error();
+      }
+      setReport(await adminApi.mergeQueue(base,token));
+      setMessage(review?'Command submitted. Refresh for worker acknowledgement.':'Latest recorded worker states');
+    }catch(e){
+      setReport(undefined);
+      setMessage(e instanceof AdminApiError?e.message:'Queue unavailable. Refresh before retrying.');
+    }finally{setPending(false);}
+  }
+  return <details style={{overflowWrap:'anywhere'}}>
+    <summary>MergeKit · offline CPU queue</summary>
+    <p>Only operator-reviewed bundles can run. Candidates require separate review before promotion.</p>
+    <button disabled={pending} onClick={()=>void update()}>Refresh queue</button>
+    <p role="status">{message}</p>
+    {report&&<>
+      <p>Review {report.review}</p>
+      {report.jobs.map(item=><article key={item.job}>
+        <strong>{item.method} · {item.weight_percent}% · {item.state}</strong>
+        <p>Job {item.job}</p>
+        {item.sources.map(source=><p key={source}>Source {source}</p>)}
+        {item.cancel_requested?<p>Cancellation requested</p>:
+          !['awaiting_review','failed','cancelled'].includes(item.state)&&
+          <button disabled={pending} onClick={()=>void update(report.review,item.job)}>Request cancellation</button>}
+      </article>)}
+      {report.ready&&<button disabled={pending} onClick={()=>void update(report.review)}>Dispatch reviewed queue</button>}
+    </>}
+  </details>;
 }

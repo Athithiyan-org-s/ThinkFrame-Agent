@@ -27,6 +27,7 @@ from fastapi import APIRouter, FastAPI, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, StrictBool
 
 from fastapi import Request
+from admin_merge import MergeAction, queue as merge_queue, send as send_merge
 from admin_downloads import Transfer, checked_identity, sources, stage
 from admin_ssrf import SSRFBlockedError, pinned_http_probe
 
@@ -596,6 +597,29 @@ def install_admin_routes(app: FastAPI, identity) -> None:
             result.append({**summary, "published": prior is not None, "changed": prior is not None and prior != summary})
         result.extend({**value, "missing": True, "published": True} for value in existing.values())
         return {"models": result}
+
+    @router.get("/local-models/merge")
+    async def get_merge(actor: UUID = Depends(identity)):
+        await _require_admin(actor, "models.manage")
+        return merge_queue()[1]
+
+    @router.post("/local-models/merge")
+    async def control_merge(body: MergeAction, actor: UUID = Depends(identity)):
+        await _require_admin(actor, "models.manage")
+        conn = await _db_conn()
+        try:
+            await conn.execute("""
+                insert into public.audit_events(actor_user_id,event_type,metadata)
+                values ($1,'admin.merge_command_requested',$2::jsonb)
+            """, actor, body.model_dump_json())
+            if body.action == "start" and await conn.fetchval(
+                    "select maintenance_mode or draining from private.admin_maintenance_state where id=true") is not False:
+                raise HTTPException(409, "Platform unavailable for dispatch")
+            root, report = merge_queue()
+            send_merge(root, report, body)
+            return {"review":body.review,"action":body.action}
+        finally:
+            await conn.close()
 
     @router.get("/local-models/sources")
     async def approved_sources(actor: UUID = Depends(identity)):

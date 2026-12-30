@@ -3516,3 +3516,5 @@ Phase 20 · In Progress — Prioritize new chat and productivity, move caller-ow
 Phase 20 · S2-05 · In Progress — Admin reviews immutable training requests under training.manage with audited cancellation and database dispatch enforcement across clients. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — Operator allowlisted GGUF installation and removal require global model permission, AAL2, immutable revision and digest with audit and separate publication. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — Optional isolated MergeKit control mount supports reviewed queue dispatch, cancellation and candidate status without container privileges or direct serving activation. Owner validation pending.

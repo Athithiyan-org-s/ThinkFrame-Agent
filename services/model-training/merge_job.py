@@ -19,6 +19,13 @@ from select_bundle import verify_bundle
 ROOT = Path("/outputs")
 INPUT = Path("/inputs")
 CANCELLED = False
+CONTROL = Path(os.environ["THINKFRAME_MERGE_CONTROL"]) if os.getenv("THINKFRAME_MERGE_CONTROL") else None
+
+
+def stopped(job):
+    return CANCELLED or (job / "cancel").exists() or (
+        CONTROL is not None and (CONTROL / f"{job.name}.cancel").exists())
+
 
 
 def cancel(*_):
@@ -37,6 +44,10 @@ def persist(path, value):
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+    if CONTROL is not None and path.name == "status.json":
+        persist(CONTROL / (path.parent.name + ".status"), value)
 
 
 def signature(directory, entries):
@@ -71,7 +82,7 @@ def execute(command, job):
     deadline = time.monotonic() + 3600
     try:
         while child.poll() is None:
-            if CANCELLED or (job / "cancel").exists():
+            if stopped(job):
                 raise InterruptedError
             if time.monotonic() >= deadline:
                 raise TimeoutError
@@ -100,7 +111,7 @@ def merge(job, request, receipt):
     models = []
     size = 0
     for digest in request["sources"]:
-        if CANCELLED or (job / "cancel").exists():
+        if stopped(job):
             raise InterruptedError
         bundle = INPUT / "bundles" / digest
         manifest = verify_bundle(bundle, digest)
@@ -147,7 +158,7 @@ def merge(job, request, receipt):
             raise ValueError("Output architecture changed")
         if any(output.get(k) != v for k, v in tokenizer.items()):
             raise ValueError("Output tokenizer changed")
-        if CANCELLED or (job / "cancel").exists():
+        if stopped(job):
             raise InterruptedError
         persist(Path(temp) / "candidate.json", dict(sources=request["sources"], license=license_id,
                 artifacts=output, review_reference=request["review_reference"], approved=False))
@@ -233,6 +244,26 @@ def main():
             if not status.exists():
                 persist(status, dict(job=key, state="queued", at=time.time(), device="cpu"))
 
+        if CONTROL is not None:
+            # The control volume cannot supply recipes, weights or paths.
+            persist(CONTROL / (digest + ".queue"), {"jobs":[
+                {"job":key, "method":item["method"], "weight_percent":item["weight_percent"],
+                 "sources":item["sources"]} for key,item in jobs.items()]})
+            for key in jobs:
+                status = checked_json(directory_for(key) / "status.json", 4096)
+                persist(CONTROL / (key + ".status"), status)
+            ticket = CONTROL / (digest + ".start")
+            while not CANCELLED:
+                persist(CONTROL / (digest + ".ready"), {"at":time.time()})
+                if ticket.is_file() and not ticket.is_symlink():
+                    approval = checked_json(ticket, 4096)
+                    (CONTROL / (digest + ".ready")).unlink(missing_ok=True)
+                    ticket.unlink()
+                    if approval.get("review") == digest and 0 <= time.time()-approval["at"] <= 30:
+                        break
+                time.sleep(2)
+            (CONTROL / (digest + ".ready")).unlink(missing_ok=True)
+
         failed = 0
         for key, item in jobs.items():
             if CANCELLED:
@@ -241,7 +272,7 @@ def main():
             if status.get("job") != key:
                 raise ValueError("Job identity mismatch")
             # A queue restart resumes interrupted stages, never a terminal denial.
-            if "approved_queue" in request and status.get("state") in {"cancelled", "failed"}:
+            if (CONTROL is not None or "approved_queue" in request) and status.get("state") in {"cancelled", "failed"}:
                 failed = 1
                 continue
             try:

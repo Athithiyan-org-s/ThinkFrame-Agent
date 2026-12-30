@@ -122,10 +122,19 @@ export interface CatalogEntry {
   adapter_type?: string;
 }
 
+export type MergeQueue = {
+  review:string; ready:boolean;
+  jobs:Array<{job:string;method:string;weight_percent:number;sources:string[];state:string;cancel_requested:boolean}>;
+};
 export type ApprovedSource = {
   repository:string; revision:string; filename:string; size_bytes:number; sha256:string;
 };
 export const adminApi = {
+  mergeQueue:(base:string,token:string)=>request<MergeQueue>(base,token,'/v1/admin/local-models/merge'),
+  mergeCommand:(base:string,token:string,review:string,job?:string)=>
+    request<{review:string;action:string}>(base,token,'/v1/admin/local-models/merge',{
+      method:'POST',body:JSON.stringify({review,job,action:job?'cancel':'start'}),
+    }),
   sources: (base:string,token:string) =>
     request<{sources:Array<{source:ApprovedSource;installed:boolean}>}>(base,token,'/v1/admin/local-models/sources'),
   transfer: (base:string,token:string,source:ApprovedSource,action:'install'|'delete') =>
