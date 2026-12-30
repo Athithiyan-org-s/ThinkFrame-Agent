@@ -333,12 +333,15 @@ export const adminApi = {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
-  trainingDecision:(base:string,token:string,id:string,workspace_id:string,decision_digest:string,action:'approve'|'cancel')=>
-    request<{job_id:string;action:string}>(base,token,'/v1/admin/training/'+encodeURIComponent(id)+'/decision',{
-      method:'POST',body:JSON.stringify({workspace_id,decision_digest,action,confirmed:true})
+  trainingDecision:(base:string,token:string,row:Record<string,unknown>,action:'approve'|'cancel',reason:string)=>
+    request<{job_id:string;action:string}>(base,token,'/v1/admin/training/'+encodeURIComponent(String(row.id))+'/decision',{
+      method:'POST',body:JSON.stringify({workspace_id:row.workspace_id,decision_digest:row.decision_digest,
+        fence:row.fence,expected_state:row.state,expected_approval:row.approved_at,action,reason,confirmed:true})
     }),
-  trainingRuns: (base: string, token: string) =>
-    request<{ execution_enabled:boolean; training_runs: Array<Record<string, unknown>> }>(base, token, '/v1/admin/training'),
+  trainingRuns: (base:string,token:string,filter:Search,active:boolean) =>
+    request<{execution_enabled:boolean;training_runs:Array<Record<string, unknown>>;next:Cursor|null}>(
+      base,token,'/v1/admin/training/search?active='+active,{
+        method:'POST',body:JSON.stringify({query:filter.query,...filter.history.at(-1)})}),
   updateMaintenance: (
     base: string,
     token: string,

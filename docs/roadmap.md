@@ -2119,3 +2119,5 @@ Phase 08 · AAI-07 · In Progress — local releases recheck the published endpo
 Phase 19 · AAI-07 · In Progress — local usage references, active membership filtering for workspace identifiers and receipt details across five clients. Owner validation pending.
 
 Phase 19 · In Progress — live delegation catalog filters rank and permissions, and role assignment rejects changed permission sets and ambiguous scopes. Owner validation pending.
+
+Phase 17 · AAI-07 · In Progress — searchable training history, profile resource ceilings and state, fence and approval checks for audited decisions. Owner validation pending.

@@ -93,6 +93,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
     maintenance: { maintenance_mode: boolean; draining: boolean; updated_at:string };
   } | null>(null);
   const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
+  const [activeTraining,setActiveTraining]=useState(true);
   const [trainingEnabled,setTrainingEnabled]=useState(false);
   const [modelsScan, setModelsScan] = useState<LocalModelInspectResponse | null>(null);
   const [vramCheck, setVramCheck] = useState<LocalModelInspectResponse | null>(null);
@@ -213,8 +214,9 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
         if(stale())return;
         setRows([res.policy]);
       } else if (tab === 'training') {
-        const res = await adminApi.trainingRuns(apiBase, token);
+        const res = await adminApi.trainingRuns(apiBase, token,search,activeTraining);
         if(stale())return;
+        setNextPage(res.next);
         setTrainingEnabled(res.execution_enabled);
         setRows(res.training_runs);
       } else if (tab === 'workflows') {
@@ -269,7 +271,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
     } finally {
       if(!stale())setLoading(false);
     }
-  }, [apiBase, tab, token, search]);
+  }, [apiBase, tab, token, search,activeTraining]);
 
   useEffect(() => {
     void loadActiveTab();
@@ -381,13 +383,15 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
           <div className="section-title"><h2>{TABS.find(t=>t.key===tab)?.label}</h2>
             {['overview','hardware','infrastructure'].includes(tab) && !error && <span role="status">{loading?'Refreshing…':'Refreshes every 15 seconds while visible'}</span>}
           </div>
-          {['users','workspaces','security','marketplace','objectives'].includes(tab)&&<form key={tab} className="card record-controls"
+          {['users','workspaces','security','marketplace','objectives','training'].includes(tab)&&<form key={tab} className="card record-controls"
             onSubmit={event=>{
               event.preventDefault();
               const query=String(new FormData(event.currentTarget).get('q')??'').trim();
               setSearch({query,history:[]});
             }}>
-            <label>{tab==='objectives'?'Objective, workspace ID or status':tab==='marketplace'?'Listing, publisher, workspace ID or status':tab==='users'?'Email, name or ID':tab==='security'?'Audit event, actor or workspace ID':'Workspace name, type or ID'}
+            {tab==='training'&&<label><input type="checkbox" checked={activeTraining} disabled={loading}
+              onChange={e=>{setActiveTraining(e.target.checked);setSearch({...search,history:[]})}}/>Queued and running only</label>}
+            <label>{tab==='training'?'Model, job, device, workspace or status':tab==='objectives'?'Objective, workspace ID or status':tab==='marketplace'?'Listing, publisher, workspace ID or status':tab==='users'?'Email, name or ID':tab==='security'?'Audit event, actor or workspace ID':'Workspace name, type or ID'}
               <input type="search" name="q" maxLength={128} autoComplete="off" defaultValue={search.query}/>
             </label>
             <button disabled={loading}>Search all</button>
@@ -668,10 +672,12 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
             {caps.permissions.includes('training.manage') && rows.filter(r=>['queued','running'].includes(String(r.state))&&!r.cancel_requested_at).map(r=>{
               async function decide(action:'approve'|'cancel'){
                 const message=action==='approve'?'Approve execution of':'Request cancellation of';
-                if(!window.confirm(message+' training job '+r.id+' in workspace '+r.workspace_id+'?'))return;
+                const reason=window.prompt(message+' training job '+r.id+' in workspace '+r.workspace_id+
+                  ' at fence '+r.fence+'? Enter the audit reason.')?.trim();
+                if(!reason)return;
                 setLoading(true);setError(null);
                 try{
-                  const result=await adminApi.trainingDecision(apiBase,token,String(r.id),String(r.workspace_id),String(r.decision_digest),action);
+                  const result=await adminApi.trainingDecision(apiBase,token,r,action,reason);
                   if(result.job_id!==r.id||result.action!==action)throw Error();
                   await loadActiveTab();
                 }catch(e){setError(e instanceof AdminApiError?e.message:'Decision unconfirmed. Refresh before retrying.');}
@@ -679,7 +685,9 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
               }
               return <details key={String(r.id)}>
                 <summary>{String(r.model_id??'Training request')} · {String(r.state)} · {String(r.id)}</summary>
-                <p>Workspace {String(r.workspace_id)} · {String(r.device)} · Up to {String(r.max_steps)} steps</p>
+                <p>Workspace {String(r.workspace_id)} · {String(r.device)} · Attempt {String(r.attempt)} · Fence {String(r.fence)}</p>
+                {r.mode ? <p>{String(r.mode)} · Up to {String(r.max_steps)} steps in {String(r.max_seconds)} seconds
+                  · {String(r.memory_mib)} MiB memory · {String(r.storage_bytes)} bytes storage</p>:<p>Training profile unavailable</p>}
                 <p>Deadline {String(r.deadline)} · Profile {String(r.profile_sha256)}</p>
                 <p>Decision {String(r.decision_digest)}</p>
                 {r.approved_at && r.reviewer_active ? <p>{r.approved?'Approved':'Approval currently inactive'}</p>:
@@ -689,6 +697,10 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
             })}
           </section>}
 
+          {caps && tab==='training' && <section className="card">
+            <h2>Training records</h2>
+            <Records key={search.history.length+search.query+activeTraining} rows={rows} loading={loading}/>
+          </section>}
           {caps && (tab==='workflows'||(tab==='objectives'&&caps.permissions.includes('agents.read'))) &&
             <section className="card">
               <h2>{tab==='workflows'?'Active workflow jobs':'Active agent and team jobs'}</h2>
@@ -719,7 +731,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                   }}>Request cancellation</button>:'—':undefined}/>
           </section>}
 
-          {caps && (tab!=='objectives'||caps.permissions.includes('agents.read')) && !['marketplace','usage', 'overview', 'models', 'security', 'maintenance', 'users', 'features', 'providers', 'hardware', 'infrastructure'].includes(tab) && (
+          {caps && (tab!=='objectives'||caps.permissions.includes('agents.read')) && !['training','marketplace','usage', 'overview', 'models', 'security', 'maintenance', 'users', 'features', 'providers', 'hardware', 'infrastructure'].includes(tab) && (
             <section className="card">
               <h2>{tab==='objectives'?'Recent agents and teams':TABS.find((t) => t.key === tab)?.label}</h2>
               <Records key={tab+search.history.length+search.query} rows={rows.filter(r=>!isActiveJob(r)&&r.kind!=='objective')} loading={loading}
