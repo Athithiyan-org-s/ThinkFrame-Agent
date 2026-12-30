@@ -57,6 +57,7 @@ export type ModelResources = {
 
 export interface LocalModelInspectResponse {
   gpu_available?:boolean;
+  chat_configured?:boolean;
   devices?:GpuInfo[];
   gpu_restricted?:boolean;
   loaded_filename?:string|null;
@@ -188,7 +189,7 @@ export const adminApi = {
       `/v1/admin/objectives/${encodeURIComponent(objectiveId)}/cancel`,
       { method: 'POST' },
     ),
-  loadLocalModel: (base: string, token: string, filename: string, resources: ModelResources) =>
+  loadLocalModel: (base: string, token: string, filename: string, resources: ModelResources & {serve_chat:boolean}) =>
     request<{ loaded: boolean; filename: string; pid: number; port: number }>(
       base,
       token,

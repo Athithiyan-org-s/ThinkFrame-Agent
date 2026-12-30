@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from decimal import Decimal, ROUND_UP
 
 from fastapi import HTTPException
-from admin_control_api import _db_conn
+from admin_control_api import _db_conn, local_endpoint
 
 
 @dataclass(frozen=True)
@@ -74,12 +74,16 @@ async def local_provider_available(conn, uid, workspace):
 
 
 async def require_local_provider(conn, uid, workspace, model_id):
-    if model_id != "local" or not workspace:
+    if not workspace:
         raise HTTPException(422,"Select the active local model in a workspace")
     async with conn.transaction():
         await provider_admission(conn,uid,workspace)
         if not await local_provider_available(conn,uid,workspace):
             raise HTTPException(403,"Direct local provider unavailable for this workspace")
+        endpoint = await local_endpoint(conn,uid)
+        if not endpoint or model_id not in ("local",endpoint.model_id):
+            raise HTTPException(409,"Local model unavailable or changed")
+        return endpoint
 
 
 async def _policies(conn, uid, workspace, org, *, lock):

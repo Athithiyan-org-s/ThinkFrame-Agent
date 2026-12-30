@@ -310,6 +310,11 @@ def catalog_summary(model: ModelDiscovery) -> dict:
     }
 
 
+def catalog_actor_allowed(actor):
+    allowed = {s.strip() for s in os.getenv("THINKFRAME_MODEL_CATALOG_ACTORS", "").split(",") if s.strip()}
+    return not allowed or str(actor) in allowed
+
+
 def install_hf_model_routes(app, credentials, authenticated_user, client):
     from offline_api import Bearer
     from admin_control_api import _db_conn
@@ -321,8 +326,7 @@ def install_hf_model_routes(app, credentials, authenticated_user, client):
             async with asyncio.timeout(10), client(origin) as upstream:
                 actor = await authenticated_user(upstream, headers, confirmed=True)
                 await require_active_workspace(upstream, headers, actor)
-                allowed = {s.strip() for s in os.getenv("THINKFRAME_MODEL_CATALOG_ACTORS", "").split(",") if s.strip()}
-                if allowed and str(actor) not in allowed:
+                if not catalog_actor_allowed(actor):
                     raise HTTPException(403, "Local model catalog access required")
             conn = await _db_conn()
             try:

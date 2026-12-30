@@ -37,7 +37,7 @@ export default function ModelActions({stream}:{stream:boolean}) {
       return <label key={id} style={{display:'block',overflowWrap:'anywhere'}}>
         <input type="checkbox" checked={checked} disabled={!checked&&chosen.length>=2}
           onChange={()=>setChosen(previous=>checked?previous.filter(v=>v!==id):[...previous,id])}/>
-        {' '}{id} · {model.maximum_cost_usd===undefined?'Local':'Paid · up to $'+model.maximum_cost_usd+' per request · confirmation required'}
+        {' '}{model.display_name||id} · {model.maximum_cost_usd===undefined?'Local':'Paid · up to $'+model.maximum_cost_usd+' per request · confirmation required'}
       </label>;
     })}
     <nav className="dashboard-actions" aria-label="Model actions">

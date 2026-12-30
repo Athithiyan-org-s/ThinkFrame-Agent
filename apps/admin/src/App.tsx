@@ -89,6 +89,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
   const [trainingEnabled,setTrainingEnabled]=useState(false);
   const [modelsScan, setModelsScan] = useState<LocalModelInspectResponse | null>(null);
   const [vramCheck, setVramCheck] = useState<LocalModelInspectResponse | null>(null);
+  const [serveChat,setServeChat]=useState(false);
   const [gpuId,setGpuId]=useState('');
   const [layers,setLayers]=useState('99');
   const device=modelsScan?.devices?.find(g=>g.uuid===gpuId);
@@ -437,6 +438,12 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                   <label>Minimum free RAM (MiB)<input type="number" required min={0} max={1048576} value={ram} onChange={e=>setRam(e.target.value)}/></label>
                   <label>VRAM reserve (MiB)<input type="number" required min={0} max={1048576} value={reserve} onChange={e=>setReserve(e.target.value)}/></label>
                 </fieldset>
+                {gpuControl && !modelsScan.loaded_filename && <label>
+                  <input type="checkbox" checked={serveChat} disabled={loading} onChange={e=>setServeChat(e.target.checked)}/>
+                  Serve the published text model to eligible chat users on load
+                </label>}
+                {modelsScan.loaded_filename&&<p>{modelsScan.chat_configured?
+                  'Chat requires the original catalog publication. Republishing requires another load.':'Private load · not offered to chat users'}</p>}
                 <p>Memory thresholds apply at admission. Actual allocation varies by model and context.</p>
                 <div className="record-controls">
                   <input type="search" placeholder="Filter models" aria-label="Filter models" value={modelQuery} onChange={e=>setModelQuery(e.target.value)}/>
@@ -473,7 +480,9 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                             if(!event.currentTarget.form?.reportValidity())return;
                             setLoading(true);setError(null);setInferOutput(null);
                             try{
-                              const res=await adminApi.loadLocalModel(apiBase,token,f.filename,resources);
+                              if(serveChat&&!window.confirm('Serve '+f.filename+' to authorized chat users?'))return;
+                              const res=await adminApi.loadLocalModel(apiBase,token,f.filename,{...resources,serve_chat:serveChat});
+                              setServeChat(false);
                               setInferOutput('Loaded '+res.filename+' on port '+res.port);
                               await loadActiveTab();
                             }catch(e){setError(e instanceof Error?e.message:'Load unconfirmed. Refresh before retrying.');}

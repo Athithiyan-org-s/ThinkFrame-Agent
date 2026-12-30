@@ -15,7 +15,7 @@ from uuid import UUID
 import httpx
 from fastapi import HTTPException
 
-from admin_control_api import _db_conn, local_server_port
+from admin_control_api import _db_conn, local_endpoint
 from admin_ssrf import SSRFBlockedError, resolve_and_pin_url
 
 
@@ -140,7 +140,7 @@ async def discover_available_models(user_id: UUID, workspace_id: UUID | None = N
                 if exc.status_code == 503:
                     return []
                 raise
-            local = await local_provider_available(conn,user_id,workspace_id)
+            local = await local_endpoint(conn,user_id) if await local_provider_available(conn,user_id,workspace_id) else None
             byok = await conn.fetch(
                 "select distinct on (provider_key) provider_key, is_paid, secret_ciphertext like 'v1.%' as sealed "
                 "from private.provider_byok_credentials where scope_type = 'user' and owner_user_id = $1 and revoked_at is null "
@@ -156,9 +156,9 @@ async def discover_available_models(user_id: UUID, workspace_id: UUID | None = N
     if local:
         try:
             async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
-                response = await client.get(f"http://127.0.0.1:{local_server_port()}/health")
+                response = await client.get(f"http://127.0.0.1:{local.port}/health",headers=local.headers)
                 if response.status_code == 200:
-                    models.append({"provider_key": "local_llama_cpp", "model_id": "local",
+                    models.append({"provider_key": "local_llama_cpp", "model_id": local.model_id, "display_name":local.display_name,
                                    "tier": "free_local", "capabilities": ["chat"]})
         except (httpx.HTTPError, ValueError):
             pass
@@ -220,15 +220,15 @@ async def execute_provider_chat(
     if provider_key == "local_llama_cpp":
         conn = await _db_conn()
         try:
-            await require_local_provider(conn, user_id, workspace_id, model_id)
+            local = await require_local_provider(conn, user_id, workspace_id, model_id)
         finally:
             await conn.close()
-        port = local_server_port()
+        port = local.port
         url = f"http://127.0.0.1:{port}/v1/chat/completions"
         async with httpx.AsyncClient(timeout=httpx.Timeout(60.0), trust_env=False) as client:
             resp = await client.post(
                 url,
-                json={"model": model_id, "messages": messages, "max_tokens": max_tokens, "temperature": temperature},
+                headers=local.headers, json={"model": local.alias, "messages": messages, "max_tokens": max_tokens, "temperature": temperature},
             )
         if resp.status_code != 200:
             raise HTTPException(502, f"Local llama-server error {resp.status_code}")
@@ -400,28 +400,28 @@ async def stream_provider_chat(
 ) -> AsyncIterator[str]:
     if provider_key != "local_llama_cpp" or is_provider_in_cooldown(provider_key):
         raise HTTPException(403, "Local stream unavailable")
-    if not workspace_id or model_id != "local" or not messages or any(
+    if not workspace_id or not messages or any(
         set(m) != {"content", "role"} or not isinstance(m["content"], str)
         or m["role"] not in ("user", "assistant", "system") for m in messages
     ):
         raise HTTPException(422, "Invalid local conversation")
     conn = await _db_conn()
     try:
-        await require_local_provider(conn, user_id, workspace_id, model_id)
+        local = await require_local_provider(conn, user_id, workspace_id, model_id)
     finally:
         await conn.close()
-    return _local_events(user_id, workspace_id, model_id, messages, max_tokens, temperature)
+    return _local_events(user_id, workspace_id, model_id, messages, max_tokens, temperature,local)
 
 
-async def _local_events(user_id, workspace_id, model_id, messages, max_tokens, temperature) -> AsyncIterator[str]:
-    url = f"http://127.0.0.1:{local_server_port()}/v1/chat/completions"
-    payload = {"model": model_id, "messages": messages, "max_tokens": max_tokens,
+async def _local_events(user_id, workspace_id, model_id, messages, max_tokens, temperature,local) -> AsyncIterator[str]:
+    url = f"http://127.0.0.1:{local.port}/v1/chat/completions"
+    payload = {"model": local.alias, "messages": messages, "max_tokens": max_tokens,
                "temperature": temperature, "stream": True, "stream_options": {"include_usage": True}}
     usage = {}
     size = 0
     try:
         async with httpx.AsyncClient(timeout=60, trust_env=False) as client:
-            async with client.stream("POST", url, json=payload) as response:
+            async with client.stream("POST", url, json=payload,headers=local.headers) as response:
                 response.raise_for_status()
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):

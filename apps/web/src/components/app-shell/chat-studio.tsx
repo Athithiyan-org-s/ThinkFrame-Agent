@@ -259,7 +259,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
   function picker(id:string,change:(id:string)=>void,label:string) {
     return <select aria-label={label} disabled={busy||loading} value={id} onChange={e=>change(e.target.value)}>
       <option value="">{loading?'Loading models…':label}</option>
-      {models.map(m=><option key={key(m)} value={key(m)}>{m.maximum_cost_usd?'Paid · ':'Local · '}{m.model_id}{m.maximum_cost_usd?' / '+m.provider_key:''}</option>)}
+      {models.map(m=><option key={key(m)} value={key(m)}>{m.maximum_cost_usd?'Paid · ':'Local · '}{m.display_name||m.model_id}{m.maximum_cost_usd?' / '+m.provider_key:''}</option>)}
     </select>;
   }
   return <>

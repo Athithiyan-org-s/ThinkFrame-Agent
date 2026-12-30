@@ -255,17 +255,47 @@ _LLAMA_SERVER_MODEL: str | None = None
 
 
 _LLAMA_LOCK = asyncio.Lock()
-_LLAMA_PORT: int | None = None
+@dataclass(frozen=True, repr=False)
+class LocalEndpoint:
+    port: int
+    alias: str
+    model_id: str
+    authorization: str
+    publication: datetime | None = None
+    catalog_id: str | None = None
+    display_name: str = "Local llama.cpp"
+
+    @property
+    def headers(self):
+        return {"Authorization":"Bearer "+self.authorization} if self.authorization else {}
 
 
-def local_server_port() -> int:
-    if _LLAMA_SERVER_PROC and _LLAMA_SERVER_PROC.returncode is None and _LLAMA_PORT:
-        return _LLAMA_PORT
-    return int(os.getenv("LLAMA_SERVER_PORT", "18088"))
+_serving: LocalEndpoint | None = None
+
+
+async def local_endpoint(conn, actor):
+    if _LLAMA_SERVER_PROC is None:
+        # An independently operated server must be configured explicitly.
+        port = os.getenv("LLAMA_SERVER_PORT","")
+        if port.isdecimal() and 1024 <= int(port) <= 65535:
+            return LocalEndpoint(int(port),"local","local",os.getenv("LLAMA_API_KEY",""))
+        return None
+    endpoint = _serving
+    if not endpoint or _LLAMA_SERVER_PROC.returncode is not None:
+        return None
+    from hf_models import catalog_actor_allowed
+    if not catalog_actor_allowed(actor):
+        return None
+    if not await conn.fetchval("""
+        select 1 from private.local_catalog_publications
+        where model_id=$1 and published_at=$2
+    """,endpoint.catalog_id,endpoint.publication):
+        return None
+    return endpoint if endpoint is _serving else None
 
 
 async def _stop_server():
-    global _LLAMA_SERVER_PROC, _LLAMA_SERVER_MODEL, _LLAMA_PORT
+    global _LLAMA_SERVER_PROC, _LLAMA_SERVER_MODEL, _serving
     proc = _LLAMA_SERVER_PROC
     if proc and proc.returncode is None:
         try:
@@ -276,7 +306,7 @@ async def _stop_server():
             await proc.wait()
         except ProcessLookupError:
             await proc.wait()
-    _LLAMA_SERVER_PROC = _LLAMA_SERVER_MODEL = _LLAMA_PORT = None
+    _LLAMA_SERVER_PROC = _LLAMA_SERVER_MODEL = _serving = None
 
 
 @asynccontextmanager
@@ -288,16 +318,19 @@ async def _model_lifespan(app):
             await _stop_server()
 
 
-async def _await_model(proc, port, alias):
+async def _await_model(proc, port, alias, secret):
     async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
         async with asyncio.timeout(120):
             while proc.returncode is None:
                 try:
-                    result = await client.get(f"http://127.0.0.1:{port}/v1/models")
+                    models_url = f"http://127.0.0.1:{port}/v1/models"
+                    result = await client.get(models_url, headers={"Authorization":"Bearer "+secret})
                     if result.status_code == 200 and any(
                         row.get("id") == alias for row in result.json().get("data", [])
                     ):
-                        health = await client.get(f"http://127.0.0.1:{port}/health")
+                        if (await client.get(models_url)).status_code not in (401,403):
+                            raise HTTPException(503,"Managed runtime does not enforce authentication")
+                        health = await client.get(f"http://127.0.0.1:{port}/health",headers={"Authorization":"Bearer "+secret})
                         if health.status_code == 200 and proc.returncode is None:
                             return
                 except (httpx.HTTPError, ValueError):
@@ -414,6 +447,7 @@ class TrainingDecision(BaseModel, extra="forbid"):
 
 
 class LocalModelLoadRequest(ModelResources):
+    serve_chat: StrictBool = False
     filename: str
     context_length: int = Field(default=2048, ge=512, le=8192)
     n_gpu_layers: int = Field(default=99, ge=1, le=200)
@@ -791,6 +825,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                 "devices": devices,
                 "gpu_restricted":bool(gpu["gpus"] and not devices),
                 "cpu_slots": _cpu_slots(),
+                "chat_configured":_serving is not None,
                 "loaded_filename": _LLAMA_SERVER_MODEL if _LLAMA_SERVER_PROC and _LLAMA_SERVER_PROC.returncode is None else None,
             }
 
@@ -814,7 +849,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
             return await _load_server(body, caller)
 
     async def _load_server(body, caller):
-        global _LLAMA_SERVER_PROC, _LLAMA_SERVER_MODEL, _LLAMA_PORT
+        global _LLAMA_SERVER_PROC, _LLAMA_SERVER_MODEL, _serving
         model_path = _resolve_approved_gguf(body.filename)
         exe = _llama_executable("llama-server.exe")
         if not exe:
@@ -822,24 +857,47 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         if _LLAMA_SERVER_PROC and _LLAMA_SERVER_PROC.returncode is None:
             raise HTTPException(409, "Unload the active model before starting another")
         resources,environment = await asyncio.to_thread(_resource_arguments, body, model_path)
+        before = model_path.stat()
 
         alias = "local-" + secrets.token_hex(12)
+        secret = secrets.token_urlsafe(32)
+        environment["LLAMA_API_KEY"] = secret
         conn = await _db_conn()
         try:
+            endpoint = None
+            if body.serve_chat:
+                from hf_models import _gguf, ModelType
+                info = await asyncio.to_thread(_gguf,model_path,model_path.parent)
+                if not info or info.model_type != ModelType.text_generation:
+                    raise HTTPException(409,"Only a published text model can serve chat")
+                publication = await conn.fetchval("""
+                    select published_at from private.local_catalog_publications
+                    where model_id=$1 and summary->>'config_hash'=$2
+                """,info.model_id,info.config_hash)
+                if not publication:
+                    raise HTTPException(409,"Publish this model revision before enabling chat")
+                endpoint = LocalEndpoint(body.port,alias,info.model_id+"-"+info.config_hash[:12],
+                                         secret,publication,info.model_id,info.alias)
             _LLAMA_SERVER_PROC = await asyncio.create_subprocess_exec(
                 str(exe), *resources, "-m", str(model_path), "-ngl", str(body.n_gpu_layers),
                 "-c", str(body.context_length), "--port", str(body.port),
                 "--host", "127.0.0.1", "--alias", alias, env=environment,
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             )
-            await _await_model(_LLAMA_SERVER_PROC, body.port, alias)
+            await _await_model(_LLAMA_SERVER_PROC, body.port, alias, secret)
+            after = model_path.stat()
+            if not os.path.samestat(before,after) or before.st_mtime_ns != after.st_mtime_ns or before.st_size != after.st_size:
+                raise HTTPException(409,"Model file changed during load")
+            renewed = await _require_admin(caller.user_id,"models.manage")
+            if "gpu.manage" not in renewed.permissions:
+                raise HTTPException(403,"GPU management permission required")
             result = {**body.model_dump(), "gpu_uuid":environment["CUDA_VISIBLE_DEVICES"], "pid": _LLAMA_SERVER_PROC.pid}
             await conn.execute(
                 "insert into public.audit_events (actor_user_id, event_type, metadata) values ($1, 'admin.local_model_loaded', $2::jsonb)",
                 caller.user_id, json.dumps(result),
             )
             _LLAMA_SERVER_MODEL = body.filename
-            _LLAMA_PORT = body.port
+            _serving = endpoint
             return {"loaded": True, **result}
         except TimeoutError:
             await _stop_server()
