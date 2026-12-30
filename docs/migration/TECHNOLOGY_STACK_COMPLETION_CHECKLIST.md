@@ -3522,3 +3522,5 @@ Phase 20 · S2-05 · In Progress — Optional isolated MergeKit control mount su
 Phase 20 · S2-05 · In Progress — Platform controls apply at template writes, GitHub authorization and scheduling, knowledge promotion and artifact delivery. Python Web moves personal training to account settings. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — Next Models shares live chat discovery, distinguishes local routes from paid ceilings and rejects stale selections before sending. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — All clients supply workspace context and respect output ceilings. Discovery shares the scoped consent and remaining budget calculation with locked reservations. Owner validation pending.

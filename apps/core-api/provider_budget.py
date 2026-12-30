@@ -61,6 +61,54 @@ async def provider_admission(conn, uid, workspace):
     return org
 
 
+async def _policies(conn, uid, workspace, org, *, lock):
+    return await conn.fetch("""
+        select * from private.provider_routing_policies
+        where (scope_type='platform' and scope_id='global')
+           or (scope_type='user' and scope_id=$1)
+           or (scope_type='workspace' and scope_id=$2)
+           or (scope_type='organization' and scope_id=$3)
+        order by scope_type,scope_id
+    """ + (" for update" if lock else ""), str(uid), str(workspace) if workspace else None, str(org) if org else None)
+
+
+async def _remaining(conn, uid, workspace, org, policy):
+    scope = policy["scope_type"]
+    totals = await conn.fetchrow("""
+        select coalesce(sum(estimated_cost_usd) filter
+          (where created_at >= current_date),0) as daily,
+          coalesce(sum(estimated_cost_usd),0) as monthly,
+          bool_or(settlement_status='overrun') as overrun
+        from private.provider_usage_receipts
+        where is_paid_execution and created_at >= date_trunc('month',now())
+        and ($1::text='platform' or ($1='user' and user_id=$2)
+          or ($1='workspace' and workspace_id=$3)
+          or ($1='organization' and organization_id=$4))
+    """, scope, uid, workspace, org)
+    if totals["overrun"]:
+        return Decimal(0)
+    return min(policy[k + "_spend_limit_usd"] - totals[k] for k in ("daily", "monthly"))
+
+
+def _consented(rows, uid, provider):
+    return {"platform", "user"} <= {r["scope_type"] for r in rows} and all(
+        r["paid_enabled"] and r["explicit_consent_at"] and r["explicit_consent_by"]
+        and provider in r["allowed_providers"]
+        and (r["scope_type"] != "user" or r["explicit_consent_by"] == uid)
+        for r in rows
+    )
+
+
+async def discovery_limits(conn, uid, workspace, org, providers):
+    # Read once for the entire catalog. Dispatch always rechecks under locks.
+    rows = await _policies(conn, uid, workspace, org, lock=False)
+    approved = {p for p in providers if _consented(rows, uid, p)}
+    if not approved:
+        return {}
+    available = min([await _remaining(conn, uid, workspace, org, r) for r in rows])
+    return {p: available for p in approved}
+
+
 async def reserve(uid, workspace, provider, model, amount, request_id, *, credential_id=None):
     conn = await _db_conn()
     try:
@@ -70,35 +118,11 @@ async def reserve(uid, workspace, provider, model, amount, request_id, *, creden
             # Acquire before the scoped SELECT so its snapshot includes any
             # newly created organization or workspace policy.
             await conn.execute("select id from private.provider_routing_policies where scope_type='platform' and scope_id='global' for update")
-            rows = await conn.fetch("""
-                select * from private.provider_routing_policies
-                where (scope_type='platform' and scope_id='global')
-                   or (scope_type='user' and scope_id=$1)
-                   or (scope_type='workspace' and scope_id=$2)
-                   or (scope_type='organization' and scope_id=$3)
-                order by scope_type,scope_id for update
-            """, str(uid), str(workspace) if workspace else None, str(org) if org else None)
-            if not {"platform", "user"} <= {r["scope_type"] for r in rows}:
-                raise HTTPException(403, "Personal and platform authorization required")
+            rows = await _policies(conn, uid, workspace, org, lock=True)
+            if not _consented(rows, uid, provider):
+                raise HTTPException(403, "Paid provider disabled by policy")
             for policy in rows:
-                scope = policy["scope_type"]
-                if (not policy["paid_enabled"] or not policy["explicit_consent_at"]
-                        or not policy["explicit_consent_by"] or provider not in policy["allowed_providers"]
-                        or (scope == "user" and policy["explicit_consent_by"] != uid)):
-                    raise HTTPException(403, "Paid provider disabled by policy")
-                totals = await conn.fetchrow("""
-                    select coalesce(sum(estimated_cost_usd) filter
-                      (where created_at >= current_date),0) as daily,
-                      coalesce(sum(estimated_cost_usd),0) as monthly,
-                      bool_or(settlement_status='overrun') as overrun
-                    from private.provider_usage_receipts
-                    where is_paid_execution and created_at >= date_trunc('month',now())
-                    and ($1::text='platform' or ($1='user' and user_id=$2)
-                      or ($1='workspace' and workspace_id=$3)
-                      or ($1='organization' and organization_id=$4))
-                """, scope, uid, workspace, org)
-                if totals["overrun"] or any(totals[k] + amount > policy[k + "_spend_limit_usd"]
-                                            for k in ("daily", "monthly")):
+                if amount <= 0 or amount > await _remaining(conn, uid, workspace, org, policy):
                     raise HTTPException(403, "Provider budget unavailable")
             if request_id is None:  # Advisory preview only.
                 return

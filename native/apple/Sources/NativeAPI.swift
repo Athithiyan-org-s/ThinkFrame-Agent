@@ -1695,9 +1695,10 @@ actor NativeAPI {
         guard current != nil, let scope = unlockedDraft, scope.workspace == workspace else { throw APIError.denied }
         try DeviceDraftStore.clear(scope: scope)
     }
-    func personalProviders() async throws -> PersonalProviders {
+    func personalProviders(workspace: UUID) async throws -> PersonalProviders {
         func read<T: Decodable>(_ route: String, _ type: T.Type) async throws -> T {
-            let url = try endpoint("ThinkFrameAPIOrigin", path: "/v1/providers/" + route)
+            let url = try endpoint("ThinkFrameAPIOrigin", path: "/v1/providers/" + route,
+                query: route == "models" ? [URLQueryItem(name:"workspace_id",value:workspace.uuidString)] : [])
             let data = try await request(url, bearer: access())
             return try JSONDecoder().decode(type, from: data)
         }
@@ -1717,7 +1718,7 @@ actor NativeAPI {
     func personalChat(_ model: PersonalProviders.Model, workspace: UUID, prompt: String) async throws -> String {
         let url = try endpoint("ThinkFrameAPIOrigin", path: "/v1/providers/chat")
         var body: [String: Any] = ["workspace_id": workspace.uuidString, "request_id": UUID().uuidString,
-            "provider_key": model.provider_key, "model_id": model.model_id,
+            "provider_key": model.provider_key, "model_id": model.model_id, "max_tokens": min(256,model.max_output_tokens ?? 256),
             "messages": [["role": "user", "content": prompt]], "paid_consent": model.maximum_cost_usd != nil]
         if let cost = model.maximum_cost_usd { body["maximum_cost_usd"] = cost }
         let data = try await request(url, method: "POST", bearer: access(), body: body)

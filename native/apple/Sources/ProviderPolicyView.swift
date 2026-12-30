@@ -4,6 +4,7 @@ struct PersonalProviders: Sendable {
     struct Model: Decodable, Identifiable, Sendable {
         let provider_key, model_id: String
         let maximum_cost_usd: Double?
+        let max_output_tokens: Int?
         var id: String { provider_key + "/" + model_id }
     }
     struct Key: Decodable, Identifiable, Sendable {
@@ -60,7 +61,7 @@ struct ProviderPolicyView: View {
                 notice = "Request unavailable. Review receipts before retrying."
             }
             do {
-                let value = try await api.personalProviders()
+                let value = try await api.personalProviders(workspace:workspace)
                 report = value
                 paid = value.settings.paid_enabled
                 daily = String(value.settings.daily_spend_limit_usd ?? 0)

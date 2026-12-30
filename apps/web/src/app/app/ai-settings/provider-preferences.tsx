@@ -14,6 +14,7 @@ interface ProviderModel {
   provider_key: string;
   model_id: string;
   maximum_cost_usd?: number;
+  max_output_tokens?: number;
 }
 
 interface ByokCredential {
@@ -187,7 +188,7 @@ export default function ProviderPreferences({ workspaceId }: ProviderPreferences
       const response = await fetch(apiBase + '/chat', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ provider_key: model.provider_key, model_id: model.model_id,
-          workspace_id: workspaceId, messages: [{ role: 'user', content: prompt }],
+          workspace_id: workspaceId, max_tokens:Math.min(256,model.max_output_tokens??256), messages: [{ role: 'user', content: prompt }],
           paid_consent: paid, request_id: crypto.randomUUID(),
           maximum_cost_usd: model.maximum_cost_usd }),
       });

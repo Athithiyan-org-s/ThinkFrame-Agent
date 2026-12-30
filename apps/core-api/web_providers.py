@@ -44,12 +44,12 @@ def install_provider_forms(app, invoke, access, ui, action, hidden, read_form, r
                 name += " · Re-enter key"
             content += form("revoke", hidden("id", uid(item["id"], upstream=True)), "Revoke " + name)
         content += "<h2>One-message chat</h2>"
-        for model in rows((await invoke(session, "GET", core + "models"))["models"]):
+        for model in rows((await invoke(session, "GET", core + "models?workspace_id=" + str(workspace_id)))["models"]):
             provider = model["provider_key"]
             paid = provider != "local_llama_cpp"
             if paid and not policy["paid_enabled"]:
                 continue
-            fields = (hidden("provider", provider) + hidden("model", model["model_id"])
+            fields = (hidden("max_tokens", str(min(256, model.get("max_output_tokens",256)))) + hidden("provider", provider) + hidden("model", model["model_id"])
                       + hidden("request_id", str(uuid4()))
                       + '<label>Message<textarea name="prompt" maxlength="8000" required></textarea></label>')
             if paid:
@@ -89,13 +89,15 @@ def install_provider_forms(app, invoke, access, ui, action, hidden, read_form, r
         elif operation == "chat":
             provider = choice(fields.get("provider"), PAID + ["local_llama_cpp"])
             paid = provider in PAID
-            exact(fields, "provider", "model", "request_id", "prompt", *(["maximum", "consent"] if paid else []))
+            exact(fields, "max_tokens", "provider", "model", "request_id", "prompt", *(["maximum", "consent"] if paid else []))
+            if not fields["max_tokens"].isascii() or not fields["max_tokens"].isdigit() or len(fields["max_tokens"])>3 or not 1<=int(fields["max_tokens"])<=256:
+                invalid()
             if paid and fields["consent"] != "yes":
                 invalid()
             answer = await invoke(session, "POST", core + "chat", {
                 "workspace_id": str(workspace_id), "request_id": uid(fields["request_id"]),
                 "provider_key": provider, "model_id": fields["model"], "paid_consent": paid,
-                "maximum_cost_usd": fields.get("maximum"),
+                "maximum_cost_usd": fields.get("maximum"), "max_tokens":int(fields["max_tokens"]),
                 "messages": [{"role": "user", "content": text(fields["prompt"], 8000)}]})
             return ui(request, "Provider response", "<pre>" + e(answer["content"]) + "</pre>"
                       + link(path, "Review usage and settings"), row=row)

@@ -21,7 +21,7 @@ from admin_ssrf import SSRFBlockedError, resolve_and_pin_url
 
 import re
 from decimal import Decimal
-from provider_budget import reserve, settle, tariff, provider_admission
+from provider_budget import discovery_limits, reserve, settle, tariff, provider_admission
 
 _PROVIDER_COOLDOWNS: dict[str, float] = {}
 
@@ -128,7 +128,28 @@ async def _record_usage_receipt(
     return actual_cost
 
 
-async def discover_available_models(user_id: UUID) -> list[dict[str, Any]]:
+async def discover_available_models(user_id: UUID, workspace_id: UUID | None = None) -> list[dict[str, Any]]:
+    conn = await _db_conn()
+    try:
+        async with conn.transaction():
+            await conn.execute("set local time zone 'UTC'")
+            try:
+                org = await provider_admission(conn, user_id, workspace_id)
+            except HTTPException as exc:
+                if exc.status_code == 503:
+                    return []
+                raise
+            byok = await conn.fetch(
+                "select distinct on (provider_key) provider_key, is_paid, secret_ciphertext like 'v1.%' as sealed "
+                "from private.provider_byok_credentials where scope_type = 'user' and owner_user_id = $1 and revoked_at is null "
+                "order by provider_key,created_at desc,id desc",
+                user_id,
+            )
+            limits = await discovery_limits(conn, user_id, workspace_id, org,
+                [r["provider_key"] for r in byok if r["is_paid"] and r["sealed"]])
+    finally:
+        await conn.close()
+
     models = []
     try:
         async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
@@ -138,24 +159,13 @@ async def discover_available_models(user_id: UUID) -> list[dict[str, Any]]:
                                "tier": "free_local", "capabilities": ["chat"]})
     except (httpx.HTTPError, ValueError):
         pass
-    conn = await _db_conn()
-    try:
-        byok = await conn.fetch(
-            "select distinct on (provider_key) provider_key, is_paid, secret_ciphertext like 'v1.%' as sealed "
-            "from private.provider_byok_credentials where scope_type = 'user' and owner_user_id = $1 and revoked_at is null "
-            "order by provider_key,created_at desc,id desc",
-            user_id,
-        )
-    finally:
-        await conn.close()
-
     try:
         catalog = json.loads(os.getenv("THINKFRAME_PROVIDER_USD_TARIFFS", "{}"))
     except ValueError:
         return models
     for row in byok:
         pk = row["provider_key"]
-        if not row["is_paid"] or not row["sealed"] or pk not in {"openai", "anthropic", "gemini", "compatible", "openrouter"} or not isinstance(catalog, dict) or not isinstance(catalog.get(pk), dict):
+        if pk not in limits or pk not in {"openai", "anthropic", "gemini", "compatible", "openrouter"} or not isinstance(catalog, dict) or not isinstance(catalog.get(pk), dict):
             continue
         for model in catalog[pk]:
             if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,159}", model) or ".." in model:
@@ -164,9 +174,11 @@ async def discover_available_models(user_id: UUID) -> list[dict[str, Any]]:
                 price = tariff(pk, model)
             except HTTPException:
                 continue
-            models.append({"provider_key": pk, "model_id": model, "tier": "paid_authorized",
-                           "capabilities": ["chat"], "maximum_cost_usd": float(price.cost(
-                               price.max_input_tokens, price.max_output_tokens))})
+            maximum = price.cost(price.max_input_tokens, price.max_output_tokens)
+            if 0 < maximum < 10000 and maximum <= limits[pk]:
+                models.append({"provider_key": pk, "model_id": model, "tier": "paid_authorized",
+                               "capabilities": ["chat"], "maximum_cost_usd": float(maximum),
+                               "max_output_tokens": price.max_output_tokens})
     return models
 
 

@@ -1696,10 +1696,10 @@ class NativeApi(context: Context) {
             drafts.clear(scope)
         }
     }
-    suspend fun personalProviders() = withContext(Dispatchers.IO) {
+    suspend fun personalProviders(workspace: String) = withContext(Dispatchers.IO) {
         val token = access()
         fun read(route: String) = JSONObject(request(
-            endpoint(BuildConfig.API_ORIGIN, "/v1/providers/$route"), "GET", token))
+            endpoint(BuildConfig.API_ORIGIN, "/v1/providers/$route", if (route=="models") "workspace_id=${UUID.fromString(workspace)}" else null), "GET", token))
         fun rows(route: String, field: String): List<JSONObject> {
             val values = read(route).getJSONArray(field)
             return List(values.length()) { values.getJSONObject(it) }
@@ -1720,6 +1720,7 @@ class NativeApi(context: Context) {
             put("workspace_id", workspace)
             put("provider_key", model.getString("provider_key"))
             put("model_id", model.getString("model_id"))
+            put("max_tokens", minOf(256,model.optInt("max_output_tokens",256)))
             put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
             put("request_id", UUID.randomUUID().toString())
             put("paid_consent", model.has("maximum_cost_usd"))

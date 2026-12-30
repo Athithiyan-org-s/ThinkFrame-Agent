@@ -71,7 +71,7 @@ export function personalProviders(panel: HTMLElement, call: (payload: Row) => Pr
         if (charge && !window.confirm('Send to '+target+' and reserve up to $'+maximum_cost_usd+' using your key?')) return;
         answer.textContent = '';
         try {
-          const result = await call({action:'chat',provider_key,model_id,maximum_cost_usd,
+          const result = await call({action:'chat',max_tokens:Math.min(256,model.max_output_tokens??256),provider_key,model_id,maximum_cost_usd,
             request_id:crypto.randomUUID(),paid_consent:charge,messages:[{role:'user',content:prompt.value}]});
           answer.textContent = result.content;
         } finally {

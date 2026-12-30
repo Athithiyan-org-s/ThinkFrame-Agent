@@ -43,7 +43,7 @@ class AuthorizePaidRequest(BaseModel):
 class ProviderChatRequest(BaseModel):
     provider_key: str = Field(default="local_llama_cpp", min_length=1, max_length=64)
     model_id: str = Field(min_length=1, max_length=160)
-    workspace_id: UUID | None = None
+    workspace_id: UUID
     paid_consent: StrictBool = False
     maximum_cost_usd: Decimal | None = Field(default=None, gt=0, lt=10000)
     request_id: UUID | None = None
@@ -57,7 +57,7 @@ class ProviderChatRequest(BaseModel):
 
 
 class RouteChatRequest(BaseModel):
-    workspace_id: UUID | None = None
+    workspace_id: UUID
     paid_consent: StrictBool = False
     maximum_cost_usd: Decimal | None = Field(default=None, gt=0, lt=10000)
     request_id: UUID | None = None
@@ -197,8 +197,10 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
         return {"authorized": True, "preview_only": True}
 
     @router.get("/models")
-    async def list_available_models(uid: UUID = Depends(identity)):
-        return {"models": await discover_available_models(uid)}
+    async def list_available_models(workspace_id: UUID | None = None, uid: UUID = Depends(identity)):
+        if workspace_id is None:
+            return {"models": []}
+        return {"models": await discover_available_models(uid, workspace_id)}
 
     @router.get("/usage")
     async def get_user_usage(uid: UUID = Depends(identity)):

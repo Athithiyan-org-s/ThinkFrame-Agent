@@ -188,7 +188,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
         } else {
           const response=await fetch('/api/ai/providers/chat',{method:'POST',signal:abort.signal,cache:'no-store',
             headers:{'Content-Type':'application/json'},body:JSON.stringify({provider_key:model.provider_key,model_id:model.model_id,maximum_cost_usd:model.maximum_cost_usd,workspace_id:workspace,
-              request_id,messages,stream:model.provider_key==="local_llama_cpp",max_tokens:512,paid_consent:model.maximum_cost_usd!==undefined})});
+              request_id,messages,stream:model.provider_key==="local_llama_cpp",max_tokens:Math.min(512,model.max_output_tokens??512),paid_consent:model.maximum_cost_usd!==undefined})});
           const result=response.ok && response.headers.get('content-type')?.startsWith('text/event-stream')
             ? await readGeneration(response,answer=>patch(i,{answer})) : await response.json();
           if(!response.ok || !result.content?.trim()) throw Error();

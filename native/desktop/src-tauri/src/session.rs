@@ -409,7 +409,9 @@ pub(crate) async fn desktop_request(window:WebviewWindow,state:State<'_,DesktopS
         let action=payload.as_object_mut().ok_or(INVALID)?.remove("action").ok_or(INVALID)?;
         let base=format!("{}/v1/providers",service.api);
         let request=match action.as_str() {
-            Some("policy"|"models"|"usage"|"byok") if payload==json!({}) =>
+            Some("models") if payload==json!({}) =>
+                service.http.get(format!("{}/models?workspace_id={}",base,w)),
+            Some("policy"|"usage"|"byok") if payload==json!({}) =>
                 service.http.get(format!("{}/{}",base,action.as_str().ok_or(INVALID)?)),
             Some("save")=>service.http.put(format!("{}/policy",base)).json(&payload),
             Some("key")=>service.http.post(format!("{}/byok",base)).json(&payload),

@@ -33,7 +33,13 @@ async function handle(request: Request, context: { params: Promise<{ path: strin
       }
       body = JSON.stringify(parsed.body);
     }
-    const response = await fetch(new URL('/v1/providers/' + path, privateCoreOrigin(process.env.PYTHON_CORE_URL ?? '')), {
+    const target = new URL('/v1/providers/' + path, privateCoreOrigin(process.env.PYTHON_CORE_URL ?? ''));
+    if(path==='models'){
+      const workspace=await getActiveWorkspaceId();
+      if(!workspace)return fail(409);
+      target.searchParams.set('workspace_id',workspace);
+    }
+    const response = await fetch(target, {
       method, body, redirect: 'error', cache: 'no-store',
       signal: AbortSignal.any([request.signal, AbortSignal.timeout(75000)]),
       headers: { Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' },

@@ -143,7 +143,7 @@ fun PersonalProviderScreen(api: NativeApi, workspace: String, back: () -> Unit) 
                 notice = "Request unavailable. Review receipts before retrying."
             }
             try {
-                report = api.personalProviders()
+                report = api.personalProviders(workspace)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

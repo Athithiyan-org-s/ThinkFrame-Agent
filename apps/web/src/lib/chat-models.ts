@@ -1,4 +1,4 @@
-export type Model = {provider_key: string; model_id: string; maximum_cost_usd?: number};
+export type Model = {provider_key: string; model_id: string; maximum_cost_usd?: number; max_output_tokens?:number};
 export const key = (model: Model) => model.provider_key + '/' + model.model_id;
 
 export function discoverModels(signal:AbortSignal) {
