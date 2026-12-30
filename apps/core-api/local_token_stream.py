@@ -348,7 +348,7 @@ def install_local_stream(app, runtime, credentials, authenticated_user, client):
             await authorize_workspace(upstream,headers,body.workspace_id,actor)
             await require_execution_entitlement(upstream,headers,body.workspace_id,actor,
                                                 "local_inference",durable_required=True)
-            if body.use_documents:
+            if selected:
                 await require_execution_entitlement(upstream,headers,body.workspace_id,actor,"knowledge")
             if refs or memories:
                 await confirm_context(upstream,headers,body.workspace_id,refs,memories)

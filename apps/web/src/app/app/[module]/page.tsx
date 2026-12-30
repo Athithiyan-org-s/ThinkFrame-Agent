@@ -256,7 +256,7 @@ export default async function WorkspaceModule({
       const runtime = localMode();
       return <>
         <ChatStudio key={member.workspace_id + user.id + module} workspace={member.workspace_id}
-          actor={user.id} stream={Boolean(runtime)} compare={module === 'compare'}
+          actor={user.id} stream={Boolean(runtime)} semantic={runtime?.semantic??false} compare={module === 'compare'}
           vision={Boolean(runtime && process.env.THINKFRAME_LOCAL_VISION === 'true')} />
         {(gemini || runtime || offlineUiEnabled()) && <details>
           <summary>Advanced model and context controls</summary>

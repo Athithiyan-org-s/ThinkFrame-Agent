@@ -62,6 +62,7 @@ export async function POST(request: Request) {
     return failure(400);
   }
   try {
+    if ((command.use_documents || command.use_memories) && !localMode()?.semantic) return failure(403);
     if(command.image&&process.env.THINKFRAME_LOCAL_VISION!=='true')return failure(403);
     if(command.workspace_id!==await getActiveWorkspaceId())return failure(403);
     const token = await sessionToken(command.actor_id);

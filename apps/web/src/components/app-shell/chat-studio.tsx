@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { streamLocalChat } from '@/lib/local-token-stream';
 import { decrypt, encrypt, transcript } from './conversation-archive';
 import ObjectiveIntakePanel from './objective-intake-panel';
+import {ContextReferences, type References} from './context-references';
 import WorkspaceCopies from './workspace-copies';
 import SavedConversations from './saved-conversations';
 import AnswerArtifact from './answer-artifact';
@@ -12,8 +13,8 @@ import workspaceStyles from '@/app/app/[module]/workspace.module.css';
 import styles from './chat-studio.module.css';
 
 import {discoverModels, withLocal, key, type Model} from '@/lib/chat-models';
-type Reply = {model: string; answer: string; state: 'waiting'|'complete'|'interrupted'|'imported'; usage?: string;requestId?:string;receipt?:string};
-type Turn = {prompt: string; replies: Reply[]; excluded?:boolean; preferred: number};
+type Reply = {model: string; answer: string; state: 'waiting'|'complete'|'interrupted'|'imported'; usage?: string;requestId?:string;receipt?:string;references?:References};
+type Turn = {prompt: string; replies: Reply[]; privateContext?:boolean; excluded?:boolean; preferred: number};
 type Thread = {title: string; turns: Turn[]};
 const blank = (): Thread => ({title:'New conversation',turns:[]});
 const size = (text: string) => new TextEncoder().encode(text).length;
@@ -23,7 +24,7 @@ function contextFor(turns:Turn[],message:string,vision:boolean){
   const entries:Array<{prompt:string;answer:string;index:number}>=[];
   for(let i=turns.length-1;i>=0&&!vision&&entries.length<7;i--){
     const turn=turns[i],reply=turn.replies[turn.preferred];
-    if(turn.excluded||reply.state!=='complete'||!reply.answer.trim())continue;
+    if(turn.privateContext||turn.excluded||reply.state!=='complete'||!reply.answer.trim())continue;
     const length=size(turn.prompt)+size(reply.answer);
     if(bytes+length>8000)break;
     entries.unshift({prompt:turn.prompt,answer:reply.answer,index:i});
@@ -35,8 +36,8 @@ function compose(prompt:string,explain:boolean){
   return prompt.trim()+(explain?'\nExplain your conclusion with a concise rationale, evidence and assumptions.':'');
 }
 
-export default function ChatStudio({workspace,actor,stream,vision,compare}: {
-  workspace:string;actor:string;stream:boolean;vision:boolean;compare:boolean;
+export default function ChatStudio({workspace,actor,stream,vision,compare,semantic=false}: {
+  workspace:string;actor:string;stream:boolean;semantic?:boolean;vision:boolean;compare:boolean;
 }) {
   const [threads,setThreads] = useState<Thread[]>([blank()]);
   const [index,setIndex] = useState(0);
@@ -51,6 +52,13 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
   const [models,setModels] = useState<Model[]>([]);
   const [selection,setSelection] = useState('');
   const [second,setSecond] = useState('');
+  const [documents,setDocuments]=useState(false);
+  const [memories,setMemories]=useState(false);
+  const [collection,setCollection]=useState('');
+  const canRetrieve=semantic && !compare && models.some(m=>key(m)===selection && m.provider_key==='local');
+  function resetRetrieval(){
+    setDocuments(false);setMemories(false);setCollection('');
+  }
   const [image,changeImage] = useState<File>();
   function setImage(file?:File){
     revision.current++;
@@ -137,6 +145,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
     else drafts.current[index]={text:draft,image};
     const saved=drafts.current[which];
     drafts.current[which]=undefined;
+    resetRetrieval();
     setIndex(which);
     setPassphrase('');
     setDraft(saved?.text??'');
@@ -220,6 +229,11 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
     if (image && (retry!==undefined || chosen.some(m=>m.provider_key!=='local'))) {
       setNotice('Use the local vision route alone for images.');return;
     }
+    const privateContext=documents||memories;
+    if(privateContext && (!canRetrieve || image || retry!==undefined)){
+      setNotice('Clear private context before changing routes, attaching an image or regenerating.');
+      return;
+    }
     const previous = current.turns.slice(0,retry ?? current.turns.length);
     const message=compose(prompt,explain);
     const {entries,bytes}=contextFor(previous,message,Boolean(image));
@@ -231,12 +245,15 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
     if (paid.length && !window.confirm('Send this message, included text attachments and '+entries.length+
       ' prior exchanges to '+paid.map(m=>key(m)+' (up to $'+m.maximum_cost_usd+')').join(', ')+
       ' using your personal credentials?')) return;
+    if(privateContext && !window.confirm('Include '+[documents?'matching document excerpts':'',memories?'saved memories':''].filter(Boolean).join(' and ')+
+      ' for this local request? This turn stays out of future automatic context.'))return;
+    resetRetrieval();
     const abort = new AbortController();
     controller.current=abort;setBusy(true);setNotice('');
     const replies:Reply[] = chosen.map(model=>({model:key(model),answer:'',state:'waiting'}));
     const title = previous.length || (!current.turns.length && current.title!=='New conversation') ? current.title : prompt.slice(0,65);
     const destination = retry===undefined ? index : threads.length;
-    const snapshot = () => ({title,turns:[...previous,{prompt,replies:[...replies],preferred:0}]});
+    const snapshot = () => ({title,turns:[...previous,{prompt,replies:[...replies],preferred:0,privateContext}]});
     if (retry!==undefined) start(snapshot()); else update(snapshot());
     setDraft('');
     function patch(i:number, change:Partial<Reply>) {
@@ -256,9 +273,11 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
             for(let pos=0;pos<bytes.length;pos+=8192) raw+=String.fromCharCode(...bytes.subarray(pos,pos+8192));
             encoded=btoa(raw);
           }
-          const result=await streamLocalChat({actor_id:actor,workspace_id:workspace,request_id,prompt:message,history:prior,max_output:512,image:encoded},
+          const result=await streamLocalChat({actor_id:actor,workspace_id:workspace,request_id,prompt:message,history:prior,max_output:512,image:encoded,
+              use_documents:documents,use_memories:memories,collection:documents&&collection.trim()?collection.trim():undefined},
             abort.signal,answer=>patch(i,{answer}));
-          patch(i,{answer:result.result.text,state:'complete',usage:result.result.completion_tokens+' output tokens · Local'});
+          patch(i,{answer:result.result.text,state:'complete',
+            references:privateContext?{documents:result.documents,memory_ids:result.memory_ids}:undefined,usage:result.result.completion_tokens+' output tokens · Local'});
         } else {
           patch(i,{requestId:request_id});
           const response=await fetch('/api/ai/providers/chat',{method:'POST',signal:abort.signal,cache:'no-store',
@@ -335,7 +354,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
       turn.prompt.toLowerCase().includes(query) || turn.replies.some(reply=>reply.answer.toLowerCase().includes(query)))) : [];
   const preview=contextFor(current.turns,compose(draft,explain),Boolean(image));
   function picker(id:string,change:(id:string)=>void,label:string) {
-    return <select aria-label={label} disabled={busy||loading} value={id} onChange={e=>change(e.target.value)}>
+    return <select aria-label={label} disabled={busy||loading} value={id} onChange={e=>{resetRetrieval();change(e.target.value)}}>
       <option value="">{loading?'Loading models…':label}</option>
       {models.map(m=><option key={key(m)} value={key(m)}>{m.maximum_cost_usd?'Paid · ':'Local · '}{m.display_name||m.model_id}{m.maximum_cost_usd?' / '+m.provider_key:''}</option>)}
     </select>;
@@ -355,7 +374,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
     <header><strong>{compare?'Compare models':'Chat'}</strong>
       {picker(selection,setSelection,'Select model')}{compare && picker(second,setSecond,'Second model')}
       <button disabled={busy} onClick={openPlanner}>{planner?'Resume objective':'Plan objective'}</button>
-      <button disabled={busy||loading} onClick={()=>setRefresh(refresh+1)}>Refresh models</button>
+      <button disabled={busy||loading} onClick={()=>{resetRetrieval();setRefresh(refresh+1)}}>Refresh models</button>
       <button disabled={busy} onClick={()=>{setHistory(!history);setPassphrase('');}} aria-expanded={history}>History</button>
       <button disabled={busy} onClick={()=>start()}>＋ New chat</button>
     </header>
@@ -390,6 +409,10 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
           <strong>{r.model}</strong>
           <div className={styles.answer}>{r.answer || (r.state==='waiting'?'Generating…':'')}</div>
           <small>{r.usage || r.state}</small>
+          {r.references && <details>
+            <summary>Private context · {r.references.documents.length} excerpts · {r.references.memory_ids.length} memories</summary>
+            <ContextReferences direct={r.references}/>
+          </details>}
           {r.requestId && <details>
             <summary>Usage reference</summary>
             <p>Request <code>{r.requestId}</code></p>
@@ -402,14 +425,15 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
             onClick={()=>update({...current,turns:current.turns.map((t,k)=>k===i?{...t,preferred:j}:t)})}>
             {turn.preferred===j?'Selected for context':'Use for context'}</button>}
         </section>)}</div>
-        {turn.replies[turn.preferred].state==='complete' && <button disabled={busy} aria-pressed={!!turn.excluded}
+        {turn.privateContext && <small>Private retrieval · excluded from future automatic context</small>}
+        {!turn.privateContext && turn.replies[turn.preferred].state==='complete' && <button disabled={busy} aria-pressed={!!turn.excluded}
           onClick={()=>update({...current,turns:current.turns.map((t,k)=>k===i?{...t,excluded:!t.excluded}:t)})}>
           {turn.excluded?'Allow in context':'Exclude from context'}
         </button>}
         {turn.replies[turn.preferred].state==='imported' &&
           <button disabled={busy} onClick={()=>quote(turn)}>Quote in draft</button>}
         <button disabled={busy} onClick={()=>branch(i)}>Edit as new chat</button>
-        <button disabled={busy||!selection} onClick={()=>void send(i)}>Regenerate text</button>
+        <button disabled={busy||!selection} onClick={()=>void send(i)}>{turn.privateContext?'Regenerate without private context':'Regenerate text'}</button>
       </article>)}
     </div>
     <footer>
@@ -423,6 +447,18 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
           <div className={styles.question}>{entry.prompt}</div>
           <div className={styles.answer}>{entry.answer}</div>
         </details>)}
+      </details>}
+      {(canRetrieve&&!image || documents || memories) && <details className={styles.context}>
+        <summary>Private local context · {documents||memories?'selected for next message':'off'}</summary>
+        <fieldset disabled={busy}>
+          <legend>Use for one message</legend>
+          <label><input type="checkbox" checked={documents} onChange={e=>setDocuments(e.target.checked)}/>Search up to four document excerpts</label>
+          {documents && <label>Collection <input value={collection} maxLength={80} placeholder="All accessible collections"
+            onChange={e=>setCollection(e.target.value)}/></label>}
+          <label><input type="checkbox" checked={memories} onChange={e=>setMemories(e.target.checked)}/>Use up to two relevant memories</label>
+          <p>Retrieved text goes only to local inference. Answers may contain private data. Review before exporting or sharing.</p>
+          <button type="button" onClick={resetRetrieval}>Clear selection</button>
+        </fieldset>
       </details>}
       <textarea ref={composer} value={draft} maxLength={8000} rows={3} disabled={busy}
         placeholder="Message ThinkFrame" aria-label="Message" onChange={e=>setDraft(e.target.value)}
