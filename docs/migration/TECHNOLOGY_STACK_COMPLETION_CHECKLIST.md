@@ -3622,3 +3622,5 @@ Phase 19 · In Progress — live delegation catalog filters rank and permissions
 Phase 17 · AAI-07 · In Progress — searchable training history, profile resource ceilings and state, fence and approval checks for audited decisions. Owner validation pending.
 
 AAI-06 · Phase 12 · In Progress — gated local retrieval, source references, memory-only policy enforcement and exclusion of retrieved turns from automatic chat history. Owner validation pending.
+
+AAI-06 · Phase 12 · In Progress — current scoped admission for local and Gemini context and shared relevance ranking of caller-private memories. Owner validation pending.

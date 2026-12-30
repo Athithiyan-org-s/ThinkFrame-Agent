@@ -19,6 +19,7 @@ from knowledge_api import Citation, Document, Memory, search_parameters
 from local_tasks import Task, DataProfile, profile_csv, profile_reference, task_instruction
 from knowledge_context import authorize_workspace, live_rows, visible_context, confirm_context
 from workspace_entitlements import require_execution_entitlement
+from knowledge_context import rank_memories
 from durable_worker import JobFailure
 from local_agent import AgentPolicy, LocalPlanResult, execute_direct_objective
 from local_run_contracts import AnswerToolGrant, local_database
@@ -173,34 +174,6 @@ class ContextChatResult(BaseModel):
     memory_ids: list[UUID] = Field(max_length=2)
     data_profile: DataProfile | None = None
     tool_activity: ToolActivity | None = None
-
-
-def rank_memories(rows, question, actor):
-    """Prefer distinctive matching terms, then recency, within the visible page."""
-    from collections import Counter
-    import math
-    import unicodedata
-
-    def terms(text):
-        return set(re.findall(r"[^\W_]{2,}", unicodedata.normalize("NFKC", text).casefold()))
-
-    query = terms(question)
-    indexed = []
-    counts = Counter()
-    seen = set()
-    for row in sorted(rows, key=lambda item: (item.created_at, str(item.id)), reverse=True):
-        if row.visibility == "private" and row.author_id != actor:
-            raise HTTPException(403, "Invalid memory visibility")
-        normalized = " ".join(row.content.split())
-        if not normalized or normalized in seen:
-            continue
-        seen.add(normalized)
-        overlap = query & terms(normalized)
-        counts.update(overlap)
-        indexed.append((row, overlap))
-    weights = {word: math.log1p(len(indexed) / n) for word, n in counts.items()}
-    indexed.sort(key=lambda item: math.fsum(weights[word] for word in item[1]), reverse=True)
-    return [row for row, _ in indexed]
 
 
 async def retrieve_context(upstream, headers, body: ContextChatRequest, user_id, *, durable_refs=None):

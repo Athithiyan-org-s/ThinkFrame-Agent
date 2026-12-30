@@ -18,6 +18,8 @@ from gemini_chat_contracts import ContextDocument, GeminiContextPreview
 from knowledge_api import Citation, search_parameters
 from knowledge_context import authorize_workspace, visible_context, confirm_context, documents_for_references
 from offline_api import rpc
+from knowledge_context import rank_memories
+from workspace_entitlements import require_execution_entitlement
 
 
 def context_enabled():
@@ -31,6 +33,7 @@ async def build_preview(upstream, headers, body, actor):
     if not re.fullmatch(r"models/[a-zA-Z0-9._-]{1,193}", model):
         raise HTTPException(503, "Gemini model unavailable")
     await authorize_workspace(upstream, headers, body.workspace_id, actor)
+    await require_execution_entitlement(upstream, headers, body.workspace_id, actor, "knowledge")
     _, memories = await visible_context(upstream, headers, body.workspace_id,
         documents=False, memories=body.use_memories)
     docs = {}
@@ -45,9 +48,6 @@ async def build_preview(upstream, headers, body, actor):
     # large first hit to use the budget. Keep only the exact references shown.
     candidates = []
     if body.document_query:
-        if body.method in ("vector", "hybrid"):
-            from workspace_entitlements import require_execution_entitlement
-            await require_execution_entitlement(upstream, headers, body.workspace_id, actor, "knowledge")
         _,params=await search_parameters(body.document_query,body.method,body.collection)
         rpc_name = "private_context_search_hybrid" if body.method == "hybrid" else "private_context_search"
         hits=await rpc(upstream,headers,rpc_name,{
@@ -65,9 +65,8 @@ async def build_preview(upstream, headers, body, actor):
 
     if body.use_memories:
         position = min(1, len(candidates))
-        for memory in sorted(memories.values(), key=lambda row: (row.created_at, str(row.id)), reverse=True):
-            if memory.visibility != "private" or memory.author_id != actor:
-                continue
+        personal = (row for row in memories.values() if row.visibility=="private" and row.author_id==actor)
+        for memory in rank_memories(personal,body.prompt,actor):
             candidates.insert(position, ({"kind": "memory", "id": str(memory.id), "content": ""},
                                          memory.content, memory))
             position += 2
@@ -107,6 +106,7 @@ async def build_preview(upstream, headers, body, actor):
     if not documents and not selected_memories:
         raise HTTPException(409, "No eligible private context fits the request")
     await authorize_workspace(upstream, headers, body.workspace_id, actor)
+    await require_execution_entitlement(upstream, headers, body.workspace_id, actor, "knowledge")
     await confirm_context(upstream, headers, body.workspace_id, documents, selected_memories, private_only=True)
     task = encode(payload)
     if body.mode == "objective":
