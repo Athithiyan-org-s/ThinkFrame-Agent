@@ -22,7 +22,7 @@ function clipped(value:string){
   return new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,end));
 }
 
-type ProfileRequest={operation:'profile_csv';data_csv:string;request_id:string;consent:true};
+type ProfileRequest=({operation:'profile_csv'}|{operation:'group_csv';group_by:string;measure:string})&{data_csv:string;request_id:string;consent:true};
 function confirmedProfile(value:unknown):DataReply['profile']{
   const profile=record(value,['rows','columns']);
   if(!integer(profile.rows,250,1)||!Array.isArray(profile.columns)||profile.columns.length<1||profile.columns.length>12)throw Error('Invalid CSV profile');
@@ -141,6 +141,57 @@ export function workspaceData(parent:HTMLElement,workspace:string,actor:string,b
     const value=localDraft();if(!value||encoder.encode(value).length>16384||value.includes('\0')){notice.textContent='The existing local draft must contain 1–16,384 UTF-8 bytes without NUL characters. The CSV editor was kept unchanged.';return;}
     csv.value=value;changed();notice.textContent='Local draft copied into the CSV editor. No data has been submitted.';
   });
+  function grouping(profile:DataReply['profile'],source:string){
+    const panel=document.createElement('fieldset'),output=document.createElement('div');
+    output.style.overflowX='auto';resultPanel.append(panel,output);
+    function picker(title:string){
+      const field=document.createElement('select');
+      for(const col of profile.columns)field.add(new Option(col.name,col.name));
+      field.onchange=()=>output.replaceChildren();
+      text(panel,title,'label').append(field);return field;
+    }
+    const by=picker('Group by'),measure=picker('Measure');
+    measure.selectedIndex=profile.columns.length-1;
+    button(panel,'Send CSV again for private group statistics',async()=>{
+      if(source!==csv.value||!panel.isConnected)return;
+      const request_id=crypto.randomUUID(),group_by=by.value,column=measure.value;
+      const version=++epoch;flight=version;busy=true;controls.disabled=panel.disabled=true;
+      notice.textContent='Computing groups…';output.replaceChildren();
+      try{
+        const raw=await bridge({operation:'group_csv',request_id,consent:true,data_csv:source,group_by,measure:column});
+        if(!current()||epoch!==version||source!==csv.value)return;
+        const row=record(raw,['schema','actor_id','workspace_id','request_id','profile']);
+        if(row.schema!=='thinkframe.native-profile.v1'||row.actor_id!==actor||row.workspace_id!==workspace||row.request_id!==request_id)throw Error();
+        const data=record(row.profile,['group_by','measure','rows','groups']);
+        if(data.rows!==profile.rows||data.group_by!==group_by||data.measure!==column||!Array.isArray(data.groups)||data.groups.length>profile.rows)throw Error();
+        const table=document.createElement('table'),header=table.insertRow();
+        for(const name of [group_by,'Numeric','Missing','Other','Total','Mean','Median','Min','Max'])text(header,name,'th');
+        const labels=new Set<string>(),stats=['total','mean','median','minimum','maximum'];
+        let count=0;
+        for(const item of data.groups){
+          const g=record(item,['label','numeric','missing','other'],stats);
+          if(!content(g.label,256,256,0)||labels.has(g.label)||!integer(g.numeric,250)||!integer(g.missing,250)||!integer(g.other,250))throw Error();
+          labels.add(g.label);
+          const size=g.numeric+g.missing+g.other;
+          if(!size)throw Error();
+          count+=size;
+          const tr=table.insertRow();text(tr,g.label||'(Missing)','th');
+          for(const n of [g.numeric,g.missing,g.other])text(tr,String(n),'td');
+          for(const key of stats){
+            const v=g[key];
+            if(g.numeric ? typeof v!=='string'||!/^-?\d{1,15}(?:\.\d{1,9})?$/.test(v) : v!==undefined)throw Error();
+            text(tr,String(v??'—'),'td');
+          }
+        }
+        if(count!==profile.rows)throw Error();
+        output.append(table);notice.textContent='Computed numeric statistics without inference.';
+      }catch{
+        if(current()&&epoch===version)notice.textContent='Group statistics unavailable. Check workspace access.';
+      }finally{
+        if(flight===version){busy=false;flight=undefined;panel.disabled=false;if(inScope())controls.disabled=!current();}
+      }
+    });
+  }
   function profileTable(value:Pick<DataReply,"profile">){
     const container=document.createElement('div');container.style.overflowX='auto';resultPanel.append(container);
     const table=document.createElement('table');container.append(table);text(table,'Backend-computed profile · '+value.profile.rows+' data rows','caption');
@@ -202,7 +253,8 @@ export function workspaceData(parent:HTMLElement,workspace:string,actor:string,b
         if(!current()||epoch!==version)return;
         const row=record(raw,['schema','actor_id','workspace_id','request_id','profile']);
         if(row.schema!=='thinkframe.native-profile.v1'||row.actor_id!==actor||row.workspace_id!==workspace||row.request_id!==request_id)throw Error();
-        profileTable({profile:confirmedProfile(row.profile)});
+        const profile=confirmedProfile(row.profile);
+        profileTable({profile});grouping(profile,source);
         notice.textContent='Column statistics received. No inference requested.';
       }catch{
         if(current()&&epoch===version)notice.textContent='Statistics unavailable. Check CSV limits and workspace permissions.';

@@ -3590,3 +3590,5 @@ Phase 20 · AAI-08/09 · In Progress — searchable scoped intake metadata and l
 Phase 08 · In Progress — verified account and active workspace bindings reject stale model and provider requests. User module state resets across identities and direct vision respects its deployment gate. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — authenticated table summaries reuse bounded parsing for exact totals and medians. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — desktop private data analysis supports grouped statistics with scoped response validation. Owner validation pending.
