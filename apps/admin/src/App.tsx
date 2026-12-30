@@ -99,6 +99,14 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
   const [inferOutput, setInferOutput] = useState<string | null>(null);
   const [rotatedSecret, setRotatedSecret] = useState<string | null>(null);
 
+  useEffect(()=>{
+    if(!rotatedSecret)return;
+    const clear=()=>setRotatedSecret(null);
+    const timeout=setTimeout(clear,60000);
+    document.addEventListener('visibilitychange',clear);
+    return ()=>{clearTimeout(timeout);document.removeEventListener('visibilitychange',clear);};
+  },[rotatedSecret]);
+
   const loadActiveTab = useCallback(async () => {
     if (!token.trim()) return;
     setLoading(true);
@@ -209,6 +217,25 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
       document.removeEventListener('visibilitychange',refresh);
     };
   }, [tab, loadActiveTab, loading, error, retryRead]);
+
+  async function keyChange(action:'create'|'rotate'|'revoke',row?:Record<string,unknown>){
+    if(loading)return;
+    const name=row?String(row.name):window.prompt('Name for the read-only administrative key')?.trim();
+    if(!name||name.length>128)return;
+    if(!window.confirm(action==='create'?'Issue a read-only administrative key?':
+      (action==='rotate'?'Replace':'Revoke')+' '+name+' ('+row?.key_prefix+')? The old key will stop working immediately.'))return;
+    setRotatedSecret(null);setError(null);setLoading(true);
+    try{
+      if(action==='revoke'){
+        await adminApi.revokeApiKey(apiBase,token,String(row?.id));
+      }else{
+        const issued=await adminApi.rotateApiKey(apiBase,token,name,row?String(row.id):undefined);
+        setRotatedSecret(issued.secret);
+      }
+      await loadActiveTab();
+    }catch{setError('Key change unconfirmed. Refresh the key list before retrying.');}
+    finally{setLoading(false);}
+  }
 
   return (
     <div className="shell" data-theme={light?"light":"dark"}>
@@ -418,17 +445,23 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
           {caps && tab === 'security' && (
             <section className="card">
               <h2>API Keys & Redacted Audit Events</h2>
-              <button
-                type="button" disabled={!caps.permissions.includes("api_keys.rotate")}
-                onClick={async () => {
-                  const res = await adminApi.rotateApiKey(apiBase, token, 'console-key');
-                  setRotatedSecret(`${res.key_prefix}... -> ${res.secret}`);
-                  await loadActiveTab();
-                }}
-              >
-                Rotate Admin API Key
-              </button>
-              {rotatedSecret && <p className="notice">New key (shown once): {rotatedSecret}</p>}
+              {caps.permissions.includes('api_keys.rotate')&&<>
+                <button disabled={loading} onClick={()=>void keyChange('create')}>Issue read-only key</button>
+                {rotatedSecret&&<div className="notice">
+                  <p>Copy now. This value clears after one minute or when the tab is hidden.</p>
+                  <button onClick={async()=>{
+                    try{await navigator.clipboard.writeText(rotatedSecret);setRotatedSecret(null);}
+                    catch{setError('Clipboard unavailable. Revoke the key if you cannot store it.');}
+                  }}>Copy new key</button>
+                  <button onClick={()=>setRotatedSecret(null)}>Dismiss</button>
+                </div>}
+                {rows.filter(r=>Boolean(r.key_prefix)&&!r.revoked_at).map(r=><p key={String(r.id)}>
+                  {String(r.name)} · {String(r.key_prefix)}{' '}
+                  <button disabled={loading||Boolean(r.expires_at&&Date.parse(String(r.expires_at))<=Date.now())}
+                    onClick={()=>void keyChange('rotate',r)}>Rotate</button>
+                  <button disabled={loading} onClick={()=>void keyChange('revoke',r)}>Revoke</button>
+                </p>)}
+              </>}
               <Records key={tab} rows={rows} loading={loading}/>
             </section>
           )}

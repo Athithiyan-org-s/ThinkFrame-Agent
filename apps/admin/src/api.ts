@@ -261,12 +261,14 @@ export const adminApi = {
     }),
   apiKeys: (base: string, token: string) =>
     request<{ api_keys: Array<Record<string, unknown>> }>(base, token, '/v1/admin/api-keys'),
-  rotateApiKey: (base: string, token: string, name: string) =>
+  revokeApiKey:(base:string,token:string,id:string)=>
+    request<{id:string;revoked:boolean}>(base,token,'/v1/admin/api-keys/'+encodeURIComponent(id),{method:'DELETE'}),
+  rotateApiKey: (base: string, token: string, name: string, existing_key_id?:string) =>
     request<{ id: string; key_prefix: string; secret: string }>(
       base,
       token,
       '/v1/admin/api-keys/rotate',
-      { method: 'POST', body: JSON.stringify({ name, scopes: ['admin.read'] }) },
+      { method: 'POST', body: JSON.stringify({ name, existing_key_id, scopes: ['admin.read'] }) },
     ),
   auditEvents: (base: string, token: string) =>
     request<{ events: Array<Record<string, unknown>> }>(base, token, '/v1/admin/audit-events'),

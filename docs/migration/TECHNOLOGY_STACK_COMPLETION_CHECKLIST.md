@@ -3524,3 +3524,5 @@ Phase 20 · S2-05 · In Progress — Platform controls apply at template writes,
 Phase 20 · S2-05 · In Progress — Next Models shares live chat discovery, distinguishes local routes from paid ceilings and rejects stale selections before sending. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — All clients supply workspace context and respect output ceilings. Discovery shares the scoped consent and remaining budget calculation with locked reservations. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — Core handles key material, rotation retains existing authority and expiry limits, and Admin supports explicit copy and revocation without rendering secrets. Owner validation pending.

@@ -26,7 +26,7 @@ import redis.asyncio as aioredis
 from fastapi import APIRouter, FastAPI, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, StrictBool
 
-from fastapi import Request
+from fastapi import Request, Response
 from admin_merge import MergeAction, queue as merge_queue, send as send_merge
 from admin_downloads import Transfer, checked_identity, sources, stage
 from admin_ssrf import SSRFBlockedError, pinned_http_probe
@@ -1211,8 +1211,11 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         return {"api_keys": [dict(r) for r in rows]}
 
     @router.post("/api-keys/rotate")
-    async def rotate_api_key(body: ApiKeyRotateRequest, actor: UUID = Depends(identity)):
+    async def rotate_api_key(body: ApiKeyRotateRequest, response: Response, actor: UUID = Depends(identity)):
         caller = await _require_admin(actor, "api_keys.rotate")
+        response.headers["Cache-Control"] = "private, no-store"
+        if body.scopes != ["admin.read"]:
+            raise HTTPException(422,"Only read keys can be issued")
         raw_secret = f"tfk_{secrets.token_urlsafe(32)}"
         prefix = raw_secret[:12]
         digest = hashlib.sha256(raw_secret.encode("utf-8")).hexdigest()
@@ -1228,11 +1231,38 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                     body.name,
                     prefix,
                     digest,
-                    body.scopes,
+                    None if body.existing_key_id else body.scopes,
                 )
+        except asyncpg.PostgresError:
+            raise HTTPException(409,"Key unavailable for rotation") from None
         finally:
             await conn.close()
         return {"id": str(new_id), "key_prefix": prefix, "secret": raw_secret}
+
+    @router.delete("/api-keys/{key_id}")
+    async def revoke_api_key(key_id: UUID, actor: UUID = Depends(identity)):
+        await _require_admin(actor, "api_keys.rotate")
+        conn = await _db_conn()
+        try:
+            async with conn.transaction():
+                if not await conn.fetchval("""
+                    update private.admin_api_keys set revoked_at=clock_timestamp()
+                    where id=$1 and revoked_at is null and exists (
+                      select from private.admin_role_assignments a
+                      join private.admin_role_permissions p using(role_key)
+                      where a.user_id=$2 and a.organization_id is null and a.workspace_id is null
+                      and a.revoked_at is null and a.suspended_at is null
+                      and p.permission_key='api_keys.rotate'
+                    ) returning id
+                """, key_id,actor):
+                    raise HTTPException(409,"Active key or permission unavailable")
+                await conn.execute("""
+                    insert into public.audit_events(actor_user_id,event_type,metadata)
+                    values($1,'admin.api_key_revoked',$2::jsonb)
+                """, actor,json.dumps({"target_id":str(key_id)}))
+        finally:
+            await conn.close()
+        return {"id":key_id,"revoked":True}
 
     @router.get("/audit-events")
     async def list_audit_events(limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
