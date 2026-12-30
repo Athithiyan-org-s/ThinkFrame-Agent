@@ -10,7 +10,7 @@ const fail = (status: number) => Response.json({ detail: 'Provider request unava
 async function handle(request: Request, context: { params: Promise<{ path: string[] }> }) {
   const path = (await context.params).path.join('/');
   const method = request.method;
-  if (!/^(GET (policy|models|byok|usage)|PUT policy|POST (byok|chat)|DELETE byok\/[a-f0-9-]{36})$/.test(method + ' ' + path))
+  if (!/^(GET (policy|models|byok|usage)|PUT policy|POST (byok|chat|usage\/page)|DELETE byok\/[a-f0-9-]{36})$/.test(method + ' ' + path))
     return fail(404);
   if (method !== 'GET' && !configuredSameOrigin(request, process.env.NEXT_PUBLIC_APP_URL)) return fail(403);
   try {

@@ -131,16 +131,20 @@ fun ProviderPolicyPanel(
     }
 }
 
+data class ProviderReceipts(val receipts:List<JSONObject>,val next:String?)
+
 data class PersonalProviderReport(
     val policy: UserProviderPolicyState,
     val keys: List<JSONObject>,
     val receipts: List<JSONObject>,
     val models: List<JSONObject>,
+    val next:String?,
 )
 
 @Composable
 fun PersonalProviderScreen(api: NativeApi, workspace: String, back: () -> Unit) {
     val scope = rememberCoroutineScope()
+    var pages by remember(workspace) { mutableStateOf(emptyList<String>()) }
     var report by remember(workspace) { mutableStateOf<PersonalProviderReport?>(null) }
     var selected by remember(workspace) { mutableStateOf<JSONObject?>(null) }
     var prompt by remember(workspace) { mutableStateOf("") }
@@ -161,6 +165,7 @@ fun PersonalProviderScreen(api: NativeApi, workspace: String, back: () -> Unit) 
             }
             try {
                 report = api.personalProviders(workspace)
+                pages=emptyList()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -168,6 +173,22 @@ fun PersonalProviderScreen(api: NativeApi, workspace: String, back: () -> Unit) 
             } finally {
                 busy = false
             }
+        }
+    }
+    fun showReceipts(history:List<String>) {
+        if(busy)return
+        busy=true
+        scope.launch {
+            try {
+                val page=api.personalUsage(history.lastOrNull())
+                report=report?.copy(receipts=page.receipts,next=page.next)
+                pages=history
+                notice=""
+            } catch(e:CancellationException) {
+                throw e
+            } catch(_:Exception) {
+                notice="Receipt history unavailable. Try again."
+            } finally {busy=false}
         }
     }
     LaunchedEffect(workspace) { update {} }
@@ -207,7 +228,12 @@ fun PersonalProviderScreen(api: NativeApi, workspace: String, back: () -> Unit) 
                 }
             }
             Text(answer)
-            Text("Recent personal receipts · latest 100 across workspaces")
+            Text("Personal receipts · page "+(pages.size+1))
+            if(pages.isNotEmpty()) Button(enabled=!busy,onClick={showReceipts(pages.dropLast(1))}) { Text("Newer receipts") }
+            value.next?.let { cursor ->
+                Button(enabled=!busy,onClick={showReceipts(pages+cursor)}) { Text("Older receipts") }
+            }
+            if(value.receipts.isEmpty())Text("No receipts on this page.")
             for (receipt in value.receipts) {
                 Text(receipt.getString("provider_key") + " · " + receipt.getString("model_id") +
                     " · " + receipt.getString("settlement_status") + " USD " + receipt.getString("estimated_cost_usd"))

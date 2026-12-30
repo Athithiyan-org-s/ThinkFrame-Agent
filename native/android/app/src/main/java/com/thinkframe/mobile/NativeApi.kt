@@ -1804,8 +1804,32 @@ class NativeApi(context: Context) {
             drafts.clear(scope)
         }
     }
-    suspend fun personalProviders(workspace: String) = withContext(Dispatchers.IO) {
-        val token = access()
+    private suspend fun <T> providerCall(block:(String)->T):T = withContext(Dispatchers.IO) {
+        val bearer=mutex.withLock { access() }
+        val result=block(bearer)
+        mutex.withLock { check(session?.access==bearer) }
+        result
+    }
+
+    private fun receiptPage(reply:JSONObject):ProviderReceipts {
+        val values=reply.getJSONArray("receipts")
+        require(values.length()<=100)
+        val receipts=List(values.length()){values.getJSONObject(it)}
+        val next=reply.opt("next") as? String
+        require(next==null || (receipts.size==100 && receipts.last().getString("id")==next))
+        return ProviderReceipts(receipts,next)
+    }
+
+    suspend fun personalUsage(before:String?) = providerCall { bearer ->
+        val value=if(before==null)
+            request(endpoint(BuildConfig.API_ORIGIN,"/v1/providers/usage"),"GET",bearer)
+        else request(endpoint(BuildConfig.API_ORIGIN,"/v1/providers/usage/page"),"POST",bearer,
+            body=JSONObject().put("before",UUID.fromString(before).toString()))
+        receiptPage(JSONObject(value))
+    }
+
+    suspend fun personalProviders(workspace: String) = providerCall { bearer ->
+        val token = bearer
         fun read(route: String) = JSONObject(request(
             endpoint(BuildConfig.API_ORIGIN, "/v1/providers/$route", if (route=="models") "workspace_id=${UUID.fromString(workspace)}" else null), "GET", token))
         fun rows(route: String, field: String): List<JSONObject> {
@@ -1815,20 +1839,21 @@ class NativeApi(context: Context) {
         val policy = read("policy").getJSONObject("policy")
         val providers=policy.optJSONArray("allowed_providers")?:JSONArray()
         val allowed=List(providers.length()){providers.getString(it)}.intersect(paidChoices.toSet())
+        val page=receiptPage(read("usage"))
         PersonalProviderReport(
             UserProviderPolicyState(policy.getString("default_mode"), policy.getBoolean("paid_enabled"),
                 false, policy.optString("daily_spend_limit_usd", "0"), policy.optString("monthly_spend_limit_usd", "0"),
                 allowed,policy.opt("updated_at") as? String,
                 policy.optJSONObject("compatible_destination")?.getString("origin"),
                 policy.optJSONObject("compatible_destination")?.getString("revision")),
-            rows("byok", "credentials"), rows("usage", "receipts"), rows("models", "models"))
+            rows("byok", "credentials"), page.receipts, rows("models", "models"),page.next)
     }
 
-    suspend fun revokePersonalKey(id: String) = withContext(Dispatchers.IO) {
-        request(endpoint(BuildConfig.API_ORIGIN, "/v1/providers/byok/${UUID.fromString(id)}"), "DELETE", access())
+    suspend fun revokePersonalKey(id: String) = providerCall { bearer ->
+        request(endpoint(BuildConfig.API_ORIGIN, "/v1/providers/byok/${UUID.fromString(id)}"), "DELETE", bearer)
     }
 
-    suspend fun personalChat(workspace: String, model: JSONObject, prompt: String) = withContext(Dispatchers.IO) {
+    suspend fun personalChat(workspace: String, model: JSONObject, prompt: String) = providerCall { bearer ->
         val body = JSONObject().apply {
             put("workspace_id", workspace)
             put("provider_key", model.getString("provider_key"))
@@ -1840,7 +1865,7 @@ class NativeApi(context: Context) {
             if (model.has("maximum_cost_usd")) put("maximum_cost_usd", model.getDouble("maximum_cost_usd"))
         }
         val reply = JSONObject(request(endpoint(BuildConfig.API_ORIGIN, "/v1/providers/chat"),
-            "POST", access(), body = body, totalDeadlineMillis = 80_000))
+            "POST", bearer, body = body, totalDeadlineMillis = 80_000))
         require(reply.getString("provider_key")==body.getString("provider_key") &&
                 reply.getString("model_id")==body.getString("model_id"))
         val finish = reply.getString("finish_reason")
@@ -1856,7 +1881,7 @@ class NativeApi(context: Context) {
         monthlyLimitUsd: Double,
         allowed:Set<String>,
         revision:String?,
-    ): String = withContext(Dispatchers.IO) {
+    ): String = providerCall { bearer ->
         val body = JSONObject().apply {
             put("expected_updated_at",revision?:JSONObject.NULL)
             put("default_mode", defaultMode)
@@ -1869,7 +1894,7 @@ class NativeApi(context: Context) {
             if (paidEnabled) providers.addAll(allowed)
             put("allowed_providers", JSONArray(providers))
         }
-        request(endpoint(BuildConfig.API_ORIGIN, "/v1/providers/policy"), "PUT", access(), body = body)
+        request(endpoint(BuildConfig.API_ORIGIN, "/v1/providers/policy"), "PUT", bearer, body = body)
     }
 
     suspend fun savePersonalByok(
@@ -1878,7 +1903,7 @@ class NativeApi(context: Context) {
         apiKey: String,
         isPaid: Boolean,
         destinationRevision:String?,
-    ): String = withContext(Dispatchers.IO) {
+    ): String = providerCall { bearer ->
         val body = JSONObject().apply {
             if(providerKey=="compatible")put("destination_revision",requireNotNull(destinationRevision))
             put("provider_key", providerKey)
@@ -1886,7 +1911,7 @@ class NativeApi(context: Context) {
             put("api_key", apiKey)
             put("is_paid", isPaid)
         }
-        request(endpoint(BuildConfig.API_ORIGIN, "/v1/providers/byok"), "POST", access(), body = body)
+        request(endpoint(BuildConfig.API_ORIGIN, "/v1/providers/byok"), "POST", bearer, body = body)
     }
 
     suspend fun signOut() = withContext(Dispatchers.IO) {

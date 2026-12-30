@@ -3638,3 +3638,5 @@ Phase 20 · S2-05 · In Progress — Workspace and actor scoped discovery, activ
 Phase 20 · S2-05 · In Progress — Permission-specific agent and workflow directories, durable run metadata and checkpoint counts, transaction-bound cancellation grants. Owner validation pending.
 
 Phase 13 · S2-05 · In Progress — Schedule pause requires platform workflow management, exact workspace, revision and occurrence count. Owner retains resumption and existing work continues. Owner validation pending.
+
+Phase 19 · S2-05 · In Progress — Owner-scoped receipt keysets, workspace redaction and native session change guards. Index applied only to isolated preview. Owner validation pending.

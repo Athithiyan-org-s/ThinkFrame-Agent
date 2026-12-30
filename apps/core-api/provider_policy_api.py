@@ -43,6 +43,10 @@ class AuthorizePaidRequest(BaseModel):
     estimated_cost_usd: float = Field(ge=0.0, le=1000.0)
 
 
+class ReceiptPage(BaseModel, extra="forbid"):
+    before: UUID
+
+
 class ProviderChatRequest(BaseModel):
     provider_key: str = Field(default="local_llama_cpp", min_length=1, max_length=64)
     model_id: str = Field(min_length=1, max_length=160)
@@ -216,6 +220,13 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
 
     @router.get("/usage")
     async def get_user_usage(uid: UUID = Depends(identity)):
+        return await usage_page(uid,None)
+
+    @router.post("/usage/page")
+    async def older_usage(body:ReceiptPage,uid:UUID=Depends(identity)):
+        return await usage_page(uid,body.before)
+
+    async def usage_page(uid,before):
         conn = await _db_conn()
         try:
             rows = await conn.fetch(
@@ -226,15 +237,17 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
                            where m.workspace_id=r.workspace_id and m.user_id=$1 and m.status='active')
                             then r.workspace_id end as workspace_id
                 from private.provider_usage_receipts r
-                where r.user_id = $1
+                where r.user_id = $1 and ($2::uuid is null or (r.created_at,r.id)<(
+                    select anchor.created_at,anchor.id from private.provider_usage_receipts anchor
+                     where anchor.id=$2 and anchor.user_id=$1))
                 order by r.created_at desc,r.id desc
-                limit 100
+                limit 101
                 """,
-                uid,
+                uid,before,
             )
         finally:
             await conn.close()
-        return {"receipts": [dict(r) for r in rows]}
+        return {"receipts":[dict(r) for r in rows[:100]],"next":rows[99]["id"] if len(rows)>100 else None}
 
     @router.post("/chat")
     async def chat_with_provider(body: ProviderChatRequest, uid: UUID = Depends(identity)):

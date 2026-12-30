@@ -1806,11 +1806,23 @@ actor NativeAPI {
         guard current != nil, let scope = unlockedDraft, scope.workspace == workspace else { throw APIError.denied }
         try DeviceDraftStore.clear(scope: scope)
     }
+    func personalUsage(before:UUID?) async throws -> PersonalProviders.Usage {
+        let epoch=generation
+        let url=try endpoint("ThinkFrameAPIOrigin",path:before == nil ? "/v1/providers/usage" : "/v1/providers/usage/page")
+        let data=try await request(url,method:before == nil ? "GET":"POST",bearer:access(),
+                                   body:before.map { ["before":$0.uuidString] })
+        guard generation==epoch else {throw APIError.denied}
+        return try JSONDecoder().decode(PersonalProviders.Usage.self,from:data)
+    }
+
     func personalProviders(workspace: UUID) async throws -> PersonalProviders {
+        let epoch=generation
+        let bearer=try await access()
         func read<T: Decodable>(_ route: String, _ type: T.Type) async throws -> T {
             let url = try endpoint("ThinkFrameAPIOrigin", path: "/v1/providers/" + route,
                 query: route == "models" ? [URLQueryItem(name:"workspace_id",value:workspace.uuidString)] : [])
-            let data = try await request(url, bearer: access())
+            let data = try await request(url, bearer: bearer)
+            guard epoch==generation else {throw APIError.denied}
             return try JSONDecoder().decode(type, from: data)
         }
         let policy = try await read("policy", PersonalProviders.Settings.self)
@@ -1818,7 +1830,7 @@ actor NativeAPI {
         let usage = try await read("usage", PersonalProviders.Usage.self)
         let models = try await read("models", PersonalProviders.Models.self)
         return PersonalProviders(settings: policy.policy, keys: keys.credentials,
-                                 receipts: usage.receipts, models: models.models)
+                                 usage: usage, models: models.models)
     }
 
     func revokePersonalKey(_ id: UUID) async throws {
@@ -1827,6 +1839,7 @@ actor NativeAPI {
     }
 
     func personalChat(_ model: PersonalProviders.Model, workspace: UUID, prompt: String) async throws -> String {
+        let epoch=generation
         let url = try endpoint("ThinkFrameAPIOrigin", path: "/v1/providers/chat")
         var body: [String: Any] = ["workspace_id": workspace.uuidString, "request_id": UUID().uuidString,
             "provider_key": model.provider_key, "model_id": model.model_id, "max_tokens": min(256,model.max_output_tokens ?? 256),
@@ -1835,7 +1848,7 @@ actor NativeAPI {
         let data = try await request(url, method: "POST", bearer: access(), body: body)
         struct Reply: Decodable { let content, provider_key, model_id, finish_reason: String }
         let reply = try JSONDecoder().decode(Reply.self, from: data)
-        guard reply.provider_key == model.provider_key, reply.model_id == model.model_id,
+        guard generation==epoch, reply.provider_key == model.provider_key, reply.model_id == model.model_id,
               ["stop","length"].contains(reply.finish_reason) else { throw APIError.invalidResponse }
         return reply.content + (reply.finish_reason == "length" ? "\n\nOutput limit reached. The response is incomplete." : "")
     }

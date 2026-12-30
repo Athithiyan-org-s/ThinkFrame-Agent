@@ -56,6 +56,8 @@ export default function ProviderPreferences({ actorId,workspaceId }: ProviderPre
   useEffect(()=>{
     if (location.hash==='#receipts') document.querySelector('details#receipts')?.setAttribute('open','');
   },[]);
+  const [nextReceipt,setNextReceipt]=useState<string|null>(null);
+  const [pages,setPages]=useState<string[]>([]);
   const [receiptQuery,setReceiptQuery]=useState('');
   const [here,setHere]=useState(false);
   const [receipts, setReceipts] = useState<UsageReceipt[]>([]);
@@ -82,7 +84,7 @@ export default function ProviderPreferences({ actorId,workspaceId }: ProviderPre
     setPolicyReady(false);
     setDestination(null);
     setExplicitConsent(false);
-    setModels([]);setCredentials([]);setReceipts([]);
+    setModels([]);setCredentials([]);setReceipts([]);setPages([]);setNextReceipt(null);
     try {
       const [polRes, byokRes, usageRes, modelsRes] = await Promise.all([
         scopedFetch(`${apiBase}/policy`),
@@ -121,7 +123,8 @@ export default function ProviderPreferences({ actorId,workspaceId }: ProviderPre
         setCredentials(byokData.credentials ?? []);
       }
       if (usageRes.ok) {
-        const usageData = (await usageRes.json()) as { receipts?: UsageReceipt[] };
+        const usageData = (await usageRes.json()) as { receipts?: UsageReceipt[];next?:string|null };
+        setNextReceipt(usageData.next??null);
         setReceipts(usageData.receipts ?? []);
       }
     } catch {
@@ -139,6 +142,25 @@ export default function ProviderPreferences({ actorId,workspaceId }: ProviderPre
     try {await operation();}
     catch {setStatus('Change unconfirmed. Refresh settings before trying again.');}
     finally {setBusy(false);}
+  }
+
+  async function receiptPage(history:string[]){
+    if(busy)return;
+    setBusy(true);
+    try{
+      const before=history.at(-1);
+      const response=before?await scopedFetch(apiBase+'/usage/page',{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({before}),
+      }):await scopedFetch(apiBase+'/usage');
+      if(!response.ok)throw Error();
+      const data=await response.json();
+      if(!Array.isArray(data.receipts))throw Error();
+      setReceipts(data.receipts);
+      setPages(history);
+      setNextReceipt(data.next??null);
+      setStatus(null);
+    }catch{setStatus('Could not load receipts. The previous page is still displayed.');}
+    finally{setBusy(false);}
   }
 
   const savePolicy = async () => {
@@ -297,8 +319,11 @@ export default function ProviderPreferences({ actorId,workspaceId }: ProviderPre
       ))}
       {answer && <p style={{whiteSpace: 'pre-wrap'}}>{answer}</p>}
       <details id="receipts">
-        <summary>Recent personal usage receipts ({receipts.length})</summary>
-        <p>Latest 100 requests across your account. Held amounts count against budgets while usage is unconfirmed.</p>
+        <summary>Personal usage receipts ({receipts.length})</summary>
+        <p>Filters apply to this page of up to 100 requests. Held amounts count against budgets while usage is unconfirmed.</p>
+        <button type="button" disabled={!pages.length} onClick={()=>void receiptPage(pages.slice(0,-1))}>Newer</button>
+        <span role="status"> Page {pages.length+1} </span>
+        <button type="button" disabled={!nextReceipt} onClick={()=>nextReceipt&&void receiptPage([...pages,nextReceipt])}>Older</button>
         <label>Find a receipt <input type="search" value={receiptQuery} placeholder="Request, receipt, model or status"
           onChange={e=>setReceiptQuery(e.target.value)}/></label>
         <label><input type="checkbox" checked={here} onChange={e=>setHere(e.target.checked)}/>Current workspace only</label>

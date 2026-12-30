@@ -137,8 +137,26 @@ def install_provider_forms(app, invoke, access, ui, action, hidden, read_form, r
                 fields += (hidden("maximum", cost) + '<label><input type="checkbox" name="consent" '
                            'value="yes" required>Reserve up to $' + e(cost) + ' using my key</label>')
             content += form("chat", fields, "Send to " + e(provider) + " · " + e(model["model_id"]))
-        content += "<h2>Recent personal receipts</h2><p>Latest 100 across your account. Reserved amounts are held against budgets.</p>"
-        for item in rows((await invoke(session, "GET", core + "usage"))["receipts"]):
+        content += "<h2>Personal receipts</h2><p>Reserved amounts are held against budgets.</p>"
+        page=await invoke(session,"GET",core+"usage")
+        return receipt_view(request,session,row,path,page,content)
+
+    @app.post(route+"/receipts/older")
+    async def older(request:Request,workspace_id:UUID):
+        fields=await read_form(request,max_bytes=2048)
+        session,row=await access(request,workspace_id)
+        exact(fields,"before","actor")
+        if fields["actor"]!=str(session.user_id):
+            raise HTTPException(403,"Account changed")
+        path=route.format(workspace_id=workspace_id)
+        page=await invoke(session,"POST",core+"usage/page",{"before":uid(fields["before"])})
+        return receipt_view(request,session,row,path,page,link(path,"Latest receipts and provider settings"))
+
+    def receipt_view(request,session,row,path,page,content):
+        workspace_id=request.path_params["workspace_id"]
+        if not page["receipts"]:
+            content+="<p>No receipts on this page.</p>"
+        for item in rows(page["receipts"]):
             scope = item.get("workspace_id")
             location = "Current workspace" if scope == str(workspace_id) else scope or "Workspace unavailable"
             content += "<details><summary>" + " · ".join(e(item[k]) for k in (
@@ -149,6 +167,8 @@ def install_provider_forms(app, invoke, access, ui, action, hidden, read_form, r
             if item["settlement_status"] != "reserved":
                 content += "<p>"+e(item["input_tokens"])+" in / "+e(item["output_tokens"])+" out</p>"
             content += "</details>"
+        if page.get("next"):
+            content+=action(request,path+"/receipts/older",hidden("actor",str(session.user_id))+hidden("before",uid(page["next"],upstream=True)),"Older receipts")
         return ui(request, "Personal providers", content, row=row)
 
     @app.post(route + "/{operation}")

@@ -500,6 +500,8 @@ pub(crate) async fn desktop_request(window:WebviewWindow,state:State<'_,DesktopS
                 service.http.get(format!("{}/models?workspace_id={}",base,w)),
             Some("policy"|"usage"|"byok") if payload==json!({}) =>
                 service.http.get(format!("{}/{}",base,action.as_str().ok_or(INVALID)?)),
+            Some("olderUsage") if audit_fields(&payload,&["before"]) && payload["before"].as_str().is_some_and(uuid) =>
+                service.http.post(format!("{}/usage/page",base)).json(&payload),
             Some("save")=>service.http.put(format!("{}/policy",base)).json(&payload),
             Some("key")=>service.http.post(format!("{}/byok",base)).json(&payload),
             Some("revoke")=>{

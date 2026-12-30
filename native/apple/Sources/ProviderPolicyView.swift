@@ -30,18 +30,19 @@ struct PersonalProviders: Sendable {
         let daily_spend_limit_usd, monthly_spend_limit_usd: Double?
     }
     struct Models: Decodable { let models: [Model] }
-    struct Usage: Decodable { let receipts: [Receipt] }
+    struct Usage: Decodable, Sendable { let receipts: [Receipt]; let next: UUID? }
     struct Keys: Decodable { let credentials: [Key] }
     struct Settings: Decodable { let policy: Policy }
     let settings: Policy
     let keys: [Key]
-    let receipts: [Receipt]
+    var usage: Usage
     let models: [Model]
 }
 
 struct ProviderPolicyView: View {
     let api: NativeAPI
     let workspace: UUID
+    @State private var pages:[UUID] = []
     @State private var report: PersonalProviders?
     private let choices = ["openai","anthropic","gemini","openrouter","compatible"]
     @State private var allowed = Set<String>()
@@ -58,6 +59,20 @@ struct ProviderPolicyView: View {
     @State private var busy = false
     @State private var selection: PersonalProviders.Model?
 
+    @MainActor private func receipts(_ history:[UUID]) {
+        guard !busy else {return}
+        busy=true
+        Task {
+            defer {busy=false}
+            do {
+                let page=try await api.personalUsage(before:history.last)
+                report?.usage=page
+                pages=history
+                notice=""
+            } catch {notice="Receipt history unavailable. Try again."}
+        }
+    }
+
     @MainActor private func run(_ action: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         busy = true
@@ -71,6 +86,7 @@ struct ProviderPolicyView: View {
             }
             do {
                 let value = try await api.personalProviders(workspace:workspace)
+                pages=[]
                 report = value
                 paid = value.settings.paid_enabled
                 allowed = Set(value.settings.allowed_providers ?? []).intersection(choices)
@@ -148,8 +164,11 @@ struct ProviderPolicyView: View {
                 }
                 Text(answer).textSelection(.enabled)
             }
-            Section("Recent personal receipts · latest 100 across workspaces") {
-                ForEach(report?.receipts ?? []) { item in
+            Section("Personal receipts · page "+String(pages.count+1)) {
+                if !pages.isEmpty { Button("Newer receipts"){receipts(Array(pages.dropLast()))} }
+                if let next=report?.usage.next { Button("Older receipts"){receipts(pages+[next])} }
+                if report?.usage.receipts.isEmpty == true { Text("No receipts on this page.") }
+                ForEach(report?.usage.receipts ?? []) { item in
                     DisclosureGroup("\(item.provider_key) · \(item.model_id) · \(item.settlement_status) $\(item.estimated_cost_usd)") {
                         Text(item.created_at)
                         Text(item.workspace_id == workspace ? "Current workspace" : (item.workspace_id?.uuidString ?? "Workspace unavailable"))
