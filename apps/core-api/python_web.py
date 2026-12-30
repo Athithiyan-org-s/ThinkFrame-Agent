@@ -22,14 +22,19 @@ from web_auth import (CSRF_COOKIE, FLOW_COOKIE, FLOW_SECONDS, SESSION_COOKIE,
                       SESSION_SECONDS, Auth, SharedAuth, DistributedAuth, clear_cookie, https_enabled, local_origin,
                       random_id, set_cookie, valid_id, web_origin)
 
-LINKS = (("/app", "Dashboard"), ("/app/chat", "Chat"), ("/app/models", "Models"),
-         ("/app/compare", "Compare"), ("/app/agents", "Agents"), ("/app/agent-teams", "Agent teams"), ("/app/knowledge", "Knowledge"), ("/app/documents", "Documents"), ("/app/research", "Research"), ("/app/coding", "Coding"), ("/app/data", "Data"), ("/app/creative", "Creative"), ("/app/media","Media"), ("/app/workflows", "Workflows"), ("/app/approvals", "Approvals"), ("/app/integrations", "Integrations"), ("/app/local-ai", "Local AI"), ("/app/gemini-chat", "Gemini chat"),
-         ("/app/marketplace", "Templates and marketplace"),
-         ("/app/training", "Managed training"),
-         ("/app/providers", "Personal providers"),
-         ("/app/workspaces", "Workspaces"), ("/app/activity", "Activity"), ("/app/usage", "Usage"),
-         ("/app/profile", "Profile"), ("/app/ai-settings", "AI settings"),
-         ("/app/account-settings", "Account settings"), ("/app/help", "Help"))
+NAVIGATION = (
+    ("Create", (("chat","New Chat"), ("","Dashboard"), ("models","Models"), ("compare","Compare"),
+                ("local-ai","Local AI"), ("gemini-chat","Gemini chat"))),
+    ("Automate", (("agents","Agents"), ("agent-teams","Agent teams"), ("workflows","Workflows"),
+                  ("marketplace","Templates and marketplace"), ("approvals","Approvals"))),
+    ("Explore", (("knowledge","Knowledge"), ("documents","Documents"), ("research","Research"),
+                 ("coding","Coding"), ("data","Data"), ("creative","Creative"), ("media","Media"))),
+    ("Workspace", (("workspaces","Workspaces"), ("integrations","Integrations"), ("activity","Activity"),
+                   ("providers","Personal providers"), ("usage","Usage"))),
+    ("Account", (("profile","Profile"), ("ai-settings","AI settings"),
+                 ("account-settings","Account settings"), ("help","Help"))),
+)
+LINKS = tuple(("/app/" + slug if slug else "/app", title) for _, group in NAVIGATION for slug,title in group)
 WEB_HEADERS = {**HEADERS, "Content-Security-Policy": HEADERS["Content-Security-Policy"].replace("form-action 'none'", "form-action 'self'; script-src 'self'; connect-src 'self'")}
 
 # Native POST forms need their actual Origin; no-referrer makes it null.
@@ -38,7 +43,7 @@ FORM_HEADERS = {**WEB_HEADERS, "Referrer-Policy": "same-origin"}
 
 
 def continuation(value: str | None) -> str:
-    return value if value in ({path for path, _ in LINKS} | {"/invite/accept"}) else "/app"
+    return value if value in ({path for path, _ in LINKS} | {"/invite/accept","/app/training"}) else "/app"
 
 
 def field(label: str, name: str, kind: str = "text", *, extra: str = "") -> str:
@@ -61,8 +66,15 @@ def csrf_value(request: Request) -> str:
 def page(title: str, content: str, *, csrf: str | None = None, private=False, status=200) -> HTMLResponse:
     nav = ""
     if private:
-        nav = '<nav aria-label="Application navigation">' + " ".join(f'<a class="button secondary" href="{path}">{label}</a>' for path, label in LINKS) + '</nav>'
-        nav += form("/auth/signout", csrf or "", "", "Sign out")
+        nav = '<a class="button primary" href="/app/chat">New Chat</a><details class="web-nav"><summary>Menu</summary><nav aria-label="Application navigation">'
+        for category, group in NAVIGATION:
+            nav += f'<section><strong>{category}</strong>'
+            for slug,label in group:
+                if slug != "chat":
+                    path = "/app/" + slug if slug else "/app"
+                    nav += f'<a href="{path}">{label}</a>'
+            nav += '</section>'
+        nav += '</nav>' + form("/auth/signout", csrf or "", "", "Sign out") + '</details>'
     script = '<script defer src="/assets/run-stream.js"></script>' if "data-run-stream=" in content and private else ""
     if private and ("data-import-document=" in content or "data-code-excerpt" in content):
         script += '<script defer src="/assets/import-document.js"></script>'
@@ -383,7 +395,7 @@ def create_app(auth_transport=None, core_transport=None) -> FastAPI:
 
     @app.get("/assets/python-web.css")
     async def web_css(request: Request):
-        return Response(".web-main{text-align:left;max-width:52rem;justify-content:flex-start}.web-main h1{font-size:2rem}.web-form{display:grid;gap:.8rem;max-width:30rem;margin:1rem 0}.web-form label{display:grid;gap:.3rem}.web-form input,.web-form select,.web-form textarea{font:inherit;padding:.65rem;background:var(--surface);color:var(--fg);border:1px solid var(--border);border-radius:.5rem}.web-form button{font:inherit;cursor:pointer}.web-main a{text-decoration:underline}.web-main li{margin:.5rem 0;overflow-wrap:anywhere}.web-main pre{white-space:pre-wrap;overflow-wrap:anywhere}" + theme_css(request.cookies.get(THEME_COOKIE)), media_type="text/css")
+        return Response("header:has(.web-nav){flex-wrap:wrap;height:auto;gap:.75rem}.web-nav summary{cursor:pointer}.web-nav[open]{width:100%}.web-nav nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:1rem;padding-block:1rem}.web-nav section{display:grid;align-content:start;gap:.6rem}.web-nav a{color:inherit}.web-main{text-align:left;max-width:52rem;justify-content:flex-start}.web-main h1{font-size:2rem}.web-form{display:grid;gap:.8rem;max-width:30rem;margin:1rem 0}.web-form label{display:grid;gap:.3rem}.web-form input,.web-form select,.web-form textarea{font:inherit;padding:.65rem;background:var(--surface);color:var(--fg);border:1px solid var(--border);border-radius:.5rem}.web-form button{font:inherit;cursor:pointer}.web-main a{text-decoration:underline}.web-main li{margin:.5rem 0;overflow-wrap:anywhere}.web-main pre{white-space:pre-wrap;overflow-wrap:anywhere}" + theme_css(request.cookies.get(THEME_COOKIE)), media_type="text/css")
 
     @app.get("/login")
     async def login_page(request: Request):

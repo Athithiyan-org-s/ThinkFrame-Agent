@@ -102,10 +102,10 @@ def install_training_forms(app, *, invoke, access, ui, action, hidden, read_form
             content += "<p>New review and submission are unavailable for this role or deployment setting. Current authorized job reads, cancellation and erasure remain available.</p>"
         if unreleased:
             content += "<p>A returned job still has unconfirmed process release or requires reconciliation. Read its existing attempt before reviewing another training job.</p>"
-        content += "<h2>Registered training profiles</h2>"
-        if not result["profiles"]:
+        if configured: content += "<h2>Registered training profiles</h2>"
+        if configured and not result["profiles"]:
             content += "<p>No currently eligible registered profile is reported for this actor and workspace.</p>"
-        for offer in result["profiles"]:
+        for offer in (result["profiles"] if configured else []):
             content += "<article>" + evidence(offer["profile"]) + "<p>Profile SHA-256 " + e(offer["profile_sha256"]) + " · Registry SHA-256 " + e(offer["registry_sha256"]) + "</p>"
             content += "<p>Worker observation " + e(offer["observed_at"]) + " · Cooperative process slot " + ("reported available" if offer["capacity_available"] else "unavailable at that observation") + ". This does not measure hardware utilization or authorize training.</p>"
             if can_start:

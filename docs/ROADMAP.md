@@ -2019,3 +2019,5 @@ Phase 20 · S2-05 · In Progress — Admin reviews immutable training requests u
 Phase 20 · S2-05 · In Progress — Operator allowlisted GGUF installation and removal require global model permission, AAL2, immutable revision and digest with audit and separate publication. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — Optional isolated MergeKit control mount supports reviewed queue dispatch, cancellation and candidate status without container privileges or direct serving activation. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — Platform controls apply at template writes, GitHub authorization and scheduling, knowledge promotion and artifact delivery. Python Web moves personal training to account settings. Owner validation pending.

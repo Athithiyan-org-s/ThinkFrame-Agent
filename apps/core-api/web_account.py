@@ -195,7 +195,7 @@ def install_account_routes(app, auth, visible, transport, *, render, form, hidde
         theme = request.cookies.get(THEME_COOKIE, 'system')
         content = '<p>Sign-in email: ' + e(identity.get('email') or 'Unavailable') + '</p><p>Verified account.</p>'
         content += action(request, '/app/account-settings/theme', select('Appearance theme', 'theme', THEMES, theme), 'Save appearance')
-        content += '<p>' + link('/app/profile', 'Edit profile') + ' · ' + link('/forgot-password', 'Request password recovery') + ' · ' + link('/app/ai-settings', 'Gemini connection') + '</p>'
+        content += '<p>' + link('/app/profile', 'Edit profile') + ' · ' + link('/forgot-password', 'Request password recovery') + ' · ' + link('/app/ai-settings', 'Gemini connection') + ' · ' + link('/app/training', 'My training requests and results') + '</p>'
         return ui(request, 'Account settings', content)
 
     @app.post('/app/account-settings/theme')

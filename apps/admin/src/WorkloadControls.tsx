@@ -7,6 +7,9 @@ const workloads = {
   knowledge_ingest_enabled:'Knowledge ingestion',workflow_run_enabled:'Workflow runs',local_chat_enabled:'Local chat jobs',
   gemini_chat_enabled:'Gemini chat jobs',local_speech_enabled:'Local speech',neural_media_enabled:'Neural media',
   model_training_enabled:'Training',
+  marketplace_publish_enabled:'Template publishing and sharing',marketplace_install_enabled:'Template installation and upgrades',
+  github_profile_enabled:'GitHub connections and sync',knowledge_sharing_enabled:'Knowledge sharing approvals and execution',
+  artifact_delivery_enabled:'External artifact approvals and delivery',
 };
 const roles=['owner','admin','manager','member','viewer'];
 
