@@ -34,6 +34,7 @@ struct RootView: View {
                             }
                         }
                         Button("Refresh workspaces") { Task { await load() } }.disabled(busy)
+                        NavigationLink("Session security") { AccountAssurance(api:api) }.disabled(busy)
                         Button("Sign out", role: .destructive) { Task { await logout() } }.disabled(busy)
                     }
                 } else {
@@ -454,5 +455,55 @@ struct LocalRunsView: View {
             else { try await api.cancelLocalRun(workspace: membership.id,id: run.id) }
             await reload()
         } catch { notice = "Action outcome unavailable. Refresh the run list." }
+    }
+}
+
+private struct AccountAssurance:View {
+    let api:NativeAPI
+    @Environment(\.scenePhase) private var scene
+    @State private var identity:(UUID,[UUID])?
+    @State private var selected=0
+    @State private var code=""
+    @State private var others=false
+    @State private var pending=false
+    @State private var message="Loading authenticators…"
+
+    var body:some View {
+        Form {
+            if let identity,!identity.1.isEmpty {
+                Picker("Authenticator",selection:$selected) {
+                    ForEach(identity.1.indices,id:\.self){ index in
+                        Text("Authenticator \(index+1)").tag(index)
+                    }
+                }.onChange(of:selected){_,_ in code=""}
+                SecureField("Six-digit code",text:$code).keyboardType(.numberPad).textContentType(.oneTimeCode)
+                Toggle("Also sign out other sessions, including Admin",isOn:$others)
+                if others {Text("Existing access tokens may remain valid until expiry.").font(.caption)}
+                Button("Verify this session") {
+                    let value=code
+                    let factor=identity.1[selected]
+                    let revoke=others
+                    code="";pending=true;message="Verifying…"
+                    Task {
+                        defer {pending=false;others=false}
+                        do {
+                            try await api.verifyAuthenticator(actor:identity.0,factor:factor,code:value,others:revoke)
+                            message=revoke ? "Verified. Other sessions cannot refresh." : "This session is verified at AAL2."
+                        } catch {message="Could not confirm the request. Check your session and use a fresh code."}
+                    }
+                }.disabled(code.utf8.count != 6)
+            }
+            if !message.isEmpty {Text(message)}
+        }
+        .disabled(pending)
+        .navigationTitle("Session security")
+        .onChange(of:scene){_,phase in if phase != .active {code="";others=false}}
+        .task {
+            do {
+                let loaded=try await api.authenticators()
+                identity=loaded
+                message=loaded.1.isEmpty ? "No verified authenticator on this account." : ""
+            } catch {message="Could not confirm authenticators. Sign in again."}
+        }
     }
 }

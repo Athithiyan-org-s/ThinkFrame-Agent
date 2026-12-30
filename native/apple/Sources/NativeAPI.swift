@@ -768,6 +768,9 @@ actor NativeAPI {
                                query: [URLQueryItem(name: "grant_type", value: grant)])
         let data = try await request(url, method: "POST", key: publicKey(), body: body)
         let reply = try JSONDecoder().decode(TokenReply.self, from: data)
+        try saveTokens(reply, generation:expected)
+    }
+    private func saveTokens(_ reply: TokenReply, generation expected: UUID) throws {
         func valid(_ value: String) -> Bool {
             !value.isEmpty && value.utf8.count <= 16384 && value.utf8.allSatisfy { (33...126).contains($0) }
         }
@@ -779,6 +782,59 @@ actor NativeAPI {
         try SecureSession.save(session)
         current = session
     }
+    private func authenticators(_ bearer:String) async throws -> (UUID,[UUID]) {
+        struct Identity:Decodable {
+            struct Factor:Decodable {let id:UUID;let factor_type,status:String}
+            let id:UUID
+            let email_confirmed_at:String?
+            let is_anonymous:Bool?
+            let factors:[Factor]?
+        }
+        let data=try await request(endpoint("ThinkFrameSupabaseOrigin",path:"/auth/v1/user"),
+                                   bearer:bearer,key:publicKey())
+        let user=try JSONDecoder().decode(Identity.self,from:data)
+        guard user.email_confirmed_at != nil, user.is_anonymous != true else {throw APIError.denied}
+        return (user.id,(user.factors ?? []).filter{$0.status=="verified" && $0.factor_type=="totp"}.map{$0.id})
+    }
+
+    func authenticators() async throws -> (UUID,[UUID]) {
+        let epoch=generation
+        let result=try await authenticators(access())
+        guard epoch==generation else {throw APIError.denied}
+        return result
+    }
+
+    func verifyAuthenticator(actor:UUID,factor:UUID,code:String,others:Bool) async throws {
+        struct Challenge:Decodable {let id:UUID}
+        struct Claims:Decodable {let sub:UUID;let aal:String}
+        guard code.utf8.count==6,code.utf8.allSatisfy({(48...57).contains($0)}) else {throw APIError.configuration}
+        let epoch=generation
+        let bearer=try await access()
+        let identity=try await authenticators(bearer)
+        guard epoch==generation,identity.0==actor,identity.1.contains(factor) else {throw APIError.denied}
+        let path="/auth/v1/factors/"+factor.uuidString.lowercased()
+        let data=try await request(endpoint("ThinkFrameSupabaseOrigin",path:path+"/challenge"),method:"POST",
+                                   bearer:bearer,key:publicKey(),body:[:])
+        let challenge=try JSONDecoder().decode(Challenge.self,from:data)
+        guard epoch==generation,current?.access==bearer else {throw APIError.denied}
+        let response=try await request(endpoint("ThinkFrameSupabaseOrigin",path:path+"/verify"),method:"POST",
+            bearer:bearer,key:publicKey(),body:["challenge_id":challenge.id.uuidString.lowercased(),"code":code])
+        let result=try JSONDecoder().decode(TokenReply.self,from:response)
+        let confirmed=try await authenticators(result.access_token)
+        let parts=result.access_token.split(separator:".")
+        guard parts.count==3,confirmed.0==actor,confirmed.1.contains(factor) else {throw APIError.denied}
+        var payload=String(parts[1]).replacingOccurrences(of:"-",with:"+").replacingOccurrences(of:"_",with:"/")
+        while !payload.utf8.count.isMultiple(of:4) {payload+="="}
+        guard let json=Data(base64Encoded:payload) else {throw APIError.invalidResponse}
+        let claims=try JSONDecoder().decode(Claims.self,from:json)
+        guard claims.sub==actor,claims.aal=="aal2",epoch==generation,current?.access==bearer,renewal==nil else {throw APIError.denied}
+        try saveTokens(result,generation:epoch)
+        if others {
+            _=try await request(endpoint("ThinkFrameSupabaseOrigin",path:"/auth/v1/logout",
+                query:[URLQueryItem(name:"scope",value:"others")]),method:"POST",bearer:result.access_token,key:publicKey())
+        }
+    }
+
     func restore() throws -> Bool {
         invalidateRenewal()
         current = try SecureSession.read()

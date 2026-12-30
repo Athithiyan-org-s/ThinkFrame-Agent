@@ -2103,3 +2103,5 @@ Phase 18 · In Progress — recent activity uses the existing private feed with 
 Phase 04 · In Progress — scoped local logout, authenticated factor status and TOTP verification, explicit AAL2 revocation of other sessions. Owner validation pending.
 
 Phase 04 · In Progress — Python Web uses verified GoTrue factors, fresh session cookies and guarded other-session revocation. Owner validation pending.
+
+Phase 04 · In Progress — Android and iOS rotate secure credentials after MFA with authenticated subject and assurance checks. Owner validation pending.

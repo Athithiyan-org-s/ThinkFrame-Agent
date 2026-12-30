@@ -118,6 +118,7 @@ fun ThinkFrame(api: NativeApi,foreground:Boolean) {
                     }
                 }, enabled = !busy) { Text("Sign out") }
             }
+            SessionSecurity(api,foreground,busy)
             if (workspaces.isEmpty()) Text("No accessible workspaces.")
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(workspaces, key = { it.id }) { workspace ->
@@ -469,4 +470,61 @@ private fun WorkspaceGroup(title:String, selected:String?, onChange:(String?)->U
         Text(title + if(open) "  −" else "  +")
     }
     if(open) content()
+}
+
+@Composable
+private fun SessionSecurity(api:NativeApi,foreground:Boolean,parentBusy:Boolean){
+    var open by remember {mutableStateOf(false)}
+    TextButton({open=true},enabled=!parentBusy){Text("Session security")}
+    if(!open || !foreground)return
+    val scope=rememberCoroutineScope()
+    var info by remember {mutableStateOf<Pair<String,List<String>>?>(null)}
+    var code by remember {mutableStateOf("")}
+    var selected by remember {mutableStateOf(0)}
+    var revoke by remember {mutableStateOf(false)}
+    var notice by remember {mutableStateOf("Loading authenticators…")}
+    var pending by remember {mutableStateOf(false)}
+    LaunchedEffect(api){
+        try {
+            val loaded=api.authenticators()
+            info=loaded
+            notice=if(loaded.second.isEmpty())"No verified authenticator on this account." else ""
+        }catch(e:CancellationException){throw e}
+        catch(_:Exception){notice="Cannot confirm your authenticators. Sign in again."}
+    }
+    AlertDialog(onDismissRequest={if(!pending)open=false},title={Text("Session security")},text={
+        Column(Modifier.verticalScroll(rememberScrollState())){
+            info?.second?.forEachIndexed {index,_ ->
+                Row {
+                    RadioButton(selected==index,{selected=index;code=""},enabled=!pending)
+                    Text("Authenticator ${index+1}")
+                }
+            }
+            if(info?.second?.isNotEmpty()==true){
+                OutlinedTextField(code,{if(it.matches(Regex("[0-9]{0,6}")))code=it},
+                    label={Text("Six-digit code")},singleLine=true,enabled=!pending,
+                    visualTransformation=PasswordVisualTransformation())
+                Row {
+                    Checkbox(revoke,{revoke=it},enabled=!pending)
+                    Text("Also sign out all other sessions, including Admin. Access tokens may remain valid until expiry.")
+                }
+            }
+            if(notice.isNotEmpty())Text(notice)
+        }
+    },confirmButton={
+        TextButton({
+            val current=info ?: return@TextButton
+            val value=code
+            val others=revoke
+            code="";pending=true;notice="Verifying…"
+            scope.launch {
+                try {
+                    api.verifyAuthenticator(current.first,current.second[selected],value,others)
+                    notice=if(others)"Verified. Other sessions cannot refresh." else "This session is verified at AAL2."
+                }catch(e:CancellationException){throw e}
+                catch(_:Exception){notice="Could not confirm the request. Check your session and use a fresh code."}
+                finally{pending=false;revoke=false}
+            }
+        },enabled=!pending && code.length==6 && !parentBusy){Text("Verify")}
+    },dismissButton={TextButton({open=false},enabled=!pending){Text("Close")}})
 }

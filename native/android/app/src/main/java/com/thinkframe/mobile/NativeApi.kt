@@ -345,6 +345,9 @@ class NativeApi(context: Context) {
     private fun token(grant: String, body: JSONObject) {
         val result = JSONObject(request(endpoint(BuildConfig.SUPABASE_ORIGIN, "/auth/v1/token",
             "grant_type=$grant"), "POST", key = publicKey(), body = body))
+        saveTokens(result)
+    }
+    private fun saveTokens(result:JSONObject) {
         val access = result.getString("access_token")
         val refresh = result.getString("refresh_token")
         val seconds = result.getInt("expires_in")
@@ -371,6 +374,44 @@ class NativeApi(context: Context) {
             unlockedDraft=null
             require(email.length in 1..320 && password.length in 1..1024)
             token("password", JSONObject().put("email", email).put("password", password))
+        }
+    }
+    private fun authenticatorInfo(bearer:String):Pair<String,List<String>> {
+        val user=JSONObject(request(endpoint(BuildConfig.SUPABASE_ORIGIN,"/auth/v1/user"),
+            bearer=bearer,key=publicKey()))
+        val id=java.util.UUID.fromString(user.getString("id")).toString()
+        require(!user.isNull("email_confirmed_at") && !user.optBoolean("is_anonymous"))
+        val factors=user.optJSONArray("factors") ?: org.json.JSONArray()
+        val ids=(0 until factors.length()).map { factors.getJSONObject(it) }
+            .filter { it.getString("factor_type")=="totp" && it.getString("status")=="verified" }
+            .map { java.util.UUID.fromString(it.getString("id")).toString() }
+        return id to ids
+    }
+    suspend fun authenticators()=withContext(Dispatchers.IO){
+        mutex.withLock { authenticatorInfo(access()) }
+    }
+    suspend fun verifyAuthenticator(actor:String,factor:String,code:String,revokeOthers:Boolean)=withContext(Dispatchers.IO){
+        mutex.withLock {
+            require(code.matches(Regex("[0-9]{6}")))
+            val bearer=access()
+            val info=authenticatorInfo(bearer)
+            require(actor==info.first && factor in info.second)
+            val path="/auth/v1/factors/$factor"
+            val challenge=JSONObject(request(endpoint(BuildConfig.SUPABASE_ORIGIN,"$path/challenge"),
+                "POST",bearer,publicKey(),body=JSONObject()))
+            val body=JSONObject().put("challenge_id",challenge.getString("id")).put("code",code)
+            val result=JSONObject(request(endpoint(BuildConfig.SUPABASE_ORIGIN,"$path/verify"),
+                "POST",bearer,publicKey(),body=body))
+            val next=result.getString("access_token")
+            val confirmed=authenticatorInfo(next)
+            require(confirmed.first==actor && factor in confirmed.second)
+            val payload=android.util.Base64.decode(next.split('.')[1],android.util.Base64.URL_SAFE)
+            val claims=JSONObject(payload.decodeToString(throwOnInvalidSequence=true))
+            require(claims.getString("sub")==actor && claims.getString("aal")=="aal2")
+            saveTokens(result)
+            if(revokeOthers) request(endpoint(BuildConfig.SUPABASE_ORIGIN,"/auth/v1/logout","scope=others"),
+                "POST",next,publicKey())
+            Unit
         }
     }
     suspend fun workspaces(): List<Workspace> = withContext(Dispatchers.IO) {
