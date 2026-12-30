@@ -1838,19 +1838,26 @@ actor NativeAPI {
         _ = try await request(url, method: "DELETE", bearer: access())
     }
 
-    func personalChat(_ model: PersonalProviders.Model, workspace: UUID, prompt: String) async throws -> String {
+    func personalChat(_ model: PersonalProviders.Model, workspace: UUID, prompt: String, requestID:UUID) async throws -> String {
         let epoch=generation
         let url = try endpoint("ThinkFrameAPIOrigin", path: "/v1/providers/chat")
-        var body: [String: Any] = ["workspace_id": workspace.uuidString, "request_id": UUID().uuidString,
+        var body: [String: Any] = ["workspace_id": workspace.uuidString, "request_id": requestID.uuidString,
             "provider_key": model.provider_key, "model_id": model.model_id, "max_tokens": min(256,model.max_output_tokens ?? 256),
             "messages": [["role": "user", "content": prompt]], "paid_consent": model.maximum_cost_usd != nil]
         if let cost = model.maximum_cost_usd { body["maximum_cost_usd"] = cost }
         let data = try await request(url, method: "POST", bearer: access(), body: body)
-        struct Reply: Decodable { let content, provider_key, model_id, finish_reason: String }
+        struct Reply: Decodable {
+            let content, provider_key, model_id, finish_reason:String
+            let receipt_id:UUID
+            let output_tokens:Int
+            let cost_usd:Double
+        }
         let reply = try JSONDecoder().decode(Reply.self, from: data)
         guard generation==epoch, reply.provider_key == model.provider_key, reply.model_id == model.model_id,
               ["stop","length"].contains(reply.finish_reason) else { throw APIError.invalidResponse }
-        return reply.content + (reply.finish_reason == "length" ? "\n\nOutput limit reached. The response is incomplete." : "")
+        return reply.content + (reply.finish_reason == "length" ? "\n\nOutput limit reached. The response is incomplete." : "") +
+            "\n"+String(reply.output_tokens)+" output tokens · USD "+String(reply.cost_usd) +
+            "\nReceipt "+reply.receipt_id.uuidString
     }
 
     func saveProviderPolicy(

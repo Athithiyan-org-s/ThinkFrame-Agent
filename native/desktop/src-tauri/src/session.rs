@@ -515,6 +515,20 @@ pub(crate) async fn desktop_request(window:WebviewWindow,state:State<'_,DesktopS
             },
             _=>return Err(INVALID.into())
         };
+        if action=="chat" {
+            // Bind both requests before I/O. Independent comparison responses
+            // must not block sign-out or release to a replacement session.
+            let original=token.to_owned();
+            let pending=request.bearer_auth(&original);
+            drop(saved);
+            let answer=read(pending,524288).await?;
+            let latest=state.0.lock().await;
+            if !latest.as_ref().is_some_and(|session|session.actor==actor &&
+                session.target==service.target() && session.access==original) {
+                return Err(INVALID.into());
+            }
+            return Ok(answer);
+        }
         return read(request.bearer_auth(token),524288).await;
     }
     if resource=="members"{

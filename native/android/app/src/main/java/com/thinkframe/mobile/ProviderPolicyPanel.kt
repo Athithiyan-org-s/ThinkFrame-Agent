@@ -6,6 +6,10 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import androidx.compose.foundation.layout.Arrangement
@@ -146,7 +150,10 @@ fun PersonalProviderScreen(api: NativeApi, workspace: String, back: () -> Unit) 
     val scope = rememberCoroutineScope()
     var pages by remember(workspace) { mutableStateOf(emptyList<String>()) }
     var report by remember(workspace) { mutableStateOf<PersonalProviderReport?>(null) }
-    var selected by remember(workspace) { mutableStateOf<JSONObject?>(null) }
+    var chosen by remember(workspace) { mutableStateOf(emptyList<JSONObject>()) }
+    var selected by remember(workspace) { mutableStateOf<List<JSONObject>?>(null) }
+    fun label(model:JSONObject)=model.getString("provider_key")+" · "+model.getString("model_id")+
+        if(model.has("maximum_cost_usd"))" · up to USD "+model.getString("maximum_cost_usd") else " · free local"
     var prompt by remember(workspace) { mutableStateOf("") }
     var answer by remember(workspace) { mutableStateOf("") }
     var notice by remember { mutableStateOf("") }
@@ -164,6 +171,7 @@ fun PersonalProviderScreen(api: NativeApi, workspace: String, back: () -> Unit) 
                 notice = "Request unavailable. Review receipts before retrying."
             }
             try {
+                chosen=emptyList()
                 report = api.personalProviders(workspace)
                 pages=emptyList()
             } catch (e: CancellationException) {
@@ -220,14 +228,21 @@ fun PersonalProviderScreen(api: NativeApi, workspace: String, back: () -> Unit) 
                 if (item.optBoolean("requires_reentry")) Text("Re-enter this key")
                 Button(enabled = !busy, onClick = { update { api.revokePersonalKey(item.getString("id")) } }) { Text("Revoke") }
             }
-            OutlinedTextField(value = prompt, onValueChange = { prompt = it.take(8000) }, label = { Text("One-message chat") })
-            for (model in value.models) {
-                Button(enabled = !busy && prompt.isNotBlank() && (value.policy.paidEnabled || !model.has("maximum_cost_usd")),
-                    onClick = { selected = model }) {
-                    Text(model.getString("provider_key") + " · " + model.getString("model_id"))
+            OutlinedTextField(value=prompt,enabled=!busy,onValueChange={prompt=it.take(8000)},
+                label={Text("Chat or compare · up to 8,000 bytes")})
+            if(value.models.isEmpty())Text("No eligible provider models.")
+            for(model in value.models) {
+                val checked=model in chosen
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Checkbox(checked=checked,enabled=!busy && (checked || chosen.size<2) &&
+                        (value.policy.paidEnabled || !model.has("maximum_cost_usd")),
+                        onCheckedChange={chosen=if(it)chosen+model else chosen-model})
+                    Text(label(model))
                 }
             }
-            Text(answer)
+            Button(enabled=!busy && chosen.isNotEmpty() && prompt.isNotBlank() && prompt.encodeToByteArray().size<=8000,
+                onClick={selected=chosen}) {Text(if(chosen.size==2)"Review comparison" else "Review message")}
+            androidx.compose.foundation.text.selection.SelectionContainer {Text(answer)}
             Text("Personal receipts · page "+(pages.size+1))
             if(pages.isNotEmpty()) Button(enabled=!busy,onClick={showReceipts(pages.dropLast(1))}) { Text("Newer receipts") }
             value.next?.let { cursor ->
@@ -250,16 +265,32 @@ fun PersonalProviderScreen(api: NativeApi, workspace: String, back: () -> Unit) 
             }
         }
     }
-    selected?.let { model ->
-        AlertDialog(onDismissRequest = { selected = null },
-            title = { Text("Send to " + model.getString("provider_key") + " · " + model.getString("model_id") + "?") },
-            text = { Text(if (model.has("maximum_cost_usd"))
-                "Reserve up to USD " + model.getString("maximum_cost_usd") + " using your key." else "Free local execution") },
-            dismissButton = { Button(onClick = { selected = null }) { Text("Cancel") } },
-            confirmButton = { Button(onClick = {
-                selected = null
-                val message = prompt
-                update { answer = ""; answer = api.personalChat(workspace, model, message) }
-            }) { Text("Send") } })
+    selected?.let { models ->
+        AlertDialog(onDismissRequest={selected=null},
+            title={Text("Send to each selected model?")},
+            text={Text(models.joinToString("\n"){label(it)}+
+                "\nPaid requests reserve the displayed amounts using your keys.")},
+            dismissButton={Button(onClick={selected=null}){Text("Cancel")}},
+            confirmButton={Button(onClick={
+                selected=null
+                val message=prompt
+                update {
+                    answer=""
+                    answer=coroutineScope {
+                        models.map { model -> async {
+                            val id=UUID.randomUUID()
+                            val start=android.os.SystemClock.elapsedRealtime()
+                            val text=try {
+                                api.personalChat(workspace,model,message,id)
+                            } catch(e:CancellationException) {
+                                throw e
+                            } catch(_:Exception) {
+                                "Response unconfirmed. Check receipts for request $id before retrying."
+                            }
+                            label(model)+"\n"+text+"\n"+(android.os.SystemClock.elapsedRealtime()-start)+" ms elapsed"
+                        } }.awaitAll().joinToString("\n\n")
+                    }
+                }
+            }){Text("Send")}})
     }
 }

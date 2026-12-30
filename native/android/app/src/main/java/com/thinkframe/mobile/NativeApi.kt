@@ -1853,14 +1853,14 @@ class NativeApi(context: Context) {
         request(endpoint(BuildConfig.API_ORIGIN, "/v1/providers/byok/${UUID.fromString(id)}"), "DELETE", bearer)
     }
 
-    suspend fun personalChat(workspace: String, model: JSONObject, prompt: String) = providerCall { bearer ->
+    suspend fun personalChat(workspace: String, model: JSONObject, prompt: String,requestId:UUID) = providerCall { bearer ->
         val body = JSONObject().apply {
             put("workspace_id", workspace)
             put("provider_key", model.getString("provider_key"))
             put("model_id", model.getString("model_id"))
             put("max_tokens", minOf(256,model.optInt("max_output_tokens",256)))
             put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
-            put("request_id", UUID.randomUUID().toString())
+            put("request_id", requestId.toString())
             put("paid_consent", model.has("maximum_cost_usd"))
             if (model.has("maximum_cost_usd")) put("maximum_cost_usd", model.getDouble("maximum_cost_usd"))
         }
@@ -1870,7 +1870,9 @@ class NativeApi(context: Context) {
                 reply.getString("model_id")==body.getString("model_id"))
         val finish = reply.getString("finish_reason")
         require(finish=="stop" || finish=="length")
-        reply.getString("content") + (if (finish=="length") "\n\nOutput limit reached. The response is incomplete." else "")
+        reply.getString("content") + (if (finish=="length") "\n\nOutput limit reached. The response is incomplete." else "") +
+            "\n"+reply.getString("output_tokens")+" output tokens · USD "+reply.getString("cost_usd")+
+            "\nReceipt "+UUID.fromString(reply.getString("receipt_id"))
     }
 
     suspend fun saveProviderPolicy(

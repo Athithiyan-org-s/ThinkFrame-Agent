@@ -71,30 +71,56 @@ export function personalProviders(panel: HTMLElement, call: (payload: Row) => Pr
         await refresh();
       });
     }
-    const prompt = input('One-message chat','text');
-    prompt.maxLength = 8000;
-    const answer = line('','pre');
-    const {models} = await call({action:'models'});
-    for (const model of models) {
-      const {provider_key,model_id,maximum_cost_usd} = model;
-      const charge = provider_key !== 'local_llama_cpp';
-      if (charge && (!policy.paid_enabled || !(maximum_cost_usd > 0))) continue;
-      const target = provider_key+' · '+model_id;
-      button(panel,'Send to '+target+(charge?' · up to $'+maximum_cost_usd:' · free'),async () => {
-        if (!prompt.value.trim()) return;
-        if (charge && !window.confirm('Send to '+target+' and reserve up to $'+maximum_cost_usd+' using your key?')) return;
-        answer.textContent = '';
-        try {
-          const result = await call({action:'chat',max_tokens:Math.min(256,model.max_output_tokens??256),provider_key,model_id,maximum_cost_usd,
-            request_id:crypto.randomUUID(),paid_consent:charge,messages:[{role:'user',content:prompt.value}]});
-          if (result.model_id!==model_id || result.provider_key!==provider_key ||
-              !['stop','length'].includes(result.finish_reason)) throw new Error('Unexpected provider response');
-          answer.textContent = result.content + (result.finish_reason==='length'?'\n\nOutput limit reached. The response is incomplete.':'');
-        } finally {
-          await usage();
-        }
-      });
+    line('Chat or compare · choose one or two models','h4');
+    const prompt=document.createElement('textarea');
+    prompt.maxLength=8000;
+    line('Message','label').append(prompt);
+    const {models}=await call({action:'models'});
+    const choices:Array<{model:Row;target:string;toggle:HTMLInputElement}>=[];
+    for(const model of models){
+      const {provider_key,model_id,maximum_cost_usd}=model;
+      const paid=provider_key!=='local_llama_cpp';
+      if(paid&&(!policy.paid_enabled||!(maximum_cost_usd>0)))continue;
+      const target=provider_key+' · '+model_id+(paid?' · up to $'+maximum_cost_usd:' · free');
+      const toggle=input(target,'checkbox');
+      choices.push({model,target,toggle});
     }
+    const answers=document.createElement('section');
+    if(!choices.length)line('No eligible provider models. Refresh after checking your settings.');
+    else button(panel,'Review and send',async()=>{
+      const message=prompt.value;
+      const selected=choices.filter(item=>item.toggle.checked);
+      if(!message.trim()||new TextEncoder().encode(message).length>8000||selected.length<1||selected.length>2){
+        answers.textContent='Choose one or two models and enter up to 8,000 bytes.';return;
+      }
+      if(!window.confirm('Send the same message to each selected model? Paid requests reserve the amounts shown using your keys.\n'+
+        selected.map(item=>item.target).join('\n')))return;
+      answers.replaceChildren();
+      await Promise.all(selected.map(async({model,target})=>{
+        const {provider_key,model_id,maximum_cost_usd}=model;
+        const request_id=crypto.randomUUID();
+        const heading=document.createElement('h4');
+        heading.textContent=target;
+        const answer=document.createElement('pre');
+        answer.textContent='Waiting for response…';
+        answers.append(heading,answer);
+        const start=performance.now();
+        try{
+          const result=await call({action:'chat',max_tokens:Math.min(256,model.max_output_tokens??256),
+            provider_key,model_id,maximum_cost_usd,request_id,paid_consent:provider_key!=='local_llama_cpp',
+            messages:[{role:'user',content:message}]});
+          if(result.model_id!==model_id || result.provider_key!==provider_key ||
+             !['stop','length'].includes(result.finish_reason))throw Error();
+          answer.textContent=result.content+(result.finish_reason==='length'?'\nOutput limit reached.':'')+
+            '\n'+result.output_tokens+' output tokens · $'+result.cost_usd+' · '+((performance.now()-start)/1000).toFixed(2)+
+            ' s elapsed\nReceipt '+result.receipt_id;
+        }catch{
+          answer.textContent='Response unconfirmed. Check receipts for request '+request_id+' before retrying.';
+        }
+      }));
+      await usage();
+    });
+    panel.append(answers);
     line('Personal receipts · search this page','h4');
     const query=input('Find request, receipt, model or status','search');
     const list = line('','pre');

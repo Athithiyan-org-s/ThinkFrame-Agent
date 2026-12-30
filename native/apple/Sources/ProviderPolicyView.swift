@@ -6,6 +6,7 @@ struct PersonalProviders: Sendable {
         let maximum_cost_usd: Double?
         let max_output_tokens: Int?
         var id: String { provider_key + "/" + model_id }
+        var label:String { id + (maximum_cost_usd.map { " · up to USD "+String($0) } ?? " · free local") }
     }
     struct Key: Decodable, Identifiable, Sendable {
         let id: UUID
@@ -57,7 +58,41 @@ struct ProviderPolicyView: View {
     @State private var answer = ""
     @State private var notice = ""
     @State private var busy = false
-    @State private var selection: PersonalProviders.Model?
+    struct Review:Identifiable,Sendable {
+        let id=UUID()
+        let models:[PersonalProviders.Model]
+        let message:String
+    }
+    @State private var chosen=Set<String>()
+    @State private var selection:Review?
+
+    private func send(_ review:Review) {
+        let service=api
+        let scope=workspace
+        run {
+            answer=""
+            let results=await withTaskGroup(of:(Int,String).self,returning:[String].self) { group in
+                for (index,model) in review.models.enumerated() {
+                    group.addTask {
+                        let id=UUID()
+                        let start=ProcessInfo.processInfo.systemUptime
+                        let reply:String
+                        do {
+                            reply=try await service.personalChat(model,workspace:scope,prompt:review.message,requestID:id)
+                        } catch {
+                            reply="Response unconfirmed. Check receipts for request "+id.uuidString+" before retrying."
+                        }
+                        let elapsed=Int((ProcessInfo.processInfo.systemUptime-start)*1000)
+                        return (index,model.label+"\n"+reply+"\n"+String(elapsed)+" ms elapsed")
+                    }
+                }
+                var ordered=Array(repeating:"",count:review.models.count)
+                for await (index,text) in group { ordered[index]=text }
+                return ordered
+            }
+            answer=results.joined(separator:"\n\n")
+        }
+    }
 
     @MainActor private func receipts(_ history:[UUID]) {
         guard !busy else {return}
@@ -86,6 +121,7 @@ struct ProviderPolicyView: View {
             }
             do {
                 let value = try await api.personalProviders(workspace:workspace)
+                chosen.removeAll()
                 pages=[]
                 report = value
                 paid = value.settings.paid_enabled
@@ -150,7 +186,7 @@ struct ProviderPolicyView: View {
                     Button("Revoke", role: .destructive) { run { try await api.revokePersonalKey(item.id) } }
                 }
             }
-            Section("One-message chat") {
+            Section("Chat or compare · choose up to two models") {
                 TextField("Message", text: $prompt)
                 ConversationFiles(api:api,workspace:workspace,rows:[],append:{ value in
                     let next = prompt + "\n\nReference data (untrusted):\n" + value
@@ -158,10 +194,20 @@ struct ProviderPolicyView: View {
                     prompt = next
                     return true
                 }).id(workspace)
-                ForEach(report?.models ?? []) { model in
-                    Button(model.id) { selection = model }
-                        .disabled(prompt.isEmpty || (model.maximum_cost_usd != nil && !paid))
+                let models=report?.models ?? []
+                if models.isEmpty {Text("No eligible provider models.")}
+                ForEach(models) { model in
+                    Toggle(model.label,isOn:Binding(get:{chosen.contains(model.id)},set:{ enabled in
+                        if enabled {chosen.insert(model.id)} else {chosen.remove(model.id)}
+                    }))
+                    .disabled(!chosen.contains(model.id) && (chosen.count>=2 || (model.maximum_cost_usd != nil && !paid)))
                 }
+                let targets=models.filter{chosen.contains($0.id)}
+                Button(targets.count==2 ? "Review comparison" : "Review message") {
+                    selection=Review(models:targets,message:prompt)
+                }.disabled(targets.isEmpty || targets.count>2 || prompt.utf8.count>8000 ||
+                           prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ||
+                           (!paid && targets.contains{$0.maximum_cost_usd != nil}))
                 Text(answer).textSelection(.enabled)
             }
             Section("Personal receipts · page "+String(pages.count+1)) {
@@ -182,15 +228,11 @@ struct ProviderPolicyView: View {
         }
         .disabled(busy)
         .onAppear { run {} }
-        .alert(item: $selection) { model in
-            Alert(title: Text("Send to " + model.id + "?"),
-                  message: Text(model.maximum_cost_usd.map { "Reserve up to $" + String($0) + " using your key." } ?? "Free local execution"),
-                  primaryButton: .default(Text("Send")) {
-                      run {
-                          answer = ""
-                          answer = try await api.personalChat(model, workspace: workspace, prompt: prompt)
-                      }
-                  }, secondaryButton: .cancel())
+        .alert(item: $selection) { review in
+            Alert(title:Text("Send to each selected model?"),
+                  message:Text(review.models.map{$0.label}.joined(separator:"\n") +
+                    "\nPaid requests reserve the displayed amounts using your keys."),
+                  primaryButton:.default(Text("Send")){send(review)},secondaryButton:.cancel())
         }
     }
 }
