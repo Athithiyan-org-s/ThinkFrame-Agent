@@ -15,8 +15,8 @@ import workspaceStyles from '@/app/app/[module]/workspace.module.css';
 import styles from './chat-studio.module.css';
 
 import {discoverModels, key, type Model} from '@/lib/chat-models';
-type Reply = {model: string; answer: string; state: 'waiting'|'complete'|'partial'|'interrupted'|'imported'; usage?: string;requestId?:string;receipt?:string;references?:References;local?:DirectResult['result']};
-type Turn = {prompt: string; replies: Reply[]; privateContext?:boolean; excluded?:boolean; preferred: number};
+type Reply = {elapsedMs?:number;firstTextMs?:number;model: string; answer: string; state: 'waiting'|'complete'|'partial'|'interrupted'|'imported'; usage?: string;requestId?:string;receipt?:string;references?:References;local?:DirectResult['result']};
+type Turn = {prompt: string; replies: Reply[]; privateContext?:boolean;imageQuestion?:boolean; excluded?:boolean; preferred: number};
 type Thread = {title: string; turns: Turn[]};
 const blank = (): Thread => ({title:'New conversation',turns:[]});
 const size = (text: string) => new TextEncoder().encode(text).length;
@@ -26,7 +26,7 @@ function contextFor(turns:Turn[],message:string,vision:boolean){
   const entries:Array<{prompt:string;answer:string;index:number}>=[];
   for(let i=turns.length-1;i>=0&&!vision&&entries.length<7;i--){
     const turn=turns[i],reply=turn.replies[turn.preferred];
-    if(turn.privateContext||turn.excluded||reply.state!=='complete'||!reply.answer.trim())continue;
+    if(turn.privateContext||turn.imageQuestion||turn.excluded||reply.state!=='complete'||!reply.answer.trim())continue;
     const length=size(turn.prompt)+size(reply.answer);
     if(bytes+length>8000)break;
     entries.unshift({prompt:turn.prompt,answer:reply.answer,index:i});
@@ -109,6 +109,7 @@ export default function ChatStudio({workspace,actor,stream,vision:visionEnabled,
     if (artifact && !window.confirm('Replace the previous artifact draft? Unsaved edits will be lost.')) return;
     setArtifact({answer:reply.answer,model:reply.model,id:crypto.randomUUID()});
   }
+  const requests=useRef<AbortController[]>([]);
   const controller = useRef<AbortController | null>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const feed = useRef<HTMLDivElement>(null);
@@ -232,7 +233,7 @@ export default function ChatStudio({workspace,actor,stream,vision:visionEnabled,
   }
 
   async function send(retry?:number) {
-    if (controller.current || busy) return;
+    if (controller.current || busy || loading) return;
     const prompt = (retry === undefined ? draft : current.turns[retry].prompt).trim();
     const requested = (compare?[selection,second]:[selection]).map(id => models.find(m=>key(m)===id));
     const chosen = requested.filter((m):m is Model => Boolean(m));
@@ -262,11 +263,12 @@ export default function ChatStudio({workspace,actor,stream,vision:visionEnabled,
       ' for this local request? This turn stays out of future automatic context.'))return;
     resetRetrieval();
     const abort = new AbortController();
+    requests.current=chosen.map(()=>new AbortController());
     controller.current=abort;setBusy(true);setNotice('');
     const replies:Reply[] = chosen.map(model=>({model:key(model),answer:'',state:'waiting'}));
     const title = previous.length || (!current.turns.length && current.title!=='New conversation') ? current.title : prompt.slice(0,65);
     const destination = retry===undefined ? index : threads.length;
-    const snapshot = () => ({title,turns:[...previous,{prompt,replies:[...replies],preferred:0,privateContext}]});
+    const snapshot = () => ({title,turns:[...previous,{prompt,replies:[...replies],preferred:0,privateContext,imageQuestion:Boolean(image)}]});
     if (retry!==undefined) start(snapshot()); else update(snapshot());
     setDraft('');
     function patch(i:number, change:Partial<Reply>) {
@@ -276,6 +278,13 @@ export default function ChatStudio({workspace,actor,stream,vision:visionEnabled,
       setThreads(old=>old.map((t,j)=>j===destination?next:t));
     }
     await Promise.all(chosen.map(async (model,i)=>{
+      const signal=AbortSignal.any([abort.signal,requests.current[i].signal]);
+      const started=performance.now();
+      const elapsed=()=>Math.round(performance.now()-started);
+      const onText=(answer:string)=>{
+        if(signal.aborted)return;
+        patch(i,{answer,firstTextMs:replies[i].firstTextMs??(answer.trim()?elapsed():undefined)});
+      };
       try {
         const request_id=crypto.randomUUID();
         if (model.provider_key==='local') {
@@ -288,27 +297,32 @@ export default function ChatStudio({workspace,actor,stream,vision:visionEnabled,
           }
           const result=await streamLocalChat({actor_id:actor,workspace_id:workspace,request_id,prompt:message,history:prior,route_id:model.model_id,max_output:model.max_output_tokens??512,image:encoded,
               use_documents:documents,use_memories:memories,collection:documents&&collection.trim()?collection.trim():undefined},
-            abort.signal,answer=>patch(i,{answer}));
+            signal,onText);
+          signal.throwIfAborted();
           const partial=result.result.finish_reason==='length'||('steps' in result.result&&Boolean(result.result.incomplete_tasks?.length));
           patch(i,{answer:result.result.text,state:partial?'partial':'complete',local:result.result,
             references:privateContext?{documents:result.documents,memory_ids:result.memory_ids}:undefined,usage:result.result.completion_tokens+' output tokens · Local'});
         } else {
           patch(i,{requestId:request_id});
-          const response=await fetch('/api/ai/providers/chat',{method:'POST',signal:abort.signal,cache:'no-store',
+          const response=await fetch('/api/ai/providers/chat',{method:'POST',signal,cache:'no-store',
             headers:{'Content-Type':'application/json','X-ThinkFrame-Actor':actor,'X-ThinkFrame-Workspace':workspace},body:JSON.stringify({provider_key:model.provider_key,model_id:model.model_id,maximum_cost_usd:model.maximum_cost_usd,workspace_id:workspace,
               request_id,messages,stream:model.provider_key==="local_llama_cpp",max_tokens:Math.min(512,model.max_output_tokens??512),paid_consent:model.maximum_cost_usd!==undefined})});
           const result=response.ok && response.headers.get('content-type')?.startsWith('text/event-stream')
-            ? await readGeneration(response,answer=>patch(i,{answer})) : await response.json();
+            ? await readGeneration(response,onText) : await response.json();
+          signal.throwIfAborted();
+          if(result.provider_key!==model.provider_key || result.model_id!==model.model_id)throw Error();
           if(!response.ok || !['stop','length'].includes(result.finish_reason) || !result.content?.trim() || typeof result.receipt_id!=='string' ||
              !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(result.receipt_id)) throw Error();
           patch(i,{answer:result.content,receipt:result.receipt_id,state:result.finish_reason==='length'?'partial':'complete',usage:result.output_tokens+' output tokens · $'+result.cost_usd});
         }
       } catch {
-        patch(i,{state:'interrupted',usage:abort.signal.aborted?'Stopped waiting. Execution may still finish.':
+        patch(i,{state:'interrupted',usage:signal.aborted?'Stopped waiting. Execution may still finish.':
           'No confirmed answer. Review model availability and usage before retrying.'});
+      } finally {
+        patch(i,{elapsedMs:elapsed()});
       }
     }));
-    if(controller.current===abort){controller.current=null;setBusy(false);setImage(undefined);}
+    if(controller.current===abort){requests.current=[];controller.current=null;setBusy(false);setImage(undefined);}
   }
 
   async function encryptCurrent() {
@@ -423,6 +437,12 @@ export default function ChatStudio({workspace,actor,stream,vision:visionEnabled,
           <strong>{/^local\/[a-f0-9]{64}$/.test(r.model)?'ThinkFrame Local · '+r.model.slice(6,14):r.model}</strong>
           <div className={styles.answer}>{r.answer || (r.state==='waiting'?'Generating…':'')}</div>
           {r.local?<LocalActivity result={r.local}/>:<small>{r.usage || r.state}</small>}
+          {r.elapsedMs!==undefined && <small title="Measured in this browser, including network time">
+            {r.firstTextMs!==undefined && 'First text '+(r.firstTextMs/1000).toFixed(2)+' s · '}
+            {(r.elapsedMs/1000).toFixed(2)} s elapsed
+          </small>}
+          {r.state==='waiting' && turn.replies.length>1 && <button type="button"
+            onClick={()=>requests.current[j]?.abort()}>Stop this response</button>}
           {r.state==='partial' && <p>Incomplete response · Excluded from follow-up messages.</p>}
           {r.references && <details>
             <summary>Private context · {r.references.documents.length} excerpts · {r.references.memory_ids.length} memories</summary>
@@ -440,15 +460,16 @@ export default function ChatStudio({workspace,actor,stream,vision:visionEnabled,
             onClick={()=>update({...current,turns:current.turns.map((t,k)=>k===i?{...t,preferred:j}:t)})}>
             {turn.preferred===j?'Selected for context':'Use for context'}</button>}
         </section>)}</div>
+        {turn.imageQuestion && <small>Image question · excluded from follow-up messages</small>}
         {turn.privateContext && <small>Private retrieval · excluded from future automatic context</small>}
-        {!turn.privateContext && turn.replies[turn.preferred].state==='complete' && <button disabled={busy} aria-pressed={!!turn.excluded}
+        {!turn.privateContext && !turn.imageQuestion && turn.replies[turn.preferred].state==='complete' && <button disabled={busy} aria-pressed={!!turn.excluded}
           onClick={()=>update({...current,turns:current.turns.map((t,k)=>k===i?{...t,excluded:!t.excluded}:t)})}>
           {turn.excluded?'Allow in context':'Exclude from context'}
         </button>}
         {turn.replies[turn.preferred].state==='imported' &&
           <button disabled={busy} onClick={()=>quote(turn)}>Quote in draft</button>}
         <button disabled={busy} onClick={()=>branch(i)}>Edit as new chat</button>
-        <button disabled={busy||!selection} onClick={()=>void send(i)}>{turn.privateContext?'Regenerate without private context':'Regenerate text'}</button>
+        <button disabled={busy||!selection} onClick={()=>void send(i)}>{turn.imageQuestion?'Regenerate without image':turn.privateContext?'Regenerate without private context':'Regenerate text'}</button>
       </article>)}
     </div>
     <footer>
@@ -456,7 +477,7 @@ export default function ChatStudio({workspace,actor,stream,vision:visionEnabled,
       {notice && <p role="status">{notice}</p>}
       {current.turns.length>0&&<details className={styles.context}>
         <summary>Next message · {preview.entries.length} prior exchanges · {preview.bytes.toLocaleString()} / 8,000 bytes</summary>
-        <p>{image?'Image questions use only the new message.':'Includes up to seven recent complete exchanges that fit. Private, partial, imported and interrupted replies stay out. Exclude individual turns above.'}</p>
+        <p>{image?'Image questions use only the new message.':'Includes up to seven recent complete exchanges that fit. Image, private, partial, imported and interrupted replies stay out. Exclude individual turns above.'}</p>
         {preview.entries.map(entry=><details key={entry.index}>
           <summary>Turn {entry.index+1} · {entry.prompt.slice(0,80)}</summary>
           <div className={styles.question}>{entry.prompt}</div>
@@ -485,7 +506,7 @@ export default function ChatStudio({workspace,actor,stream,vision:visionEnabled,
         <label><input type="checkbox" checked={explain} onChange={e=>setExplain(e.target.checked)}/> Explain reasoning</label>
         <span>{size(compose(draft,explain))} message bytes</span>
         {busy?<button disabled={!controller.current} onClick={()=>controller.current?.abort()}>Stop</button>:
-          <button className={styles.send} disabled={!draft.trim()||!selection||(compare&&(!second||selection===second))} onClick={()=>void send()}>{compare?'Compare':'Send ↑'}</button>}
+          <button className={styles.send} disabled={loading||!draft.trim()||!selection||(compare&&(!second||selection===second))} onClick={()=>void send()}>{compare?'Compare':'Send ↑'}</button>}
       </div>
     </footer>
   </section>
@@ -503,7 +524,7 @@ export default function ChatStudio({workspace,actor,stream,vision:visionEnabled,
 async function readGeneration(response:Response,update:(answer:string)=>void) {
   if (!response.body) throw Error();
   const reader=response.body.pipeThrough(new TextDecoderStream('utf-8',{fatal:true})).getReader();
-  let buffer='',content='',finish='',tokens:number|undefined,receipt:string|undefined,bytes=0;
+  let buffer='',content='',finish='',provider='',model='',tokens:number|undefined,receipt:string|undefined,bytes=0;
   try {
     while(true){
       const {done,value}=await reader.read();
@@ -515,11 +536,11 @@ async function readGeneration(response:Response,update:(answer:string)=>void) {
       while((boundary=buffer.indexOf('\n\n'))>=0){
         const frame=buffer.slice(0,boundary);
         buffer=buffer.slice(boundary+2);
-        if(frame==='data: [DONE]' && tokens!==undefined) return {content,finish_reason:finish,output_tokens:tokens,cost_usd:0,receipt_id:receipt};
+        if(frame==='data: [DONE]' && tokens!==undefined) return {content,provider_key:provider,model_id:model,finish_reason:finish,output_tokens:tokens,cost_usd:0,receipt_id:receipt};
         if(!frame.startsWith('data: ') || tokens!==undefined) throw Error();
         const row=JSON.parse(frame.slice(6));
         if(typeof row.delta==='string'){content+=row.delta;update(content);}
-        else if(Number.isSafeInteger(row.output_tokens) && row.output_tokens>=0) {tokens=row.output_tokens;receipt=row.receipt_id;finish=row.finish_reason;}
+        else if(Number.isSafeInteger(row.output_tokens) && row.output_tokens>=0) {tokens=row.output_tokens;receipt=row.receipt_id;finish=row.finish_reason;provider=row.provider_key;model=row.model_id;}
         else throw Error();
       }
     }

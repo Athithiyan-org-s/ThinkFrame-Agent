@@ -532,7 +532,7 @@ async def _local_events(user_id, workspace_id, model_id, messages, max_tokens, t
         receipt = await _record_local_usage(user_id=user_id,workspace_id=workspace_id,model_id=model_id,
                                             request_id=request_id,input_tokens=incoming,output_tokens=outgoing)
         await _current_local(user_id,workspace_id,model_id,local)
-        yield "data: " + json.dumps({"finish_reason":finish,"receipt_id":str(receipt),"output_tokens": outgoing, "input_tokens": incoming, "cost_usd": 0}) + "\n\n"
+        yield "data: " + json.dumps({"provider_key":"local_llama_cpp","model_id":model_id,"finish_reason":finish,"receipt_id":str(receipt),"output_tokens": outgoing, "input_tokens": incoming, "cost_usd": 0}) + "\n\n"
         yield "data: [DONE]\n\n"
     except (httpx.HTTPError, HTTPException, TimeoutError, ValueError, TypeError, AttributeError, IndexError, KeyError):
         yield 'data: {"error":"Local generation interrupted"}\n\n'
