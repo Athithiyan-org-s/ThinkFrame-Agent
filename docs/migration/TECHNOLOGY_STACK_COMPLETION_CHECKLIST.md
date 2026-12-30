@@ -3536,3 +3536,5 @@ Phase 20 · S2-05 · In Progress — Usage permission gates 30-day UTC aggregate
 Phase 20 · AAI-07 · In Progress — Read active durable jobs and schedules with no payloads, guard cancellation by grant, workspace, kind and attempt fence, and retain worker reconciliation. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — Reject inactive administrator identities and ineligible assignees. Require independent queue read access and fresh review after a grant interruption. Owner validation pending.
+
+Phase 20 · AAI-06 · In Progress — Enforce policy during direct execution, owner grants and agent capability evaluation. Direct local chat respects workspace membership and registered compute requirements. Owner validation pending.

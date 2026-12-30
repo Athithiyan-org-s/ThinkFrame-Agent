@@ -21,7 +21,8 @@ from admin_ssrf import SSRFBlockedError, resolve_and_pin_url
 
 import re
 from decimal import Decimal
-from provider_budget import discovery_limits, reserve, settle, tariff, provider_admission
+from provider_budget import (discovery_limits, local_provider_available, require_local_provider,
+                             reserve, settle, tariff, provider_admission)
 
 _PROVIDER_COOLDOWNS: dict[str, float] = {}
 
@@ -139,6 +140,7 @@ async def discover_available_models(user_id: UUID, workspace_id: UUID | None = N
                 if exc.status_code == 503:
                     return []
                 raise
+            local = await local_provider_available(conn,user_id,workspace_id)
             byok = await conn.fetch(
                 "select distinct on (provider_key) provider_key, is_paid, secret_ciphertext like 'v1.%' as sealed "
                 "from private.provider_byok_credentials where scope_type = 'user' and owner_user_id = $1 and revoked_at is null "
@@ -151,14 +153,15 @@ async def discover_available_models(user_id: UUID, workspace_id: UUID | None = N
         await conn.close()
 
     models = []
-    try:
-        async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
-            response = await client.get(f"http://127.0.0.1:{local_server_port()}/health")
-            if response.status_code == 200:
-                models.append({"provider_key": "local_llama_cpp", "model_id": "local",
-                               "tier": "free_local", "capabilities": ["chat"]})
-    except (httpx.HTTPError, ValueError):
-        pass
+    if local:
+        try:
+            async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
+                response = await client.get(f"http://127.0.0.1:{local_server_port()}/health")
+                if response.status_code == 200:
+                    models.append({"provider_key": "local_llama_cpp", "model_id": "local",
+                                   "tier": "free_local", "capabilities": ["chat"]})
+        except (httpx.HTTPError, ValueError):
+            pass
     try:
         catalog = json.loads(os.getenv("THINKFRAME_PROVIDER_USD_TARIFFS", "{}"))
     except ValueError:
@@ -217,7 +220,7 @@ async def execute_provider_chat(
     if provider_key == "local_llama_cpp":
         conn = await _db_conn()
         try:
-            await provider_admission(conn, user_id, workspace_id)
+            await require_local_provider(conn, user_id, workspace_id, model_id)
         finally:
             await conn.close()
         port = local_server_port()
@@ -404,7 +407,7 @@ async def stream_provider_chat(
         raise HTTPException(422, "Invalid local conversation")
     conn = await _db_conn()
     try:
-        await provider_admission(conn, user_id, workspace_id)
+        await require_local_provider(conn, user_id, workspace_id, model_id)
     finally:
         await conn.close()
     return _local_events(user_id, workspace_id, model_id, messages, max_tokens, temperature)

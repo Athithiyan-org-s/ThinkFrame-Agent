@@ -55,10 +55,31 @@ async def workspace_org(conn, uid, workspace):
 async def provider_admission(conn, uid, workspace):
     org = await workspace_org(conn, uid, workspace)
     if not await conn.fetchval(
-        "select private.workload_admitted($1,$2,'provider_chat_enabled')", uid, workspace
+        """select private.workload_admitted($1,$2,'provider_chat_enabled')
+             and ($2::uuid is null or (private.job_actor_allowed($2,$1)
+              and private.workspace_feature_allowed($2,'chat')))""", uid, workspace
     ):
         raise HTTPException(503, "Provider requests paused")
     return org
+
+
+async def local_provider_available(conn, uid, workspace):
+    # Direct llama.cpp cannot supply the durable compute receipts required
+    # by a managed workspace. Its registered worker route remains separate.
+    return workspace is not None and await conn.fetchval("""
+        select private.workload_admitted($1,$2,'local_chat_enabled')
+          and private.workspace_feature_allowed($2,'local_inference')
+          and private.entitlement_subscription($2) is null
+    """,uid,workspace)
+
+
+async def require_local_provider(conn, uid, workspace, model_id):
+    if model_id != "local" or not workspace:
+        raise HTTPException(422,"Select the active local model in a workspace")
+    async with conn.transaction():
+        await provider_admission(conn,uid,workspace)
+        if not await local_provider_available(conn,uid,workspace):
+            raise HTTPException(403,"Direct local provider unavailable for this workspace")
 
 
 async def _policies(conn, uid, workspace, org, *, lock):
