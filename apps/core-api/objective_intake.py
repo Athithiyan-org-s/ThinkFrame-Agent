@@ -19,7 +19,7 @@ from objective_assessment import EXTRACTION_KINDS, extraction_domains, followup_
 from objective_candidates import candidate_scope, read_candidates, review_candidates, turn_choices
 from objective_planning import (
     assigned_evidence_fits, conditional_evidence_safe, evidence_targets, finalize_direct_route,
-    propose_intake, retained_compaction, summary_revision,
+    propose_intake, retained_compaction, summary_revision, media_overlap_notes,
 )
 from objective_usage import attach_usage
 from objective_tools import PermitTool, PublishToolResult, QueueTools, ReviewTools, SaveRemaining, SaveToolResult, StopTools, tool_controls
@@ -1233,8 +1233,11 @@ def review_notes(plan):
     projection = plan.get("resource_projection")
     if projection and projection["media"]:
         notes.append(f"Media ceilings · {projection['media_output_bytes']} output bytes · {projection['media_cpu_seconds']} CPU seconds · no reservation yet")
-        for device, memory in projection["parallel_wave_memory_mib"].items():
-            notes.append(f"{device} · estimated parallel wave memory {memory} MiB · placement requires review")
+        if plan.get("route_graph"):
+            try:
+                notes.extend(media_overlap_notes(plan["route_graph"], projection["media"]))
+            except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+                notes.append("Media overlap estimate unavailable for this revision.")
     budget = plan.get("local_token_budget")
     if budget:
         notes.append(f"Shared local ceilings · {budget['input_ceiling']} input · {budget['output_ceiling']} output tokens")

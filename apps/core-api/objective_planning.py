@@ -918,6 +918,73 @@ def preferred_route(routes, hosted_routes):
     return None
 
 
+def media_projection(allocations):
+    """Reconstruct the reviewed operation ceilings without allocating capacity."""
+    waves = {}
+    for row in allocations:
+        route = row["deployment"]
+        levels = waves.setdefault(route["device"], {})
+        level = row["level"]
+        levels[level] = levels.get(level, 0) + route["memory_mib"]
+    return {
+        "basis":"operation_ceilings", "reserved":False, "media":allocations,
+        "media_output_bytes":sum(row["output_bytes"] for row in allocations),
+        "media_cpu_seconds":sum(row["cpu_seconds"] for row in allocations),
+        "media_wall_seconds":sum(row["wall_seconds"] for row in allocations),
+        "parallel_wave_memory_mib":{device:max(levels.values()) for device,levels in sorted(waves.items())},
+    }
+
+
+def media_overlap_notes(graph, allocations):
+    """Bound simultaneous requests even across unequal dependency depths.
+
+    A node and its ancestors cannot be live concurrently. Compute the heaviest
+    independent subset per device, ignoring conditions and scheduler limits.
+    No claims about physical utilization or currently available memory.
+    """
+    from functools import lru_cache
+    nodes = validate_plan(graph)["tasks"]
+    ancestors = {}
+    paths = {}
+    by_id = {item["node"]:item for item in allocations}
+    if len(by_id)!=len(allocations) or set(by_id)!={n["id"] for n in nodes if n["action"]=="media"}:
+        return ["Media placement incomplete. Replan before reviewing simultaneous demand."]
+    devices = {}
+    for node in nodes:
+        key = node["id"]
+        ancestors[key] = set(node["after"])
+        for parent in node["after"]:
+            ancestors[key].update(ancestors[parent])
+        paths[key] = max((paths[parent] for parent in node["after"]), default=0)
+        if key in by_id:
+            row = by_id[key]
+            paths[key] += row["wall_seconds"]
+            deployment = row["deployment"]
+            devices.setdefault(deployment["device"], []).append((key,deployment["memory_mib"]))
+
+    notes = [f"Longest dependency chain sums to {max(paths.values())} seconds of media time limits. "
+             "Excludes queues and non-media operations. Actual duration is unknown."]
+    for device, entries in sorted(devices.items()):
+        conflicts = [sum(1<<i for i,(other,_) in enumerate(entries) if other in ancestors[key])
+                     for key,_ in entries]
+
+        @lru_cache(maxsize=None)
+        def peak(mask):
+            if not mask:
+                return 0, ()
+            # Graph order guarantees only ancestors remain after taking the last bit.
+            i = mask.bit_length()-1
+            rest = mask ^ (1<<i)
+            cost, selected = peak(rest & ~conflicts[i])
+            key, memory = entries[i]
+            return max(peak(rest), (cost+memory, selected+(key,)))
+
+        memory, selected = peak((1<<len(entries))-1)
+        notes.append(f"{device} · up to {memory} MiB in overlapping media requests "
+                     f"({', '.join(selected)}). Conditions and worker limits may reduce overlap.")
+    return notes
+
+
 def operation_contracts(plan):
     """Edges carry reviewed receipts. No implicit tool, binary or connector conversion."""
     from neural_media import Deployment, MIME, SOURCES, SUBTITLES, media_execution_contract
@@ -945,7 +1012,18 @@ def operation_contracts(plan):
     declarations = plan["requirements"]
     if len(definitions) != len(declarations) or not declarations[0]["required"]:
         raise ValueError("Missing graph coverage")
-    media = {r["node"]: r for r in plan["resource_projection"]["media"]}
+    projection = plan["resource_projection"]
+    placements = projection["media"]
+    media = {r["node"]: r for r in placements}
+    if (len(media)!=len(placements) or set(media)!={n["id"] for n in definitions if n["action"]=="media"}
+            or projection!=media_projection(placements)):
+        raise ValueError("Media resource projection changed")
+    levels = {}
+    for definition in definitions:
+        level = 1+max((levels[parent] for parent in definition["after"]),default=0)
+        levels[definition["id"]] = level
+        if definition["action"]=="media" and media[definition["id"]]["level"]!=level:
+            raise ValueError("Media dependency depth changed")
     previous = {}
     aliases = {item["id"]: f"work_{i}" for i, item in enumerate(declarations)}
     for index, node in enumerate(definitions[:-1], 1):
@@ -984,8 +1062,6 @@ def operation_contracts(plan):
         elif task["output"] != "text" or (kind == "gemini" and
                 (plan.get("sources") or plan["specialist_routes"][node["id"]]["model"] != item["hosted_model"])):
             raise ValueError("Model output or transfer incompatible")
-    if sum(row["output_bytes"] for row in media.values()) != plan["resource_projection"]["media_output_bytes"]:
-        raise ValueError("Storage projection changed")
     limits = plan["local_token_budget"]
     if limits["final_output_ceiling"] + sum(d["max_output"] for d in definitions if d["action"] == "local") > limits["output_ceiling"]:
         raise ValueError("Insufficient aggregate output capacity")
@@ -1474,14 +1550,7 @@ async def propose_intake(upstream, headers, actor, workspace, root, version, int
     storage = sum(row["output_bytes"] for row in allocations)
     if storage > min(7340032, intake.ceilings.artifact_bytes or 7340032):
         blockers.append("artifact_storage_ceiling_exceeded")
-    plan["resource_projection"] = {
-        "basis": "operation_ceilings", "reserved": False, "media": allocations,
-        "media_output_bytes": storage, "media_cpu_seconds": sum(row["cpu_seconds"] for row in allocations),
-        "media_wall_seconds": sum(row["wall_seconds"] for row in allocations),
-        "parallel_wave_memory_mib": {device: max(sum(row["deployment"]["memory_mib"] for row in allocations
-            if row["deployment"]["device"] == device and row["level"] == level) for level in set(levels.values()))
-            for device in sorted({row["deployment"]["device"] for row in allocations})},
-    }
+    plan["resource_projection"] = media_projection(allocations)
     prompt = exact_direct_prompt(intake, answers, route_graph)
     downstream = sum(node["max_output"] for node in route_graph["tasks"] if node["action"] == "local") if route_graph else 0
     if maximum + downstream > (intake.ceilings.local_output_tokens or 5120):
