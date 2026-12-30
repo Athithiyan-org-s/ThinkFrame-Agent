@@ -2051,3 +2051,5 @@ Phase 20 · S2-05 · In Progress — Scoped training receipts distinguish waitin
 Phase 08 · AAI-08 · In Progress — Reuse browser encryption for private PostgreSQL copies with caller-bound retrieval, quota, deletion and default-off Admin policy. Imported content carries no execution authority. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — Preserve the previous envelope until replacement, bound Admin requests and reconnect through fresh MFA assurance and permission checks without replaying mutations. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — Restrictive RLS excludes platform actions from workspace activity. Permission-gated account, workspace and audit searches use bound queries, stable cursors and separate key inventory. Owner validation pending.

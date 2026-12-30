@@ -12,7 +12,7 @@ import {
   type AdminCapabilities,
   type HardwareTelemetry,
   type LocalModelInspectResponse,
-  type ServiceStatus,
+  type ServiceStatus, type Cursor,
 } from './api';
 
 type TabKey =
@@ -72,6 +72,8 @@ export function App() {
 function Console({apiBase, token, disconnect}: {apiBase: string; token: string; disconnect: () => void}) {
   const [collapsed,setCollapsed] = useState(false);
   const [light,setLight] = useState(()=>localStorage.getItem('thinkframe.console.theme')==='light');
+  const [search,setSearch]=useState<{query:string;history:Cursor[]}>({query:'',history:[]});
+  const [nextPage,setNextPage]=useState<Cursor|null>(null);
   const [tab, setTab] = useState<TabKey>('overview');
   useEffect(() => { document.title = "ThinkFrame Admin · " + TABS.find(item => item.key === tab)?.label; }, [tab]);
   const [loading, setLoading] = useState(false);
@@ -124,6 +126,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
     setLoading(true);
     setError(null);
     setRetryRead(false);
+    setNextPage(null);
     setRows([]);
     if (tab !== "overview" && tab !== "hardware" && tab !== "infrastructure") setCaps(null);
 
@@ -147,12 +150,14 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
         setServices(svc?.services ?? []);
         setOverview(ov);
       } else if (tab === 'users') {
-        const res = await adminApi.users(apiBase, token);
+        const res = await adminApi.users(apiBase, token,search);
         if(stale())return;
+        setNextPage(res.next);
         setRows(res.users);
       } else if (tab === 'workspaces') {
-        const res = await adminApi.workspaces(apiBase, token);
+        const res = await adminApi.workspaces(apiBase, token,search);
         if(stale())return;
+        setNextPage(res.next);
         setRows(res.workspaces);
       } else if (tab === 'objectives') {
         const [objRes, agRes] = await Promise.all([
@@ -207,9 +212,10 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
       } else if (tab === 'security') {
         const [keys, audit] = await Promise.all([
           c.permissions.includes("api_keys.read") ? adminApi.apiKeys(apiBase, token) : { api_keys: [] },
-          adminApi.auditEvents(apiBase, token),
+          adminApi.auditEvents(apiBase, token,search),
         ]);
         if(stale())return;
+        setNextPage(audit.next);
         setRows([...keys.api_keys, ...audit.events]);
       } else if (tab === 'maintenance') {
         const ov = await adminApi.overview(apiBase, token);
@@ -231,7 +237,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
     } finally {
       if(!stale())setLoading(false);
     }
-  }, [apiBase, tab, token]);
+  }, [apiBase, tab, token, search]);
 
   useEffect(() => {
     void loadActiveTab();
@@ -337,6 +343,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                   setModelsScan(null);setVramCheck(null);
                   setHardware(null);setServices([]);setOverview(null);
                   setRotatedSecret(null);
+                  setSearch({query:'',history:[]});
                   setTab(t.key);
                 }
               }}
@@ -352,6 +359,22 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
           <div className="section-title"><h2>{TABS.find(t=>t.key===tab)?.label}</h2>
             {['overview','hardware','infrastructure'].includes(tab) && !error && <span role="status">{loading?'Refreshing…':'Refreshes every 15 seconds while visible'}</span>}
           </div>
+          {['users','workspaces','security'].includes(tab)&&<form key={tab} className="card record-controls"
+            onSubmit={event=>{
+              event.preventDefault();
+              const query=String(new FormData(event.currentTarget).get('q')??'').trim();
+              setSearch({query,history:[]});
+            }}>
+            <label>{tab==='users'?'Email, name or ID':tab==='security'?'Audit event, actor or workspace ID':'Workspace name, type or ID'}
+              <input type="search" name="q" maxLength={128} autoComplete="off" defaultValue={search.query}/>
+            </label>
+            <button disabled={loading}>Search all</button>
+            <button type="button" disabled={loading||!search.history.length}
+              onClick={()=>setSearch({...search,history:search.history.slice(0,-1)})}>Newer</button>
+            <span role="status">{search.query?'Matches for “'+search.query+'” · ':''}Batch {search.history.length+1}</span>
+            <button type="button" disabled={loading||!nextPage}
+              onClick={()=>nextPage&&setSearch({...search,history:[...search.history,nextPage]})}>Older</button>
+          </form>}
           {caps && tab==='overview' && overview && <div className="metrics">
             {Object.entries(overview.counts).map(([name,count])=><article key={name}>
               <span>{name.replaceAll('_',' ')}</span><strong>{count.toLocaleString()}</strong>
@@ -542,7 +565,12 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
                   <button disabled={loading} onClick={()=>void keyChange('revoke',r)}>Revoke</button>
                 </p>)}
               </>}
-              <Records key={tab} rows={rows} loading={loading}/>
+              {caps.permissions.includes('api_keys.read')&&<>
+                <h3>Key inventory</h3>
+                <Records rows={rows.filter(r=>Boolean(r.key_prefix))} loading={loading}/>
+              </>}
+              <h3>Audit results</h3>
+              <Records key={tab+search.history.length+search.query} rows={rows.filter(r=>!r.key_prefix)} loading={loading}/>
             </section>
           )}
 
@@ -649,7 +677,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
           {caps && !['usage', 'overview', 'models', 'security', 'maintenance', 'users', 'features', 'providers', 'hardware', 'infrastructure'].includes(tab) && (
             <section className="card">
               <h2>{TABS.find((t) => t.key === tab)?.label}</h2>
-              <Records key={tab} rows={rows.filter(r=>!isActiveJob(r))} loading={loading}/>
+              <Records key={tab+search.history.length+search.query} rows={rows.filter(r=>!isActiveJob(r))} loading={loading}/>
             </section>
           )}
         </main>

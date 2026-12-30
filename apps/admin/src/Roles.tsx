@@ -13,7 +13,6 @@ export function Roles({ base, token, capabilities, users, refresh }: {
   base: string; token: string; capabilities: AdminCapabilities;
   users: Record<string, unknown>[]; refresh: () => Promise<void>;
 }) {
-  const [query, setQuery] = useState('');
   const [target, setTarget] = useState('');
   const [role, setRole] = useState('viewer');
   const [scope, setScope] = useState('platform');
@@ -59,10 +58,10 @@ export function Roles({ base, token, capabilities, users, refresh }: {
       <button type="submit" disabled={saving || target === capabilities.user_id || (role === 'owner' && scope !== 'platform')}>Grant role</button>
     </form>}
     {error && <p role="alert" className="error">{error}</p>}
-    <p><input type="search" placeholder="Filter loaded accounts" aria-label="Filter accounts" value={query} onChange={e => setQuery(e.target.value)} /></p>
+    {!users.length&&<p role="status">No matching accounts.</p>}
     <div className="table-wrap"><table>
       <thead><tr><th>Account</th><th>Administrative assignments</th><th>Actions</th></tr></thead>
-      <tbody>{users.filter(u => [u.email,u.id,u.display_name].join(' ').toLowerCase().includes(query.trim().toLowerCase())).map(u => {
+      <tbody>{users.map(u => {
         const id = String(u.id);
         const own = id === capabilities.user_id;
         const grants: Assignment[] = Array.isArray(u.assignments) ? u.assignments : [];

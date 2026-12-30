@@ -137,6 +137,14 @@ export type MergeQueue = {
 export type ApprovedSource = {
   repository:string; revision:string; filename:string; size_bytes:number; sha256:string;
 };
+export type Cursor={before_created_at:string;before_id:string};
+type Search={query:string;history:Cursor[]};
+function directory<T>(base:string,token:string,path:string,filter:Search){
+  return request<T&{next:Cursor|null}>(base,token,'/v1/admin/'+path+'/search',{
+    method:'POST',body:JSON.stringify({query:filter.query,...filter.history.at(-1)}),
+  });
+}
+
 export const adminApi = {
   mergeQueue:(base:string,token:string)=>request<MergeQueue>(base,token,'/v1/admin/local-models/merge'),
   mergeCommand:(base:string,token:string,review:string,job?:string)=>
@@ -166,8 +174,8 @@ export const adminApi = {
       counts: Record<string, number>;
       maintenance: { maintenance_mode: boolean; draining: boolean; updated_at:string };
     }>(base, token, '/v1/admin/overview'),
-  users: (base: string, token: string) =>
-    request<{ users: Array<Record<string, unknown>> }>(base, token, '/v1/admin/users'),
+  users: (base:string,token:string,filter:Search) =>
+    directory<{users:Array<Record<string,unknown>>}>(base,token,'users',filter),
   suspendUser: (base: string, token: string, userId: string, suspended: boolean, reason: string) =>
     request<{ user_id: string; suspended: boolean }>(
       base,
@@ -205,8 +213,8 @@ export const adminApi = {
       '/v1/admin/local-models/unload',
       { method: 'POST' },
     ),
-  workspaces: (base: string, token: string) =>
-    request<{ workspaces: Array<Record<string, unknown>> }>(base, token, '/v1/admin/workspaces'),
+  workspaces: (base:string,token:string,filter:Search) =>
+    directory<{workspaces:Array<Record<string,unknown>>}>(base,token,'workspaces',filter),
   objectives: (base: string, token: string) =>
     request<{ objectives: Array<Record<string, unknown>> }>(base, token, '/v1/admin/objectives'),
   cancelJob:(base:string,token:string,row:Record<string,unknown>,reason:string)=>
@@ -283,8 +291,8 @@ export const adminApi = {
       '/v1/admin/api-keys/rotate',
       { method: 'POST', body: JSON.stringify({ name, existing_key_id, scopes: ['admin.read'] }) },
     ),
-  auditEvents: (base: string, token: string) =>
-    request<{ events: Array<Record<string, unknown>> }>(base, token, '/v1/admin/audit-events'),
+  auditEvents: (base:string,token:string,filter:Search) =>
+    directory<{events:Array<Record<string,unknown>>}>(base,token,'audit-events',filter),
   providerPolicy: (base: string, token: string,scope_type="platform",scope_id="global") =>
     request<{ policy: Record<string, unknown> }>(base, token, '/v1/admin/providers/policy?'+new URLSearchParams({scope_type,scope_id})),
   updateProviderPolicy: (

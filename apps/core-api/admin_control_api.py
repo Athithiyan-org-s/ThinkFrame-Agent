@@ -33,10 +33,10 @@ from admin_ssrf import SSRFBlockedError, pinned_http_probe
 
 
 _SECRET_KEY_RE = re.compile(
-    r"(secret|token|password|passwd|api_key|apikey|authorization|cookie|private_key|credential|service_role)",
+    r"(secret|token|password|passwd|api_key|apikey|authorization|cookie|private_key|credential|service_role|prompt|ciphertext|passphrase|raw_input|message_body)",
     re.IGNORECASE,
 )
-_SECRET_VALUE_RE = re.compile(r"(Bearer\s+[A-Za-z0-9._\-]+|AIza[0-9A-Za-z\-_]{20,}|sk-[A-Za-z0-9]{16,})")
+_SECRET_VALUE_RE = re.compile(r"(Bearer\s+[A-Za-z0-9._\-]+|AIza[0-9A-Za-z\-_]{20,}|sk-[A-Za-z0-9_-]{16,}|tfk_[A-Za-z0-9_-]{16,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)")
 
 _DEFAULT_MODEL_DIRS = [
     r"E:\ThinkFrame-AI\HuggingFace\models",
@@ -477,6 +477,25 @@ class LocalModelInferRequest(ModelResources):
     context_length: int = Field(default=2048, ge=512, le=8192)
     max_tokens: int = Field(default=64, ge=1, le=512)
     n_gpu_layers: int = Field(default=99, ge=1, le=200)
+
+
+class DirectorySearch(BaseModel, extra="forbid"):
+    query: str = Field(default="",max_length=128)
+    before_id: UUID | None = None
+    before_created_at: datetime | None = None
+
+    def parameters(self,limit):
+        if (self.before_id is None)!=(self.before_created_at is None) or (
+                self.before_created_at and not self.before_created_at.tzinfo):
+            raise HTTPException(422,"Invalid page cursor")
+        return limit+1,self.query.strip(),self.before_created_at,self.before_id
+
+
+def _page(name,rows,limit):
+    more = len(rows)>limit
+    return {name:rows[:limit],"next":{
+        "before_id":rows[limit-1]["id"],"before_created_at":rows[limit-1]["created_at"]
+    } if more else None}
 
 
 class UserSuspendRequest(BaseModel):
@@ -1028,13 +1047,17 @@ def install_admin_routes(app: FastAPI, identity) -> None:
 
     @router.get("/users")
     async def list_users(limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
+        return await search_list_users(DirectorySearch(),limit,actor)
+
+    @router.post("/users/search")
+    async def search_list_users(body: DirectorySearch,limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
         await _require_admin(actor, "users.read")
         conn = await _db_conn()
         try:
             rows = await conn.fetch(
                 """
                 select u.id, u.email, u.created_at, u.banned_until, p.display_name,
-                       coalesce(array_agg(distinct a.role_key) filter (where a.revoked_at is null and
+                       coalesce(array_agg(distinct a.role_key) filter (where a.id is not null and a.revoked_at is null and
                            a.suspended_at is null), '{}') as admin_roles,
                        coalesce(jsonb_agg(jsonb_build_object('id',a.id,'role',a.role_key,
                             'organization',a.organization_id,'workspace',a.workspace_id,
@@ -1043,15 +1066,17 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                 from auth.users u
                 left join public.profiles p on p.user_id = u.id
                 left join private.admin_role_assignments a on a.user_id = u.id
+                where ($3::timestamptz is null or (u.created_at,u.id)<($3,$4::uuid))
+                  and ($2::text='' or strpos(lower(concat_ws(' ',u.email,p.display_name,u.id)),lower($2))>0)
                 group by u.id, u.email, u.created_at, u.banned_until, p.display_name
-                order by u.created_at desc
+                order by u.created_at desc,u.id desc
                 limit $1
                 """,
-                limit,
+                *body.parameters(limit),
             )
         finally:
             await conn.close()
-        return {"users": [{**dict(r), "assignments": json.loads(r["assignments"])} for r in rows]}
+        return _page("users", [{**dict(r), "assignments": json.loads(r["assignments"])} for r in rows],limit)
 
     @router.post("/users/{user_id}/suspend")
     async def suspend_user(user_id: UUID, body: UserSuspendRequest, actor: UUID = Depends(identity)):
@@ -1149,16 +1174,25 @@ def install_admin_routes(app: FastAPI, identity) -> None:
 
     @router.get("/workspaces")
     async def list_workspaces(limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
+        return await search_list_workspaces(DirectorySearch(),limit,actor)
+
+    @router.post("/workspaces/search")
+    async def search_list_workspaces(body: DirectorySearch,limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
         await _require_admin(actor, "workspaces.read")
         conn = await _db_conn()
         try:
             rows = await conn.fetch(
-                "select id, name, kind, organization_id, created_at from public.workspaces order by created_at desc limit $1",
-                limit,
+                """select w.id,w.name,w.kind,w.organization_id,w.created_at,
+                    (select count(*) from public.workspace_members m where m.workspace_id=w.id
+                        and m.status='active') as active_members
+                   from public.workspaces w
+                   where ($3::timestamptz is null or (w.created_at,w.id)<($3,$4::uuid))
+                     and ($2::text='' or strpos(lower(concat_ws(' ',w.id,w.name,w.organization_id,w.kind)),lower($2))>0)
+                   order by w.created_at desc,w.id desc limit $1""", *body.parameters(limit),
             )
         finally:
             await conn.close()
-        return {"workspaces": [dict(r) for r in rows]}
+        return _page("workspaces",[dict(r) for r in rows],limit)
 
     @router.get("/objectives")
     async def list_objectives(limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
@@ -1438,16 +1472,23 @@ def install_admin_routes(app: FastAPI, identity) -> None:
 
     @router.get("/audit-events")
     async def list_audit_events(limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
+        return await search_list_audit_events(DirectorySearch(),limit,actor)
+
+    @router.post("/audit-events/search")
+    async def search_list_audit_events(body: DirectorySearch,limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
         await _require_admin(actor, "audit.read")
         conn = await _db_conn()
         try:
             rows = await conn.fetch(
-                "select id, actor_user_id, workspace_id, event_type, metadata, created_at from public.audit_events order by created_at desc limit $1",
-                limit,
+                """select id,actor_user_id,workspace_id,event_type,metadata,created_at
+                   from public.audit_events
+                   where ($3::timestamptz is null or (created_at,id)<($3,$4::uuid))
+                     and ($2::text='' or strpos(lower(concat_ws(' ',id,actor_user_id,workspace_id,event_type)),lower($2))>0)
+                   order by created_at desc,id desc limit $1""", *body.parameters(limit),
             )
         finally:
             await conn.close()
-        return {"events": redact_secrets([{**dict(r), "metadata": json.loads(r["metadata"])} for r in rows])}
+        return _page("events",redact_secrets([{**dict(r),"metadata":json.loads(r["metadata"])} for r in rows]),limit)
 
     @router.get("/providers/policy")
     async def get_platform_provider_policy(scope_type: str = "platform", scope_id: str = "global", actor: UUID = Depends(identity)):
