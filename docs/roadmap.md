@@ -2137,3 +2137,5 @@ Phase 20 · S2-05 · In Progress — Shared local stream validation, bounded pro
 Phase 20 · S2-05 · In Progress — Workspace and actor scoped discovery, active route pinning, projector and knowledge availability, output limits and retained explicit choices. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — Permission-specific agent and workflow directories, durable run metadata and checkpoint counts, transaction-bound cancellation grants. Owner validation pending.
+
+Phase 13 · S2-05 · In Progress — Schedule pause requires platform workflow management, exact workspace, revision and occurrence count. Owner retains resumption and existing work continues. Owner validation pending.

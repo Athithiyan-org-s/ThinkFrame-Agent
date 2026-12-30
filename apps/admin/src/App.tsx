@@ -295,6 +295,20 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
   }, [tab, loadActiveTab, loading, error, retryRead]);
 
   const isActiveJob=(r:Record<string,unknown>)=>['agent_run','team_run','workflow_run'].includes(String(r.kind));
+  async function pauseSchedule(row:Record<string,unknown>){
+    const reason=window.prompt('Pause schedule '+row.id+' in workspace '+row.workspace_id+
+      '? Existing jobs continue. The owner can resume future runs. Enter an audit reason.')?.trim();
+    if(!reason||loading)return;
+    setError(null);setLoading(true);
+    try{
+      const receipt=await adminApi.pauseSchedule(apiBase,token,row,reason);
+      if(receipt.id!==row.id || receipt.workspace_id!==row.workspace_id || receipt.state!=='paused' ||
+         receipt.revision!==Number(row.revision)+1 || receipt.runs_created!==row.runs_created) throw Error();
+      await loadActiveTab();
+    }catch(e){setError(e instanceof AdminApiError?e.message:'Pause unconfirmed. Refresh to read current status.');}
+    finally{setLoading(false);}
+  }
+
   async function cancelJob(row:Record<string,unknown>){
     const reason=window.prompt('Request cancellation of '+row.kind+' '+row.id+' in '+row.workspace_id+
       '? This does not reverse external actions. Enter an audit reason.')?.trim();
@@ -745,7 +759,11 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
             <section className="card">
               <h2>{tab==='workflows'||tab==='agents'?operationViews[view]:TABS.find((t) => t.key === tab)?.label}</h2>
               <Records key={tab+view+search.history.length+search.query} rows={rows.filter(r=>!isActiveJob(r)&&r.kind!=='objective')} loading={loading}
-                action={tab==='workspaces' && reviewAdmission ? row=><>
+                action={tab==='workflows' && view==='schedules' && caps.permissions.includes('workflows.manage')
+                  ? row=>row.state==='active' && Date.parse(String(row.expires_at))>Date.now()
+                    ? <button type="button" disabled={loading} onClick={()=>void pauseSchedule(row)}>Pause future runs</button>
+                    : '—'
+                  : tab==='workspaces' && reviewAdmission ? row=><>
                   <button disabled={loading} onClick={()=>reviewAdmission('workspace',String(row.id))}>Workspace workload rules</button>
                   {typeof row.organization_id==='string' && <button disabled={loading}
                     onClick={()=>reviewAdmission('organization',String(row.organization_id))}>Organization workload rules</button>}

@@ -492,6 +492,13 @@ class ObjectiveCancellation(BaseModel, extra="forbid"):
     reason: str = Field(min_length=1,max_length=256)
 
 
+class SchedulePause(BaseModel, extra="forbid"):
+    workspace_id: UUID
+    revision: int = Field(strict=True, ge=1, le=2147483646)
+    runs_created: int = Field(strict=True, ge=0, le=99)
+    reason: str = Field(min_length=1, max_length=256)
+
+
 class JobCancellation(BaseModel, extra="forbid"):
     workspace_id: UUID
     kind: str = Field(pattern="^(agent_run|team_run|workflow_run)$")
@@ -1524,6 +1531,36 @@ def install_admin_routes(app: FastAPI, identity) -> None:
             await conn.close()
         return {"objective_id": str(objective_id), "status": status}
 
+    @router.post("/workflows/schedules/{schedule_id}/pause")
+    async def pause_schedule(schedule_id:UUID,body:SchedulePause,actor:UUID=Depends(identity)):
+        await _require_admin(actor,"workflows.manage")
+        if not body.reason.strip():
+            raise HTTPException(422,"An audit reason is required")
+        conn=await _db_conn()
+        try:
+            async with conn.transaction():
+                await _lock_platform_permission(conn,actor,"workflows.manage")
+                # Dispatch and owner changes lock this same schedule. A new
+                # occurrence does not necessarily increment its revision.
+                row=await conn.fetchrow("""
+                    update private.workflow_schedules
+                       set state='paused',revision=revision+1,next_at=null
+                     where id=$1 and workspace_id=$2 and revision=$3 and runs_created=$4
+                       and state='active' and expires_at>clock_timestamp() and runs_created<max_runs
+                     returning id,workspace_id,state,revision,runs_created
+                """,schedule_id,body.workspace_id,body.revision,body.runs_created)
+                if not row:
+                    raise HTTPException(409,"Schedule changed or expired. Refresh before pausing.")
+                await conn.execute("""
+                    insert into public.audit_events(actor_user_id,workspace_id,event_type,metadata)
+                    values ($1,$2,'admin.workflow_schedule_paused',$3::jsonb)
+                """,actor,body.workspace_id,json.dumps({"schedule_id":str(schedule_id),
+                    "revision":row["revision"],"runs_created":row["runs_created"],
+                    "reason":redact_secrets(body.reason.strip())}))
+                return dict(row)
+        finally:
+            await conn.close()
+
     @router.post("/jobs/{job_id}/cancel")
     async def cancel_active_job(job_id: UUID, body: JobCancellation, actor: UUID = Depends(identity)):
         permission = "workflows.manage" if body.kind == "workflow_run" else "agents.cancel"
@@ -1574,7 +1611,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                          on (r.id,r.workspace_id,r.actor_id)=(j.id,j.workspace_id,j.actor_id)
                        left join private.workflow_progress p on p.job_id=r.id
                        where j.kind='workflow_run'""",
-            "schedules": "select id,workspace_id,trigger_kind,interval_minutes,max_runs,runs_created,state,revision,next_at,last_outcome,created_at from private.workflow_schedules",
+            "schedules": "select id,workspace_id,trigger_kind,interval_minutes,max_runs,runs_created,state,revision,next_at,last_outcome,created_at,expires_at from private.workflow_schedules",
             "definitions": "select id,workspace_id,trigger_type,schedule_frequency,created_at from private.workflow_definitions",
             "executions": "select id,workspace_id,workflow_id,status,current_step,total_steps,attempt,created_at from private.workflow_executions",
         }

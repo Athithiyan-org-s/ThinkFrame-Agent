@@ -230,6 +230,12 @@ export const adminApi = {
     directory<{workspaces:Array<Record<string,unknown>>}>(base,token,'workspaces',filter),
   objectives: (base:string,token:string,filter:Search)=>
     directory<{objectives:Array<Record<string,unknown>>}>(base,token,'objectives',filter),
+  pauseSchedule:(base:string,token:string,row:Record<string,unknown>,reason:string)=>
+    request<{id:string;workspace_id:string;state:string;revision:number;runs_created:number}>(base,token,
+      '/v1/admin/workflows/schedules/'+encodeURIComponent(String(row.id))+'/pause',{
+        method:'POST',body:JSON.stringify({workspace_id:row.workspace_id,revision:row.revision,
+          runs_created:row.runs_created,reason}),
+      }),
   cancelJob:(base:string,token:string,row:Record<string,unknown>,reason:string)=>
     request<{job_id:string;status:'cancelled'|'cancel_requested'}>(base,token,
       '/v1/admin/jobs/'+encodeURIComponent(String(row.id))+'/cancel',{
