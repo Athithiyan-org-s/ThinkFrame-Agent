@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { streamLocalChat } from '@/lib/local-token-stream';
 import { decrypt, encrypt, transcript } from './conversation-archive';
 import ObjectiveIntakePanel from './objective-intake-panel';
+import WorkspaceCopies from './workspace-copies';
 import SavedConversations from './saved-conversations';
 import AnswerArtifact from './answer-artifact';
 import workspaceStyles from '@/app/app/[module]/workspace.module.css';
@@ -291,6 +292,8 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
       <button disabled={busy||passphrase.trim().length<16||!current.turns.length} onClick={()=>void archive()}>Export encrypted text</button>
       <label>Open archive <input type="file" accept=".tfc" disabled={busy||passphrase.trim().length<16}
         onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void archive(f);}}/></label>
+      <WorkspaceCopies key={String(index)} workspace={workspace} actor={actor} busy={busy}
+        canSave={Boolean(current.turns.length)} unlocked={passphrase.trim().length>=16} seal={seal} restore={archive}/>
       <SavedConversations scope={workspace+':'+actor} busy={busy}
         canSave={Boolean(current.turns.length)} unlocked={passphrase.trim().length>=16}
         seal={seal} restore={archive}/>

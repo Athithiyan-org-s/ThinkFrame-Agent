@@ -45,6 +45,7 @@ from workflow_api import install_workflow_routes
 from workflow_schedule_api import install_workflow_schedule_routes
 from local_api import install_local_routes
 from local_run_api import install_local_run_routes
+from chat_copies import install_copy_routes
 from gemini_chat_api import install_gemini_chat_routes
 from runtime_metrics import install_metrics, observe_request
 from autonomous_executor import install_autonomous_executor_routes
@@ -677,6 +678,7 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     install_workflow_schedule_routes(app, credentials, authenticated_user, client)
     local_direct = install_local_routes(app, credentials, authenticated_user, client)
     install_local_run_routes(app, credentials, authenticated_user, client, local_direct)
+    install_copy_routes(app, credentials, authenticated_user, client)
     install_gemini_chat_routes(app, credentials, authenticated_user, client)
     install_hf_model_routes(app, credentials, authenticated_user, client)
     install_autonomous_executor_routes(app, credentials, authenticated_user, client)

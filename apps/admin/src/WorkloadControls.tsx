@@ -2,7 +2,7 @@ import {useState} from 'react';
 import {adminApi,AdminApiError} from './api';
 
 const workloads = {
-  workloads_enabled:'All workloads',provider_chat_enabled:'Provider requests',aai_enabled:'Autonomous execution',
+  chat_copies_enabled:'Encrypted workspace chat copies',workloads_enabled:'All workloads',provider_chat_enabled:'Provider requests',aai_enabled:'Autonomous execution',
   chat_response_enabled:'Chat responses',comparison_enabled:'Comparisons',agent_run_enabled:'Agent runs',
   knowledge_ingest_enabled:'Knowledge ingestion',workflow_run_enabled:'Workflow runs',local_chat_enabled:'Local chat jobs',
   gemini_chat_enabled:'Gemini chat jobs',local_speech_enabled:'Local speech',neural_media_enabled:'Neural media',
@@ -30,9 +30,10 @@ export function WorkloadControls({base,token,rows,refresh}:{
   const valid=['global','role'].includes(scope)||/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id);
   const row=rows.find(r=>r.config_key===feature&&r.scope_type===scope&&r.scope_id===id&&r.client_type==='all'&&r.role_key==='all');
   const version=Number(row?.version??0);
-  const paused=row?.enabled===false;
+  const copies=feature==='chat_copies_enabled';
+  const paused=copies?row?.enabled!==true:row?.enabled===false;
   async function apply(){
-    if(pending||!valid||!window.confirm((paused?'Remove the pause on ':'Pause new requests for ')+
+    if(pending||!valid||!window.confirm((paused?(copies?'Enable new saves for ':'Remove the pause on '):'Pause new requests for ')+
       workloads[feature as keyof typeof workloads]+' · '+scope+' '+id+' across all clients?'))return;
     setPending(true);setError('');
     try{
@@ -61,17 +62,18 @@ export function WorkloadControls({base,token,rows,refresh}:{
     <p>Pauses apply to new requests across all clients. Removing a pause preserves other restrictions, approvals and release gates.</p>
     <fieldset className="resource-inputs" disabled={pending}>
       <legend>Admission rule</legend>
-      <label>Workload<select value={feature} onChange={e=>setFeature(e.target.value)}>
+      <label>Workload<select value={feature} onChange={e=>{setFeature(e.target.value);setScope("global");setTarget("");}}>
         {Object.entries(workloads).map(([key,title])=><option key={key} value={key}>{title}</option>)}
       </select></label>
       <label>Scope<select value={scope} onChange={e=>{setScope(e.target.value);setTarget('');}}>
-        {['global','workspace','organization','user','role'].map(name=><option key={name}>{name}</option>)}
+        {(copies?['global','workspace']:['global','workspace','organization','user','role']).map(name=><option key={name}>{name}</option>)}
       </select></label>
       {scope==='role'?<label>Workspace role<select value={role} onChange={e=>setRole(e.target.value)}>
         {roles.map(name=><option key={name}>{name}</option>)}
       </select></label>:scope!=='global'&&<label>Target UUID<input value={target} onChange={e=>setTarget(e.target.value)}/></label>}
-      <button disabled={!valid} onClick={()=>void apply()}>{paused?'Remove pause':'Pause new requests'}</button>
+      <button disabled={!valid} onClick={()=>void apply()}>{paused?(copies?'Enable saves':'Remove pause'):'Pause new requests'}</button>
     </fieldset>
+    {copies&&<p>Saves require an explicit global or workspace enablement. A pause at either scope takes precedence. Reading and deletion remain available to active owners of copies.</p>}
     <p>{valid?(row?'Version '+version+(paused?' · Paused':' · No pause at this scope'):'No existing rule at this scope'):'Enter a complete target UUID.'}</p>
     <details>
       <summary>Client feature configuration</summary>

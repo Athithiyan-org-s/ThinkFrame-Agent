@@ -3546,3 +3546,5 @@ Phase 20 · S2-05 · In Progress — Admin selects an allowed GPU UUID and offlo
 Phase 20 · S2-05 · In Progress — Managed llama.cpp uses authenticated loopback, pinned catalog publication and actor checks. Loading alone no longer exposes a private model to users. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — Scoped training receipts distinguish waiting, approved, paused, expired, dispatched and closed requests without exposing administrator identities. Owner validation pending.
+
+Phase 08 · AAI-08 · In Progress — Reuse browser encryption for private PostgreSQL copies with caller-bound retrieval, quota, deletion and default-off Admin policy. Imported content carries no execution authority. Owner validation pending.
