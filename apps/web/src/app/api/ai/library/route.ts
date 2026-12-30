@@ -1,4 +1,4 @@
-import { dataProfile } from '@/lib/local-ai';
+import { dataProfile, groupedTable } from '@/lib/local-ai';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
@@ -46,6 +46,7 @@ export async function POST(request: Request) {
   try {
     const cmd = libraryCommand
       .or(z.object({operation:z.literal('profile_csv'),workspace_id:z.string().uuid(),csv:z.string().min(1).max(16384)}).strict())
+      .or(z.object({operation:z.literal('group_csv'),workspace_id:z.string().uuid(),csv:z.string().min(1).max(16384),group_by:z.string().min(1).max(40),measure:z.string().min(1).max(40)}).strict())
       .or(documentCommand)
       .or(boardAction)
       .or(deliveryCommand)
@@ -91,6 +92,11 @@ export async function POST(request: Request) {
           ? response.status
           : 503,
       );
+    }
+    if (cmd.operation === 'group_csv') {
+      const table = groupedTable.parse(JSON.parse(await boundedText(response, 196608)));
+      if (table.group_by !== cmd.group_by || table.measure !== cmd.measure) return fail(502);
+      return Response.json(table, {headers});
     }
     if (cmd.operation === 'profile_csv')
       return Response.json(dataProfile.parse(JSON.parse(await boundedText(response, 16384))), {headers});

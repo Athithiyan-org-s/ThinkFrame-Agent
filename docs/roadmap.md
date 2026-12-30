@@ -2089,3 +2089,5 @@ Phase 06 · In Progress — Admin can inspect current and unavailable rates. Bou
 Phase 20 · AAI-08/09 · In Progress — searchable scoped intake metadata and local job status, audited cancellation with locked RBAC and linked job reconciliation. Owner validation pending.
 
 Phase 08 · In Progress — verified account and active workspace bindings reject stale model and provider requests. User module state resets across identities and direct vision respects its deployment gate. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — authenticated table summaries reuse bounded parsing for exact totals and medians. Owner validation pending.

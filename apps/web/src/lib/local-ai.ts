@@ -686,3 +686,19 @@ export const localCancel = z
   .strict();
 export const localForget = z.object({ removed: z.boolean() }).strict();
 export type LocalRun = z.infer<typeof localRun>;
+
+const cellCount = z.number().int().min(0).max(250);
+const statistic = z.string().regex(/^-?\d{1,15}(?:\.\d{1,9})?$/).optional();
+export const groupedTable = z.object({
+  rows: cellCount.min(1),
+  group_by: z.string().min(1).max(40),
+  measure: z.string().min(1).max(40),
+  groups: z.array(z.object({
+    label: z.string().max(256),
+    numeric: cellCount, missing: cellCount, other: cellCount,
+    minimum: statistic, maximum: statistic, total: statistic, mean: statistic, median: statistic,
+  }).strict().refine(g => g.numeric + g.other + g.missing > 0 &&
+    [g.minimum,g.maximum,g.total,g.mean,g.median].every(v => (v !== undefined) === (g.numeric > 0))))
+    .min(1).max(250),
+}).strict().refine(t => new Set(t.groups.map(g => g.label)).size === t.groups.length &&
+  t.groups.reduce((n,g) => n + g.numeric + g.other + g.missing, 0) === t.rows);

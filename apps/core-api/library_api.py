@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from artifact_dispatch import Delivery, Inbox, enabled as delivery_enabled
 from knowledge_context import authorize_workspace
 from local_agent import AgentPolicy
-from local_tasks import DataProfile, profile_csv
+from local_tasks import DataProfile, profile_csv, GroupedTable, grouped_csv
 from local_run_contracts import local_database
 from marketplace_governance import (
     GovernanceCommand, GovernanceView, InstallationReceipt, TemplateManifest,
@@ -328,7 +328,15 @@ class ProfileTable(Record):
     csv: str = Field(min_length=1, max_length=16384, repr=False)
 
 
-Command = Annotated[ProfileTable | Marketplace | TemplateReviewCommand | GovernanceCommand | Delivery | Board | Page | History | Change | Save | ExportDocument | RestoreDocument, Field(discriminator="operation")]
+class GroupTable(Record):
+    workspace_id: UUID
+    operation: Literal["group_csv"]
+    csv: str = Field(min_length=1,max_length=16384,repr=False)
+    group_by: str = Field(min_length=1,max_length=40)
+    measure: str = Field(min_length=1,max_length=40)
+
+
+Command = Annotated[GroupTable | ProfileTable | Marketplace | TemplateReviewCommand | GovernanceCommand | Delivery | Board | Page | History | Change | Save | ExportDocument | RestoreDocument, Field(discriminator="operation")]
 
 
 def exact_saved_version(body: Save, actor: UUID, rows: list[Version]) -> Version:
@@ -432,7 +440,7 @@ async def export_document(upstream, headers, actor, body: ExportDocument, authen
 
 
 def install_library_routes(app, credentials, authenticated_user, client):
-    @app.post("/v1/library", response_model=DataProfile | list[Version] | BoardView | Inbox | Catalog | TemplateReview | GovernanceView | DocumentDownload, response_model_exclude_none=True)
+    @app.post("/v1/library", response_model=GroupedTable | DataProfile | list[Version] | BoardView | Inbox | Catalog | TemplateReview | GovernanceView | DocumentDownload, response_model_exclude_none=True)
     async def library(body: Command, authorization: Bearer):
         origin, headers = credentials(authorization)
         # Library reads and copying definitions do not start inference or tools.
@@ -443,8 +451,10 @@ def install_library_routes(app, credentials, authenticated_user, client):
             async with asyncio.timeout(10), client(origin) as upstream:
                 actor = await authenticated_user(upstream, headers)
                 await authorize_workspace(upstream, headers, body.workspace_id, actor)
-                if isinstance(body, ProfileTable):
+                if isinstance(body,(ProfileTable,GroupTable)):
                     try:
+                        if isinstance(body,GroupTable):
+                            return grouped_csv(body.csv,body.group_by,body.measure)
                         return profile_csv(body.csv)
                     except ValueError:
                         raise HTTPException(422, "Invalid table or CSV limits exceeded") from None

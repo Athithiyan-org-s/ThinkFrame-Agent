@@ -1784,15 +1784,42 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
     @app.post('/app/workspaces/{workspace_id}/tasks/data/profile')
     async def table_summary(request: Request, workspace_id: UUID):
         values=await read_form(request,max_bytes=96*1024)
-        if set(values)!={'data_csv'}:
+        grouping=set(values)=={'data_csv','group_by','measure','actor'}
+        if not grouping and set(values)!={'data_csv'}:
             invalid()
         session,row=await access(request,workspace_id)
         if row['role']=='viewer':
             raise HTTPException(403,'Writable workspace required')
+        if grouping and values['actor']!=str(session.user_id):
+            raise HTTPException(403,'Account changed')
         source=text(values['data_csv'],16384)
         profile=record(await invoke(session,'POST','/v1/library',{
             'workspace_id':str(workspace_id),'operation':'profile_csv','csv':source}))
         content=table_profile_view(source,profile)
+        names=[column['name'] for column in profile['columns']]
+        by=choice(values['group_by'],names) if grouping else names[0]
+        measure=choice(values['measure'],names) if grouping else names[-1]
+        content+=action(request,workspace_path(workspace_id,'tasks/data/profile'),
+            hidden('actor',str(session.user_id))+hidden('data_csv',source)
+            +select('Group by','group_by',names,by)+select('Measure','measure',names,measure),
+            'Compute grouped statistics without a model')
+        if grouping:
+            from local_tasks import grouped_csv
+            result=record(await invoke(session,'POST','/v1/library',{
+                'workspace_id':str(workspace_id),'operation':'group_csv','csv':source,
+                'group_by':by,'measure':measure}))
+            expected=grouped_csv(source,by,measure)
+            if json.dumps(result,sort_keys=True,allow_nan=False)!=json.dumps(expected.model_dump(exclude_none=True),sort_keys=True):
+                bad_core()
+            content+=(f'<table><caption>{e(measure)} by {e(by)}</caption><thead><tr><th>Group</th>'
+                      '<th>Numeric</th><th>Missing</th><th>Other</th><th>Sum</th><th>Mean</th>'
+                      '<th>Median</th><th>Min</th><th>Max</th></tr></thead><tbody>')
+            for g in expected.groups:
+                label=e(g.label) if g.label else '<em>Missing</em>'
+                content+=f'<tr><th scope="row">{label}</th>'+''.join(
+                    '<td>'+e(str(v) if v is not None else '—')+'</td>'
+                    for v in (g.numeric,g.missing,g.other,g.total,g.mean,g.median,g.minimum,g.maximum))+'</tr>'
+            content+='</tbody></table>'
         if len(source)<=12000:
             content+=asset_editor(request,str(workspace_id),'artifact',studio='data',draft=source)
         return ui(request,'Data analysis',content+link(workspace_path(workspace_id,'tasks/data'),'Analyze another table'),row=row)

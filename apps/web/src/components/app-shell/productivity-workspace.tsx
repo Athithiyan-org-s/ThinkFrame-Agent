@@ -6,6 +6,7 @@ import ProjectLibrary from './project-library';
 import type { ToolAgent, AnswerTool } from '@/lib/local-ai';
 import { AnswerGrant, ToolReceipt } from './answer-tool';
 import { useEffect, useRef, useState } from 'react';
+import { GroupAnalysis } from './group-analysis';
 import { dataProfile, directResult, type DirectResult } from '@/lib/local-ai';
 
 type Task = 'research' | 'coding' | 'documents' | 'data' | 'creative';
@@ -527,6 +528,7 @@ export default function ProductivityWorkspace({
                   ))}
                 </tbody>
               </table>
+              <GroupAnalysis key={workspaceId} workspace={workspaceId} csv={csv} columns={profile.columns} rows={profile.rows} />
             </section>
           )}
       {result && (
