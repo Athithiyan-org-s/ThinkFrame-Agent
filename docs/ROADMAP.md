@@ -2109,3 +2109,5 @@ Phase 04 · In Progress — Android and iOS rotate secure credentials after MFA 
 Phase 04 · In Progress — Tauri session verification and explicit other-device logout reuse the existing OS keyring and actor checks. Owner validation pending.
 
 Phase 19 · In Progress — directory actions preselect scoped rules and sensitive Admin writes recheck platform grants inside the transaction. Owner validation pending.
+
+AAI-08 · Phase 13 · In Progress — older pages bind the cursor to an unexpired retained objective owned by the caller in the current workspace. Owner validation pending.

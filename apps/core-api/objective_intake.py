@@ -341,6 +341,7 @@ class Revise(Command):
 
 class RecentObjectives(Command):
     operation: Literal["recent"]
+    before: UUID | None = None
 
 
 class RecentEntry(Strict):
@@ -1909,9 +1910,14 @@ def install_objective_intake(app, credentials, authenticated_user, client):
                 actor = await authenticated_user(upstream, headers)
                 await authorize_workspace(upstream, headers, body.workspace_id, actor)
                 if isinstance(body, RecentObjectives):
-                    index = await rpc(upstream, headers, "recent_objective_intakes",
-                                      {"p_workspace": str(body.workspace_id)}, RecentIndex)
+                    arguments = {"p_workspace": str(body.workspace_id)}
+                    if body.before:
+                        arguments["p_before"] = str(body.before)
+                    index = await rpc(upstream, headers, "recent_objective_intakes", arguments, RecentIndex)
+                    keys = [(item.created_at, item.id) for item in index.items]
                     if (index.workspace_id != body.workspace_id or index.actor_id != actor
+                            or any(item.created_at.tzinfo is None or item.id == body.before for item in index.items)
+                            or keys != sorted(keys, reverse=True)
                             or len({item.id for item in index.items}) != len(index.items)):
                         raise HTTPException(502, "Objective index scope changed")
                     return {**index.model_dump(mode="json"), "id": str(body.id), "execution_authorized": False}

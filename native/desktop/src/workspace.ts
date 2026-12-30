@@ -972,9 +972,9 @@ function objectiveIntake(){
     await refresh();
   });
   const recent=document.createElement("div");
-  button(root,"Browse my retained objectives",async()=>{
+  async function browseRecent(before?:string){
     recent.replaceChildren();
-    const {items}=await request("recent",{},uuid());
+    const {items}=await request("recent",before?{before}:{},uuid());
     if(!current())return;
     if(!Array.isArray(items)||items.length>32||new Set(items.map(item=>item.id)).size!==items.length)throw Error();
     for(const item of items){
@@ -982,7 +982,7 @@ function objectiveIntake(){
         typeof item.cancelled!=="boolean"||!Number.isSafeInteger(item.version)||item.version<1||
         !Number.isFinite(Date.parse(item.created_at)))throw Error();
     }
-    if(!items.length)text(recent,"No retained objectives in this workspace.");
+    if(!items.length)text(recent,before?"No older retained objectives.":"No retained objectives in this workspace.");
     for(const item of items){
       button(recent,(item.cancelled?"Cancelled · ":"")+new Date(item.created_at).toLocaleString()+" · Revision "+item.version+" · "+item.id,async()=>{
         if(!current())return;
@@ -990,7 +990,9 @@ function objectiveIntake(){
         await refresh();
       });
     }
-  });
+    if(items.length===32)button(recent,"Browse older objectives",()=>browseRecent(items[31].id));
+  }
+  button(root,"Browse my retained objectives",()=>browseRecent());
   root.append(recent);
   button(root,"Read objective and history",async()=>{id.value=id.value.trim().toLowerCase();await refresh();});
   id.oninput=()=>view.replaceChildren();

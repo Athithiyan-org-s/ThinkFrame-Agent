@@ -2397,22 +2397,32 @@ def install_ai_routes(app, auth, invoke, visible, *, render, form, hidden, csrf_
         endpoint = '/v1/intelligence/objectives'
         operation = values.get('op')
         if operation == 'recent':
-            exact(values, 'op')
+            before = {}
+            if 'before' in values:
+                exact(values, 'op', 'before', 'actor')
+                if values['actor'] != str(session.user_id):
+                    raise HTTPException(403, 'Account changed')
+                before = {'before':uid(values['before'])}
+            else:
+                exact(values, 'op')
             correlation = str(uuid4())
             index = record(await invoke(session, 'POST', endpoint, {'operation':'recent',
-                'workspace_id':workspace,'id':correlation}))
+                'workspace_id':workspace,'id':correlation,**before}))
             if (index.get('id') != correlation or index.get('actor_id') != str(session.user_id)
                     or index.get('workspace_id') != workspace or index.get('execution_authorized') is not False):
                 bad_core()
             content = objective_intake_controls(request, workspace)
             items = rows(index.get('items'), 32)
             if not items:
-                content += '<p>No retained objectives in this workspace.</p>'
+                content += '<p>No older retained objectives.</p>' if before else '<p>No retained objectives in this workspace.</p>'
             for item in items:
                 identifier = uid(item.get('id'))
                 caption = ('Cancelled · ' if item.get('cancelled') else '') + str(item.get('created_at'))
                 content += action(request, path, hidden('op','read') + hidden('id',identifier),
                                   caption + ' · Open ' + identifier)
+            if len(items) == 32:
+                content += action(request,path,hidden('op','recent') + hidden('actor',str(session.user_id))
+                                  +hidden('before',uid(items[-1]['id'])), 'Browse older objectives')
             return ui(request, 'My retained objectives', content, row=row)
         if operation == 'availability':
             exact(values, 'op')

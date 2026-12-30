@@ -436,7 +436,8 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
             launch = null
             answers.clear()
         }, label = { Text("Saved objective ID") }, enabled = !pending)
-        OutlinedButton({
+        fun browseRecent(before:String?=null){
+            if(pending)return
             pending = true
             recent = emptyList()
             notice = "Reading retained objectives…"
@@ -445,6 +446,7 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                     val actor = api.approvalIdentity()
                     val correlation = UUID.randomUUID().toString()
                     val body = JSONObject().put("operation","recent").put("id",correlation)
+                    if(before!=null)body.put("before",before)
                     val result = JSONObject(api.templateCommand(workspace,actor,"objectives",body))
                     require(result.get("actor_id")==actor && result.get("workspace_id")==workspace &&
                         result.get("id")==correlation && result.get("execution_authorized")==false)
@@ -462,18 +464,23 @@ fun ObjectiveIntake(api: NativeApi, workspace: String) {
                     currentCoroutineContext().ensureActive()
                     if(currentOwner === owner){
                         recent = choices
-                        notice = if(choices.isEmpty()) "No retained objectives in this workspace." else ""
+                        notice = if(choices.isNotEmpty()) "" else if(before==null) "No retained objectives in this workspace." else "No older retained objectives."
                     }
                 } catch(error:CancellationException){ throw error }
                 catch(_:Exception){ if(currentOwner === owner) notice="Recent objectives unavailable." }
                 finally { if(currentOwner === owner) pending=false }
             }
-        },enabled=!pending){ Text("Browse my retained objectives") }
+        }
+        OutlinedButton({browseRecent()},enabled=!pending){ Text("Browse my retained objectives") }
         recent.forEach { (key,caption) ->
             OutlinedButton({
                 citations=emptyList();intake=null;history=null;launch=null;answers.clear()
                 recent=emptyList();id=key;send("read")
             },enabled=!pending){ Text("$caption · $key") }
+        }
+        if(recent.size==32){
+            val before=recent.last().first
+            OutlinedButton({browseRecent(before)},enabled=!pending){Text("Browse older objectives")}
         }
         Button({ send("read") }, enabled = !pending && id.length == 36) { Text("Read objective and history") }
         OutlinedButton({

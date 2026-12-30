@@ -652,6 +652,9 @@ struct ObjectiveIntake: View {
                     }
                 }
             }
+            if recent.count==32, let last=recent.last {
+                Button("Browse older objectives") { browseRecent(before:last.id) }
+            }
             Button("Read objective and history") { send("read") }.disabled(UUID(uuidString: id) == nil)
             if !notice.isEmpty { Text(verbatim: notice).textSelection(.enabled) }
             if let view, view.workspace_id == workspace, view.id == UUID(uuidString: id), let version = view.version {
@@ -1046,7 +1049,7 @@ struct ObjectiveIntake: View {
         localAnswer = nil
     }
 
-    private func browseRecent() {
+    private func browseRecent(before:UUID?=nil) {
         guard pending == nil else { return }
         let epoch = generation, correlation = UUID()
         recent = []
@@ -1055,8 +1058,9 @@ struct ObjectiveIntake: View {
             defer { if generation == epoch { pending = nil } }
             do {
                 let actor = try await api.approvalIdentity()
-                let data = try await api.templateCommand(workspace,actor,"objectives",
-                    ["operation":"recent","id":correlation.uuidString.lowercased()])
+                var command = ["operation":"recent","id":correlation.uuidString.lowercased()]
+                command["before"]=before?.uuidString.lowercased()
+                let data = try await api.templateCommand(workspace,actor,"objectives",command)
                 let page = try JSONDecoder().decode(RecentObjectiveIndex.self,from:data)
                 guard page.workspace_id == workspace, page.actor_id == actor, page.id == correlation,
                       !page.execution_authorized, page.items.count <= 32,
@@ -1065,7 +1069,7 @@ struct ObjectiveIntake: View {
                       try await api.approvalIdentity() == actor else { throw APIError.invalidResponse }
                 if generation == epoch && !Task.isCancelled {
                     recent = page.items
-                    notice = recent.isEmpty ? "No retained objectives in this workspace." : ""
+                    notice = recent.isEmpty ? (before == nil ? "No retained objectives in this workspace." : "No older retained objectives.") : ""
                 }
             } catch {
                 if generation == epoch && !Task.isCancelled { notice = "Recent objectives unavailable." }

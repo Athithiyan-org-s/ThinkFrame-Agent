@@ -234,7 +234,14 @@ function WorkspaceIntake({ workspace, origin, draft, standalone, initialText, vi
       let result = await call(operation, extra);
       if (controller.signal.aborted) return;
       if (operation === 'recent') {
-        setRecent(retainedEntries.parse(result.items));
+        const page=retainedEntries.parse(result.items);
+        if (page.some(entry=>entry.id===extra.before)) throw Error();
+        setRecent(page);
+        if (!page.length && extra.before) {
+          setRecent(undefined);
+          setNotice('No older retained objectives. Browse again to see the latest.');
+          return;
+        }
         setNotice('');
         return;
       }
@@ -536,6 +543,8 @@ function WorkspaceIntake({ workspace, origin, draft, standalone, initialText, vi
         <small>{item.cancelled?'Cancelled · ':''}Retained until {new Date(item.expires_at).toLocaleString()}</small>
         <code>{item.id}</code>
       </article>)}
+      {recent.length===32 && <button type="button" disabled={busy}
+        onClick={()=>void send('recent',{before:recent[31]!.id},crypto.randomUUID())}>Browse older objectives</button>}
     </section>}
     <label>Saved objective ID<input maxLength={36} value={id} disabled={busy} onChange={(event) => {
       setId(event.target.value.trim().toLowerCase()); setView(undefined); setProposals([]); setEvaluations([]); setAnswers({}); setLaunch(undefined);
