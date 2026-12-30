@@ -442,10 +442,11 @@ class ProviderPolicyUpdateRequest(BaseModel):
     allowed_providers: list[str] = Field(default_factory=lambda: ["local_llama_cpp", "gemini_free"])
 
 
-class MaintenanceUpdateRequest(BaseModel):
-    maintenance_mode: bool
-    draining: bool = False
-    reason: str = ""
+class MaintenanceUpdateRequest(BaseModel, extra="forbid"):
+    maintenance_mode: StrictBool
+    draining: StrictBool
+    expected_updated_at: datetime
+    reason: str = Field(min_length=1, max_length=256)
 
 
 def _scan_gguf_files() -> list[dict[str, Any]]:
@@ -889,12 +890,14 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                            count(*) filter (where state='running') as running
                     from private.durable_jobs where state in ('running','queued')
                 """)))
-            maint = await conn.fetchrow("select maintenance_mode, draining from private.admin_maintenance_state where id = true")
+            maint = await conn.fetchrow("select maintenance_mode, draining, updated_at from private.admin_maintenance_state where id = true")
         finally:
             await conn.close()
+        if not maint:
+            raise HTTPException(503, "Maintenance state unavailable")
         return {
             "counts": dict(counts) if counts else {},
-            "maintenance": dict(maint) if maint else {"maintenance_mode": False, "draining": False},
+            "maintenance": dict(maint),
             "gpu": _gpu_telemetry() if "telemetry.read" in caller.permissions else None,
         }
 
@@ -1455,6 +1458,8 @@ def install_admin_routes(app: FastAPI, identity) -> None:
     @router.post("/maintenance")
     async def update_maintenance(body: MaintenanceUpdateRequest, actor: UUID = Depends(identity)):
         caller = await _require_admin(actor, "maintenance.manage")
+        if not body.reason.strip() or body.expected_updated_at.tzinfo is None:
+            raise HTTPException(422,"Supply a reason and the last observed maintenance timestamp")
         conn = await _db_conn()
         try:
             async with conn.transaction():
@@ -1462,14 +1467,23 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                     """
                     update private.admin_maintenance_state
                     set maintenance_mode = $1, draining = $2, reason = $3, updated_by = $4, updated_at = now()
-                    where id = true
+                    where id = true and updated_at=$5 and exists (
+                        select from private.admin_role_assignments a
+                        join private.admin_role_permissions p using(role_key)
+                        where a.user_id=$4 and a.organization_id is null and a.workspace_id is null
+                          and a.revoked_at is null and a.suspended_at is null
+                          and p.permission_key='maintenance.manage'
+                    )
                     returning *
                     """,
                     body.maintenance_mode,
                     body.draining,
-                    body.reason,
+                    redact_secrets(body.reason.strip()),
                     caller.user_id,
+                    body.expected_updated_at,
                 )
+                if not row:
+                    raise HTTPException(409,"Maintenance state or permission changed. Refresh before retrying.")
                 await conn.execute(
                     "insert into public.audit_events (actor_user_id, event_type, metadata) values ($1, 'admin.maintenance_updated', $2::jsonb)",
                     caller.user_id,

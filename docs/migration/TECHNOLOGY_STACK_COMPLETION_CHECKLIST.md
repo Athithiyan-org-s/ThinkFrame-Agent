@@ -3526,3 +3526,5 @@ Phase 20 · S2-05 · In Progress — Next Models shares live chat discovery, dis
 Phase 20 · S2-05 · In Progress — All clients supply workspace context and respect output ceilings. Discovery shares the scoped consent and remaining budget calculation with locked reservations. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — Core handles key material, rotation retains existing authority and expiry limits, and Admin supports explicit copy and revocation without rendering secrets. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — Admin checks live grants and exact maintenance revision before changing drain state, requires audit reason and discards obsolete dashboard reads. Owner validation pending.

@@ -4,7 +4,7 @@ import { Records } from './Records';
 import { Catalog } from './Catalog';
 import { Roles } from './Roles';
 import { AdminSession } from './AdminSession';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   adminApi,
   AdminApiError,
@@ -82,7 +82,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
   const [services, setServices] = useState<ServiceStatus[]>([]);
   const [overview, setOverview] = useState<{
     counts: Record<string, number>;
-    maintenance: { maintenance_mode: boolean; draining: boolean };
+    maintenance: { maintenance_mode: boolean; draining: boolean; updated_at:string };
   } | null>(null);
   const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
   const [trainingEnabled,setTrainingEnabled]=useState(false);
@@ -107,7 +107,13 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
     return ()=>{clearTimeout(timeout);document.removeEventListener('visibilitychange',clear);};
   },[rotatedSecret]);
 
+  const readVersion=useRef(0);
+  const activeView=useRef({tab,token});
+  useEffect(()=>{activeView.current={tab,token};},[tab,token]);
   const loadActiveTab = useCallback(async () => {
+    if(activeView.current.tab!==tab||activeView.current.token!==token)return;
+    const version=++readVersion.current;
+    const stale=()=>version!==readVersion.current;
     if (!token.trim()) return;
     setLoading(true);
     setError(null);
@@ -117,6 +123,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
 
     try {
       const c = await adminApi.capabilities(apiBase, token);
+      if(stale())return;
       setCaps(c);
       if (!c.permissions.includes(required[tab])) {
         setTab('overview');
@@ -129,62 +136,77 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
           c.permissions.includes("telemetry.read") ? adminApi.services(apiBase, token) : null,
           adminApi.overview(apiBase, token),
         ]);
+        if(stale())return;
         setHardware(hw);
         setServices(svc?.services ?? []);
         setOverview(ov);
       } else if (tab === 'users') {
         const res = await adminApi.users(apiBase, token);
+        if(stale())return;
         setRows(res.users);
       } else if (tab === 'workspaces') {
         const res = await adminApi.workspaces(apiBase, token);
+        if(stale())return;
         setRows(res.workspaces);
       } else if (tab === 'objectives') {
         const [objRes, agRes] = await Promise.all([
           adminApi.objectives(apiBase, token),
           c.permissions.includes('agents.read') ? adminApi.agents(apiBase, token) : { agents: [], teams: [] },
         ]);
+        if(stale())return;
         setRows([...objRes.objectives.map(item => ({ ...item, kind: 'objective' })),
           ...agRes.agents.map(item => ({ ...item, kind: 'agent' })),
           ...agRes.teams.map(item => ({ ...item, kind: 'team' }))]);
       } else if (tab === 'hardware') {
         const hw = await adminApi.hardware(apiBase, token);
+        if(stale())return;
         setHardware(hw);
       } else if (tab === 'infrastructure') {
         const svc = await adminApi.services(apiBase, token);
+        if(stale())return;
         setServices(svc?.services ?? []);
       } else if (tab === 'providers') {
         const res = await adminApi.providerPolicy(apiBase, token);
+        if(stale())return;
         setRows([res.policy]);
       } else if (tab === 'training') {
         const res = await adminApi.trainingRuns(apiBase, token);
+        if(stale())return;
         setTrainingEnabled(res.execution_enabled);
         setRows(res.training_runs);
       } else if (tab === 'workflows') {
         const res = await adminApi.workflows(apiBase, token);
+        if(stale())return;
         setRows([...res.definitions, ...res.executions]);
       } else if (tab === 'models') {
         const scan = await adminApi.inspectLocalModels(apiBase, token, {
           action: 'scan',
           context_length: 2048,
         });
+        if(stale())return;
         setModelsScan(scan);
       } else if (tab === 'usage') {
         const res = await adminApi.usage(apiBase, token);
+        if(stale())return;
         setRows(res.provider_health);
       } else if (tab === 'features') {
         const res = await adminApi.features(apiBase, token);
+        if(stale())return;
         setRows(res.features);
       } else if (tab === 'security') {
         const [keys, audit] = await Promise.all([
           c.permissions.includes("api_keys.read") ? adminApi.apiKeys(apiBase, token) : { api_keys: [] },
           adminApi.auditEvents(apiBase, token),
         ]);
+        if(stale())return;
         setRows([...keys.api_keys, ...audit.events]);
       } else if (tab === 'maintenance') {
         const ov = await adminApi.overview(apiBase, token);
+        if(stale())return;
         setOverview(ov);
       }
     } catch (err) {
+      if(stale())return;
       setCaps(null);
       setHardware(null);
       setOverview(null);
@@ -196,12 +218,13 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
         setError(err instanceof Error ? err.message : 'Request failed');
       }
     } finally {
-      setLoading(false);
+      if(!stale())setLoading(false);
     }
   }, [apiBase, tab, token]);
 
   useEffect(() => {
     void loadActiveTab();
+    return ()=>{readVersion.current++;};
   }, [loadActiveTab]);
 
   useEffect(() => {
@@ -217,6 +240,21 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
       document.removeEventListener('visibilitychange',refresh);
     };
   }, [tab, loadActiveTab, loading, error, retryRead]);
+
+  async function changeMaintenance(field:'maintenance_mode'|'draining'){
+    if(!overview||loading)return;
+    const state=overview.maintenance;
+    const reason=window.prompt((state[field]?'End ':'Start ')+(field==='draining'?'workload draining':'maintenance')+'. Enter the audit reason.')?.trim();
+    if(!reason)return;
+    setLoading(true);setError(null);
+    try{
+      const next={...state,[field]:!state[field]};
+      await adminApi.updateMaintenance(apiBase,token,next.maintenance_mode,next.draining,state.updated_at,reason);
+      await loadActiveTab();
+    }catch(e){
+      setError(e instanceof AdminApiError?e.message:'Change unconfirmed. Refresh before retrying.');
+    }finally{setLoading(false);}
+  }
 
   async function keyChange(action:'create'|'rotate'|'revoke',row?:Record<string,unknown>){
     if(loading)return;
@@ -269,7 +307,9 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
               disabled={loading}
               onClick={() => {
                 if (t.key !== tab) {
+                  readVersion.current++;
                   setRows([]);
+                  setModelsScan(null);setVramCheck(null);
                   setHardware(null);setServices([]);setOverview(null);
                   setRotatedSecret(null);
                   setTab(t.key);
@@ -472,32 +512,12 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
               <p>Maintenance Mode: {String(overview.maintenance.maintenance_mode)}</p>
               <p>Queued {overview.counts.queued} · Running {overview.counts.running} · Pending AAI {overview.counts.pending_aai}</p>
               <p>Maintenance and draining pause new durable jobs and provider chat. Accepted work can finish.</p>
-              <button type="button" disabled={loading || !caps.permissions.includes('maintenance.manage')}
-                onClick={async () => {
-                  setLoading(true);
-                  try {
-                    await adminApi.updateMaintenance(apiBase, token, overview.maintenance.maintenance_mode,
-                      !overview.maintenance.draining, 'Admin workload drain');
-                    await loadActiveTab();
-                  } catch {
-                    setError('Drain change unconfirmed. Refresh before retrying.');
-                  } finally { setLoading(false); }
-                }}>{overview.maintenance.draining ? 'End drain' : 'Start drain'}</button>
-              <p>Workload Draining: {String(overview.maintenance.draining)}</p>
-              <button
-                type="button"
-                onClick={async () => {
-                  await adminApi.updateMaintenance(
-                    apiBase,
-                    token,
-                    !overview.maintenance.maintenance_mode,
-                    overview.maintenance.draining,
-                    'Admin console toggle',
-                  );
-                  await loadActiveTab();
-                }}
-              >
-                Toggle Maintenance Mode
+              <p>Last changed {new Date(overview.maintenance.updated_at).toLocaleString()}</p>
+              <button type="button" disabled={loading||!!error} onClick={()=>void changeMaintenance('draining')}>
+                {overview.maintenance.draining?'End drain':'Start drain'}
+              </button>
+              <button type="button" disabled={loading||!!error} onClick={()=>void changeMaintenance('maintenance_mode')}>
+                {overview.maintenance.maintenance_mode?'End maintenance':'Start maintenance'}
               </button>
             </section>
           )}

@@ -156,7 +156,7 @@ export const adminApi = {
   overview: (base: string, token: string) =>
     request<{
       counts: Record<string, number>;
-      maintenance: { maintenance_mode: boolean; draining: boolean };
+      maintenance: { maintenance_mode: boolean; draining: boolean; updated_at:string };
     }>(base, token, '/v1/admin/overview'),
   users: (base: string, token: string) =>
     request<{ users: Array<Record<string, unknown>> }>(base, token, '/v1/admin/users'),
@@ -303,12 +303,13 @@ export const adminApi = {
     token: string,
     maintenance_mode: boolean,
     draining: boolean,
+    expected_updated_at:string,
     reason: string,
   ) =>
-    request<{ maintenance: { maintenance_mode: boolean; draining: boolean } }>(
+    request<{ maintenance: { maintenance_mode: boolean; draining: boolean; updated_at:string } }>(
       base,
       token,
       '/v1/admin/maintenance',
-      { method: 'POST', body: JSON.stringify({ maintenance_mode, draining, reason }) },
+      { method: 'POST', body: JSON.stringify({ maintenance_mode, draining, expected_updated_at, reason }) },
     ),
 };
