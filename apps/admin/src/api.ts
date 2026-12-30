@@ -1,3 +1,7 @@
+export type DelegableRole = {
+  role_key:string; display_name:string; description:string; permissions:string[];
+};
+
 export interface AdminCapabilities {
   user_id: string;
   roles: string[];
@@ -177,7 +181,7 @@ export const adminApi = {
       maintenance: { maintenance_mode: boolean; draining: boolean; updated_at:string };
     }>(base, token, '/v1/admin/overview'),
   users: (base:string,token:string,filter:Search) =>
-    directory<{users:Array<Record<string,unknown>>}>(base,token,'users',filter),
+    directory<{users:Array<Record<string,unknown>>;delegable_roles:DelegableRole[]}>(base,token,'users',filter),
   suspendUser: (base: string, token: string, userId: string, suspended: boolean, reason: string, expected_assignments:Record<string,string>) =>
     request<{ user_id: string; suspended: boolean }>(
       base,
@@ -187,12 +191,12 @@ export const adminApi = {
     ),
   revokeRole: (base: string, token: string, id: string) =>
     request<{revoked: boolean}>(base, token, '/v1/admin/roles/' + encodeURIComponent(id), {method: 'DELETE'}),
-  assignRole: (base: string, token: string, user_id: string, role_key: string, organization_id?: string, workspace_id?: string) =>
+  assignRole: (base: string, token: string, user_id: string, role_key: string, scope:string, expected_permissions:string[], organization_id?: string, workspace_id?: string) =>
     request<{ assigned: boolean; user_id: string; role_key: string }>(
       base,
       token,
       '/v1/admin/roles/assign',
-      { method: 'POST', body: JSON.stringify({ user_id, role_key, organization_id, workspace_id }) },
+      { method: 'POST', body: JSON.stringify({ user_id, role_key, scope, expected_permissions, organization_id, workspace_id }) },
     ),
   cancelObjective: (base:string,token:string,objectiveId:string,row:Record<string,unknown>,reason:string) =>
     request<{ objective_id: string; status: string }>(

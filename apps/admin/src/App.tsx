@@ -84,6 +84,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
   const [retryRead,setRetryRead] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [delegable,setDelegable]=useState<import('./api').DelegableRole[]>([]);
   const [caps, setCaps] = useState<AdminCapabilities | null>(null);
   const [hardware, setHardware] = useState<HardwareTelemetry | null>(null);
   const [services, setServices] = useState<ServiceStatus[]>([]);
@@ -146,6 +147,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
     setError(null);
     setRetryRead(false);
     setNextPage(null);
+    setDelegable([]);
     setRows([]);
     if (tab !== "overview" && tab !== "hardware" && tab !== "infrastructure") setCaps(null);
 
@@ -176,6 +178,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
         const res = await adminApi.users(apiBase, token,search);
         if(stale())return;
         setNextPage(res.next);
+        setDelegable(res.delegable_roles??[]);
         setRows(res.users);
       } else if (tab==='marketplace'){
         const res=await adminApi.listings(apiBase,token,search);
@@ -555,7 +558,7 @@ function Console({apiBase, token, disconnect}: {apiBase: string; token: string; 
           )}
 
           {caps && tab === 'users' && (
-            <Roles base={apiBase} token={token} capabilities={caps} reviewAdmission={reviewAdmission} users={rows} refresh={loadActiveTab} />
+            <Roles base={apiBase} token={token} capabilities={caps} catalog={delegable} reviewAdmission={reviewAdmission} users={rows} refresh={loadActiveTab} />
           )}
 
           {caps&&tab==='marketplace'&&<section className="card">

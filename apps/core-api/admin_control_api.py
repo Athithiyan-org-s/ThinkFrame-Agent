@@ -198,11 +198,12 @@ async def _guard_role_change(conn, actor, target, permission, role=None):
         raise HTTPException(409, "Resolve suspended assignments before granting roles")
     requested = await conn.fetch("""
         select r.rank, rp.permission_key from private.admin_roles r
-        join private.admin_role_permissions rp using (role_key) where role_key=$1
+        join private.admin_role_permissions rp using (role_key) where role_key=$1 for share of r,rp
     """, role)
     if not requested or (not owner and any(
             r["rank"] >= rank or r["permission_key"] not in permissions for r in requested)):
         raise HTTPException(403, "Role exceeds delegation authority")
+    return sorted(r["permission_key"] for r in requested)
 
 
 def _gpu_telemetry() -> dict[str, Any]:
@@ -598,7 +599,9 @@ class UserSuspendRequest(BaseModel, extra="forbid"):
     reason: str = Field(min_length=1, max_length=256)
 
 
-class RoleAssignRequest(BaseModel):
+class RoleAssignRequest(BaseModel, extra="forbid"):
+    scope: str = Field(pattern="^(platform|organization|workspace)$")
+    expected_permissions: list[str] = Field(min_length=1, max_length=256)
     user_id: UUID
     role_key: str
     organization_id: UUID | None = None
@@ -1180,9 +1183,21 @@ def install_admin_routes(app: FastAPI, identity) -> None:
 
     @router.post("/users/search")
     async def search_list_users(body: DirectorySearch,limit: int = Query(default=50, ge=1, le=200), actor: UUID = Depends(identity)):
-        await _require_admin(actor, "users.read")
+        caller = await _require_admin(actor, "users.read")
         conn = await _db_conn()
         try:
+            choices = []
+            if "roles.assign" in caller.permissions:
+                catalog = await conn.fetch("""
+                    select r.role_key,r.display_name,r.description,r.rank,
+                           array_agg(p.permission_key order by p.permission_key) permissions
+                      from private.admin_roles r
+                      join private.admin_role_permissions p using(role_key)
+                     group by r.role_key order by r.rank,r.role_key
+                """)
+                rank = max((r["rank"] for r in catalog if r["role_key"] in caller.roles),default=0)
+                choices = [dict(r) for r in catalog if "owner" in caller.roles or (
+                    r["rank"] < rank and set(r["permissions"]) <= caller.permissions)]
             rows = await conn.fetch(
                 """
                 select u.id, u.email, u.created_at, u.banned_until, p.display_name,
@@ -1206,7 +1221,8 @@ def install_admin_routes(app: FastAPI, identity) -> None:
             )
         finally:
             await conn.close()
-        return _page("users", [{**dict(r), "assignments": json.loads(r["assignments"])} for r in rows],limit)
+        return {**_page("users", [{**dict(r), "assignments": json.loads(r["assignments"])} for r in rows],limit),
+                "delegable_roles":choices}
 
     @router.post("/users/{user_id}/suspend")
     async def suspend_user(user_id: UUID, body: UserSuspendRequest, actor: UUID = Depends(identity)):
@@ -1280,16 +1296,16 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         conn = await _db_conn()
         try:
             async with conn.transaction():
-                await _guard_role_change(conn, actor, body.user_id, "roles.assign", body.role_key)
+                permissions = await _guard_role_change(conn, actor, body.user_id, "roles.assign", body.role_key)
+                if permissions != sorted(body.expected_permissions):
+                    raise HTTPException(409, "Role permissions changed. Refresh and review the role.")
+                if ((body.organization_id is not None) != (body.scope == "organization")
+                        or (body.workspace_id is not None) != (body.scope == "workspace")):
+                    raise HTTPException(422, "Select exactly one administrative scope")
                 if not await conn.fetchval("select private.admin_account_active($1)",body.user_id):
                     raise HTTPException(409,"An active, confirmed account is required")
                 if body.role_key == "owner" and (body.organization_id or body.workspace_id):
                     raise HTTPException(422, "Ownership requires platform scope")
-                if body.organization_id and body.workspace_id and not await conn.fetchval(
-                    "select true from public.workspaces where id=$1 and organization_id=$2 for share",
-                    body.workspace_id, body.organization_id,
-                ):
-                    raise HTTPException(422, "Workspace does not belong to organization")
                 assignment = await conn.fetchval(
                     """
                     insert into private.admin_role_assignments (user_id, role_key, organization_id, workspace_id, assigned_by)
@@ -1307,7 +1323,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                 await conn.execute(
                     """insert into public.audit_events (actor_user_id, event_type, metadata)
                        values ($1, 'admin.role_assigned', $2::jsonb)""",
-                    actor, json.dumps({**body.model_dump(mode="json"), "assignment_id": str(assignment)}),
+                    actor, json.dumps({**body.model_dump(mode="json",exclude={"expected_permissions"}), "assignment_id": str(assignment)}),
                 )
         except asyncpg.PostgresError:
             raise HTTPException(409, "Role assignment denied") from None

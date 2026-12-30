@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { adminApi, AdminApiError, type AdminCapabilities } from './api';
+import { adminApi, AdminApiError, type DelegableRole, type AdminCapabilities } from './api';
 
 type Assignment = {
   id: string;
@@ -10,7 +10,8 @@ type Assignment = {
   updated_at:string;
 };
 
-export function Roles({ base, token, capabilities, users, refresh, reviewAdmission }: {
+export function Roles({ base, token, capabilities, users, refresh, reviewAdmission, catalog }: {
+  catalog:DelegableRole[];
   reviewAdmission?:(scope:"user",id:string)=>void;
   base: string; token: string; capabilities: AdminCapabilities;
   users: Record<string, unknown>[]; refresh: () => Promise<void>;
@@ -22,6 +23,8 @@ export function Roles({ base, token, capabilities, users, refresh, reviewAdmissi
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const delegate = capabilities.permissions.includes('roles.assign');
+  const chosen=catalog.find(r=>r.role_key===role);
+  const account=users.find(user=>user.id===target && user.eligible===true && user.id!==capabilities.user_id);
   const manage = capabilities.permissions.includes('users.manage');
 
   async function change(run: () => Promise<unknown>) {
@@ -41,15 +44,20 @@ export function Roles({ base, token, capabilities, users, refresh, reviewAdmissi
     <p>Suspension pauses administrative privileges. Personal accounts and workspace data stay intact.</p>
     {delegate && <form className="authbar" onSubmit={event => {
       event.preventDefault();
-      if (!window.confirm('Grant ' + role + ' to ' + target + ' at ' + scope + ' scope?')) return;
-      void change(() => adminApi.assignRole(base, token, target.trim(), role,
+      if (!chosen || !account || !window.confirm('Grant '+chosen.display_name+' to '+String(account.email || target)+
+          ' ('+target+') at '+scope+' '+scopeId.trim()+' with the reviewed '+chosen.permissions.length+' permissions?')) return;
+      void change(() => adminApi.assignRole(base, token, target, role,scope,chosen.permissions,
         scope === 'organization' ? scopeId.trim() : undefined,
         scope === 'workspace' ? scopeId.trim() : undefined));
     }}>
-      <input required placeholder="User UUID" aria-label="User UUID" value={target} onChange={e => setTarget(e.target.value)} />
+      <select required aria-label="Account" value={target} onChange={e=>setTarget(e.target.value)}>
+        <option value="">Choose an active account from these results</option>
+        {users.filter(u=>u.id!==capabilities.user_id&&u.eligible===true).map(u=>
+          <option key={String(u.id)} value={String(u.id)}>{String(u.email||u.display_name)} · {String(u.id)}</option>)}
+      </select>
       <select aria-label="Administrative role" value={role} onChange={e => setRole(e.target.value)}>
-        {['viewer','auditor','billing_admin','model_admin','ops_admin','security_admin','super_admin','owner'].map(r =>
-          <option key={r} value={r}>{r.replaceAll('_',' ')}</option>)}
+        {!chosen&&<option value={role} disabled>Choose a role</option>}
+        {catalog.map(r=><option key={r.role_key} value={r.role_key}>{r.display_name}</option>)}
       </select>
       <select aria-label="Scope" value={scope} onChange={e => {setScope(e.target.value);setScopeId('');}}>
         <option value="platform">Platform</option><option value="organization">Organization</option>
@@ -57,7 +65,12 @@ export function Roles({ base, token, capabilities, users, refresh, reviewAdmissi
       </select>
       {scope !== 'platform' && <input required placeholder={scope + ' UUID'} aria-label="Scope UUID"
         value={scopeId} onChange={e => setScopeId(e.target.value)} />}
-      <button type="submit" disabled={saving || target === capabilities.user_id || (role === 'owner' && scope !== 'platform')}>Grant role</button>
+      {chosen && <div className="notice" style={{overflowWrap:'anywhere'}}>
+        <strong>{chosen.display_name}</strong> · {chosen.description}
+        {scope!=='platform'&&<p>Scoped assignments cannot authorize platform operations.</p>}
+        <p>{chosen.permissions.join(' · ')}</p>
+      </div>}
+      <button type="submit" disabled={saving || !account || !chosen || target === capabilities.user_id || (role === 'owner' && scope !== 'platform')}>Grant role</button>
     </form>}
     {error && <p role="alert" className="error">{error}</p>}
     {!users.length&&<p role="status">No matching accounts.</p>}
