@@ -96,48 +96,7 @@ struct WorkspaceView: View {
     @State private var liveNotice = ""
     var body: some View {
         Form {
-            Section("Workspace") {
-                Text(membership.workspaces?.name ?? "Workspace")
-                Text("Role: " + membership.role)
-                if ["owner","admin"].contains(membership.role){
-                    NavigationLink("Usage and limits"){Administration(api:api,workspace:membership.id)}
-                    NavigationLink("Workspace and organization audit activity"){AuditActivityView(api:api,membership:membership)}
-                }
-            }
-            if membership.workspaces?.kind == "organization" {
-                Section("Organization sharing") {
-                    NavigationLink("Approvals") { ApprovalView(api: api, membership: membership) }
-                    if membership.role != "viewer" { NavigationLink("Projects") { Boards(api:api, workspace:membership.id) } }
-                }
-            }
-            if membership.role != "viewer" {
-                NavigationLink("Objective routing") { ObjectiveRouting(api:api,workspace:membership.id) }
-                NavigationLink("Private media") { MediaLibrary(api:api,workspace:membership.id) }
-                NavigationLink("Schedules") { Schedules(api:api,workspace:membership.id) }
-                NavigationLink("Agents and workflows") { Templates(api:api,workspace:membership.id) }
-                NavigationLink("Productivity studios") { Studios(api:api,workspace:membership.id) }
-                NavigationLink("Knowledge and memory") { KnowledgeView(api:api,workspace:membership.id).id(membership.id) }
-                NavigationLink("Integrations and connector activity") { ConnectorsView(api:api,membership:membership) }
-                NavigationLink("My training requests and results") { TrainingView(api:api,membership:membership) }
-            }
-            if membership.role=="viewer" {
-                NavigationLink("Retained knowledge lifecycle") {KnowledgeLifecycleView(api:api,workspace:membership.id)}
-            }
-            Section("Gemini") {
-                NavigationLink("Connection and chat") { GeminiView(api: api, membership: membership) }
-                NavigationLink("Personal Providers & BYOK") {
-                    ProviderPolicyView(api: api, workspace: membership.id).id(membership.id)
-                }
-            }
-            Section("Saved local AI") {
-                NavigationLink("Chat and team runs") { LocalRunsView(api: api, membership: membership) }
-            }
-            Section("Private device draft") {
-                if membership.role != "viewer" {
-                    NavigationLink("Open local draft") { DraftView(api: api,membership: membership) { value in prompt = value; answer = "" } }
-                }
-            }
-            Section("Local AI (optional)") {
+            Section("New Chat · local") {
                 Text("Uses the approved local model only. Hosted Gemini is not invoked.").font(.footnote)
                 TextField("Message", text: $prompt, axis: .vertical).lineLimit(3...8).disabled(busy)
                 Button("Send to local model") {
@@ -159,6 +118,53 @@ struct WorkspaceView: View {
                 if !liveNotice.isEmpty {Text(liveNotice).font(.caption)}
                 if busy { ProgressView() }
                 if !answer.isEmpty { Text(answer).textSelection(.enabled) }
+            }
+            DisclosureGroup("Workspace and activity") {
+                Text(membership.workspaces?.name ?? "Workspace")
+                Text("Role: " + membership.role)
+                if ["owner","admin"].contains(membership.role){
+                    NavigationLink("Usage and limits"){Administration(api:api,workspace:membership.id)}
+                    NavigationLink("Workspace and organization audit activity"){AuditActivityView(api:api,membership:membership)}
+                }
+            }
+            if membership.workspaces?.kind == "organization" {
+                Section("Organization sharing") {
+                    NavigationLink("Approvals") { ApprovalView(api: api, membership: membership) }
+                    if membership.role != "viewer" { NavigationLink("Projects") { Boards(api:api, workspace:membership.id) } }
+                }
+            }
+            if membership.role != "viewer" {
+                DisclosureGroup("Objectives and automation") {
+                    NavigationLink("Objective routing") { ObjectiveRouting(api:api,workspace:membership.id) }
+                    NavigationLink("Agents and workflows") { Templates(api:api,workspace:membership.id) }
+                    NavigationLink("Schedules") { Schedules(api:api,workspace:membership.id) }
+                }
+                DisclosureGroup("Knowledge and creation") {
+                    NavigationLink("Knowledge and memory") { KnowledgeView(api:api,workspace:membership.id).id(membership.id) }
+                    NavigationLink("Productivity studios") { Studios(api:api,workspace:membership.id) }
+                    NavigationLink("Private media") { MediaLibrary(api:api,workspace:membership.id) }
+                }
+                DisclosureGroup("Connections and requests") {
+                    NavigationLink("Integrations and connector activity") { ConnectorsView(api:api,membership:membership) }
+                    NavigationLink("My training requests and results") { TrainingView(api:api,membership:membership) }
+                }
+            }
+            if membership.role=="viewer" {
+                NavigationLink("Retained knowledge lifecycle") {KnowledgeLifecycleView(api:api,workspace:membership.id)}
+            }
+            DisclosureGroup("Personal providers") {
+                NavigationLink("Gemini connection and chat") { GeminiView(api: api, membership: membership) }
+                NavigationLink("Personal Providers & BYOK") {
+                    ProviderPolicyView(api: api, workspace: membership.id).id(membership.id)
+                }
+            }
+            Section("Chat history") {
+                NavigationLink("Chat and team runs") { LocalRunsView(api: api, membership: membership) }
+            }
+            Section("Private device draft") {
+                if membership.role != "viewer" {
+                    NavigationLink("Open local draft") { DraftView(api: api,membership: membership) { value in prompt = value; answer = "" } }
+                }
             }
         }.navigationTitle(membership.workspaces?.name ?? "Workspace")
         .task(id:liveID) { await followLocalText() }

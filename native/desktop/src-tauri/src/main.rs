@@ -47,6 +47,10 @@ async fn open_workspace(window: WebviewWindow, app: AppHandle, surface: Option<S
     let path = match surface.as_deref() {
         None | Some("home") => "/",
         Some("local") => "/app/local-ai",
+        Some("projects") => "/app/projects",
+        Some("library") => "/app/library",
+        Some("objectives") => "/app/objectives",
+        Some("marketplace") => "/app/marketplace",
         Some("agents") => "/app/agents",
         Some("approvals") => "/app/approvals",
         Some("chat") => "/app/chat",

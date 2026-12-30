@@ -3528,3 +3528,5 @@ Phase 20 · S2-05 · In Progress — All clients supply workspace context and re
 Phase 20 · S2-05 · In Progress — Core handles key material, rotation retains existing authority and expiry limits, and Admin supports explicit copy and revocation without rendering secrets. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — Admin checks live grants and exact maintenance revision before changing drain state, requires audit reason and discards obsolete dashboard reads. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — Native navigation separates productivity, requests and workspace activity. Tauri adds allowlisted Projects, Library, Objectives and Templates destinations. Owner validation pending.

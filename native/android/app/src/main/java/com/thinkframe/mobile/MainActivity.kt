@@ -163,22 +163,8 @@ fun ThinkFrame(api: NativeApi,foreground:Boolean) {
             Text(workspace.name, style = MaterialTheme.typography.titleLarge)
             Text("Role: ${workspace.role}")
             OutlinedButton({ selected = null; prompt = ""; answer = "" }, enabled = !busy) { Text("Back to workspaces") }
-            if(workspace.role in setOf("owner","admin")) OutlinedButton({admin=true},enabled=!busy){Text("Usage and limits")}
-            if(workspace.role in setOf("owner","admin")) OutlinedButton({audit=true},enabled=!busy){Text("Workspace and organization audit activity")}
-            if(workspace.role!="viewer") OutlinedButton({routing=true},enabled=!busy){Text("Objective routing")}
-            if(workspace.role!="viewer") OutlinedButton({media=true},enabled=!busy){Text("Private media")}
-            if(workspace.role!="viewer") OutlinedButton({templates=true},enabled=!busy){Text("Agents and workflows")}
-            if(workspace.role!="viewer") OutlinedButton({studios=true},enabled=!busy){Text("Productivity studios")}
-            OutlinedButton({knowledge=true},enabled=!busy){Text(if(workspace.role=="viewer")"Retained knowledge lifecycle" else "Knowledge and memory")}
-            if(workspace.role!="viewer") OutlinedButton({connectors=true},enabled=!busy){Text("Integrations and connector activity")}
-            if(workspace.role!="viewer") OutlinedButton({training=true},enabled=!busy){Text("My training requests and results")}
-            OutlinedButton({providers=true},enabled=!busy){Text("Personal Providers & BYOK")}
-            if (workspace.kind=="organization") OutlinedButton({ approvals=true },enabled=!busy){Text("Organization approvals")}
-            if(workspace.kind=="organization" && workspace.role!="viewer") OutlinedButton({boards=true},enabled=!busy){Text("Projects")}
-            OutlinedButton({ gemini = true }, enabled = !busy) { Text("Gemini connection and chat") }
-            OutlinedButton({ savedRuns = true }, enabled = !busy) { Text("Saved local AI and team runs") }
-            if(workspace.role!="viewer")OutlinedButton({draftOpen=true},enabled=!busy){Text("Private device draft")}
-            Text("Local AI (optional). No hosted provider is used.")
+            Text("New Chat · local",style=MaterialTheme.typography.titleMedium)
+            Text("No hosted provider is used.")
             OutlinedTextField(prompt, { prompt = it }, label = { Text("Message") }, modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 6,enabled=!busy)
             Button({
                 scope.launch {
@@ -213,6 +199,34 @@ fun ThinkFrame(api: NativeApi,foreground:Boolean) {
             },enabled=foreground&&!busy&&workspace.role!="viewer"&&prompt.isNotBlank()&&prompt.encodeToByteArray().size<=4096){Text("Start live local response")}
             if(liveID!=null)OutlinedButton({cancelLive()}){Text("Cancel streaming")}
             if (answer.isNotEmpty()) SelectionContainer { Text(answer) }
+            var expanded by remember(workspace.id) { mutableStateOf<String?>(null) }
+            WorkspaceGroup("Chat and drafts",expanded,{expanded=it}) {
+                OutlinedButton({ savedRuns = true }, enabled = !busy) { Text("Saved local AI and team runs") }
+                OutlinedButton({ gemini = true }, enabled = !busy) { Text("Gemini connection and chat") }
+                if(workspace.role!="viewer")OutlinedButton({draftOpen=true},enabled=!busy){Text("Private device draft")}
+            }
+            WorkspaceGroup("Objectives and automation",expanded,{expanded=it}) {
+                if(workspace.role!="viewer") OutlinedButton({routing=true},enabled=!busy){Text("Objective routing")}
+                if(workspace.role!="viewer") OutlinedButton({templates=true},enabled=!busy){Text("Agents and workflows")}
+                if (workspace.kind=="organization") OutlinedButton({ approvals=true },enabled=!busy){Text("Organization approvals")}
+            }
+            WorkspaceGroup("Knowledge and creation",expanded,{expanded=it}) {
+                if(workspace.kind=="organization" && workspace.role!="viewer") OutlinedButton({boards=true},enabled=!busy){Text("Projects")}
+                OutlinedButton({knowledge=true},enabled=!busy){Text(if(workspace.role=="viewer")"Retained knowledge lifecycle" else "Knowledge and memory")}
+                if(workspace.role!="viewer") OutlinedButton({studios=true},enabled=!busy){Text("Productivity studios")}
+                if(workspace.role!="viewer") OutlinedButton({media=true},enabled=!busy){Text("Private media")}
+            }
+            WorkspaceGroup("Personal providers and connections",expanded,{expanded=it}) {
+                OutlinedButton({providers=true},enabled=!busy){Text("Personal Providers & BYOK")}
+                if(workspace.role!="viewer") OutlinedButton({connectors=true},enabled=!busy){Text("Integrations and connector activity")}
+                if(workspace.role!="viewer") OutlinedButton({training=true},enabled=!busy){Text("My training requests and results")}
+            }
+            if(workspace.role in setOf("owner","admin")) {
+                WorkspaceGroup("Workspace activity",expanded,{expanded=it}) {
+                    if(workspace.role in setOf("owner","admin")) OutlinedButton({admin=true},enabled=!busy){Text("Usage and limits")}
+                    if(workspace.role in setOf("owner","admin")) OutlinedButton({audit=true},enabled=!busy){Text("Workspace and organization audit activity")}
+                }
+            }
             }
         }
     }
@@ -446,4 +460,13 @@ fun LocalRunsPanel(api: NativeApi,workspace: Workspace,foreground:Boolean,onBack
                 }
             }){Text("Forget")}})
     }
+}
+
+@Composable
+private fun WorkspaceGroup(title:String, selected:String?, onChange:(String?)->Unit, content:@Composable ()->Unit) {
+    val open = selected==title
+    TextButton(onClick={onChange(if(open)null else title)},modifier=Modifier.fillMaxWidth()){
+        Text(title + if(open) "  −" else "  +")
+    }
+    if(open) content()
 }

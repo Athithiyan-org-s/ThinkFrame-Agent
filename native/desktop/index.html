@@ -21,9 +21,10 @@
         <label>Workspace<select id="desk-space"></select></label>
         <button id="desk-refresh">Reload workspaces</button>
         <label>View<select id="desk-tab">
-          <option>Objectives</option><option>Local chat</option><option>Hosted chat</option><option>Activity</option><option>Approvals</option>
-          <option>Knowledge</option><option>Workflows</option><option>Schedules</option><option>Integrations</option><option>Studios</option>
-          <option>Marketplace</option><option>Private media</option><option>Personal providers</option><option value="Training">My training requests</option><option value="Administration">Workspace settings</option>
+          <optgroup label="Create"><option value="Local chat">New chat · local</option><option>Hosted chat</option><option>Objectives</option><option>Studios</option></optgroup>
+          <optgroup label="Automate"><option>Workflows</option><option>Schedules</option><option>Approvals</option><option value="Marketplace">Templates and marketplace</option></optgroup>
+          <optgroup label="Resources"><option>Knowledge</option><option>Private media</option><option>Integrations</option></optgroup>
+          <optgroup label="Workspace"><option>Activity</option><option>Personal providers</option><option value="Training">My training requests</option><option value="Administration">Workspace settings</option></optgroup>
         </select></label>
         <label><input type="checkbox" id="desk-watch"> Notify me about local run changes while open</label>
         <p role="status" id="desk-notice"></p>
@@ -34,28 +35,45 @@
   </details>
   <p id="status" role="status">Checking workspace configuration…</p>
   <label for="surface">Destination</label>
-  <select id="surface"><option value="home">Workspace</option><option value="local">Local AI and runs</option>
-    <option value="agents">Agent Studio</option><option value="approvals">Approvals</option>
-    <option value="chat">Chat and objective routing</option>
-    <option value="compare">Compare responses</option>
-    <option value="knowledge">Knowledge</option>
-    <option value="workflows">Workflows</option>
-    <option value="media">Media</option>
-    <option value="research">Research Studio</option>
-    <option value="coding">Coding Studio</option>
-    <option value="documents">Documents Studio</option>
-    <option value="data">Data Studio</option>
-    <option value="creative">Creative Studio</option>
-    <option value="integrations">Integrations</option>
-    <option value="activity">Workspace activity</option>
-    <option value="models">Model Hub</option>
-    <option value="team">Team</option>
-    <option value="agent-teams">Agent teams</option>
-    <option value="workspaces">Switch workspaces</option>
-    <option value="ai-settings">Gemini connection</option>
-    <option value="profile">My profile</option>
-    <option value="account-settings">Account settings</option>
-    <option value="settings">Settings</option>
+  <select id="surface" aria-label="Open workspace page">
+    <optgroup label="Create">
+      <option value="chat">New Chat</option>
+      <option value="home">Workspace</option>
+      <option value="projects">Projects</option>
+      <option value="library">Library</option>
+      <option value="models">Models</option>
+      <option value="compare">Compare responses</option>
+      <option value="local">Local AI and runs</option>
+    </optgroup>
+    <optgroup label="Automate">
+      <option value="objectives">Objectives</option>
+      <option value="agents">Agents</option>
+      <option value="agent-teams">Agent teams</option>
+      <option value="workflows">Workflows</option>
+      <option value="marketplace">Templates and marketplace</option>
+      <option value="approvals">Approvals</option>
+    </optgroup>
+    <optgroup label="Explore">
+      <option value="knowledge">Knowledge</option>
+      <option value="research">Research</option>
+      <option value="documents">Documents</option>
+      <option value="coding">Coding</option>
+      <option value="data">Data analysis</option>
+      <option value="creative">Creative</option>
+      <option value="media">Media</option>
+    </optgroup>
+    <optgroup label="Workspace">
+      <option value="workspaces">Workspaces</option>
+      <option value="team">Team</option>
+      <option value="integrations">Integrations</option>
+      <option value="activity">Activity</option>
+      <option value="settings">Settings</option>
+    </optgroup>
+    <optgroup label="Account">
+      <option value="ai-settings">Personal providers</option>
+      <option value="profile">Profile</option>
+      <option value="account-settings">Account settings</option>
+    </optgroup>
   </select>
   <p class="hint">Opening a destination replaces the current workspace page. Save your work first.</p>
   <button id="open" disabled>Open workspace</button>
