@@ -18,6 +18,16 @@
       </div>
       <button id="desk-logout">Sign out and clear saved session</button>
       <div id="desk-account" hidden>
+        <details id="desk-security">
+          <summary>Session security</summary>
+          <button type="button" id="desk-factors">Load verified authenticators</button>
+          <div id="desk-factor-form" hidden>
+            <label>Authenticator<select id="desk-factor"></select></label>
+            <label>Six-digit code<input type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="6" id="desk-code"></label>
+            <label><input type="checkbox" id="desk-others"> Also sign out all other sessions, including Admin. Existing access tokens may remain valid until expiry.</label>
+            <button type="button" id="desk-verify">Verify this session</button>
+          </div>
+        </details>
         <label>Workspace<select id="desk-space"></select></label>
         <button id="desk-refresh">Reload workspaces</button>
         <label>View<select id="desk-tab">

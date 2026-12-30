@@ -79,7 +79,7 @@ function button(node:HTMLElement,label:string,fn:()=>Promise<void>){
   b.onclick=()=>void action(fn);node.append(b);
 }
 async function call(resource:string,payload:Row={}):Promise<any>{
-  if(!actor || (!space.value && resource!=="workspaces"))throw Error();
+  if(!actor || (!space.value && resource!=="workspaces" && resource!=="sessionSecurity"))throw Error();
   return invoke("desktop_request",{actor,resource,workspace:space.value||null,payload});
 }
 function show(data:any){
@@ -2332,8 +2332,37 @@ for(const mode of ["login","resume"])byId(mode).onclick=()=>void action(async()=
   byId("account").hidden=false;byId("signin").hidden=true;
   await memberships();
 });
+const authFactor=byId<HTMLSelectElement>("factor");
+const authCode=byId<HTMLInputElement>("code");
+const authOthers=byId<HTMLInputElement>("others");
+function clearSecurity(){
+  authCode.value="";authOthers.checked=false;authFactor.replaceChildren();
+  byId("factor-form").hidden=true;
+}
+byId<HTMLDetailsElement>("security").ontoggle=()=>{
+  if(!byId<HTMLDetailsElement>("security").open)clearSecurity();
+};
+document.addEventListener("visibilitychange",()=>{if(document.hidden)clearSecurity();});
+authFactor.onchange=()=>{authCode.value="";};
+byId("factors").onclick=()=>void action(async()=>{
+  clearSecurity();
+  const {factors}=await call("sessionSecurity");
+  if(!Array.isArray(factors))throw Error();
+  factors.forEach((id,index)=>authFactor.add(new Option("Authenticator "+(index+1),id)));
+  byId("factor-form").hidden=!factors.length;
+  status.textContent=factors.length?"Enter a code from the selected authenticator.":"No verified authenticator for this account.";
+});
+byId("verify").onclick=()=>void action(async()=>{
+  const code=authCode.value,others=authOthers.checked,factor=authFactor.value;
+  authCode.value="";authOthers.checked=false;
+  if(!factor||!/^[0-9]{6}$/.test(code)){status.textContent="Select an authenticator and enter six digits.";return;}
+  const receipt=await call("sessionSecurity",{factor,code,others});
+  if(receipt.verified!==true||receipt.others!==others)throw Error();
+  clearSecurity();
+  status.textContent=others?"Verified. Other sessions cannot refresh.":"Verified this session at AAL2.";
+});
 byId("logout").onclick=()=>void action(async()=>{
-  endWatch();actor="";space.replaceChildren();page.replaceChildren();output.replaceChildren();
+  clearSecurity();endWatch();actor="";space.replaceChildren();page.replaceChildren();output.replaceChildren();
   byId("account").hidden=true;byId("signin").hidden=false;
   byId<HTMLInputElement>("email").value="";byId<HTMLInputElement>("password").value="";
   const result=await invoke<{cleared:boolean;revoked:boolean}>("desktop_auth",{action:"logout"});

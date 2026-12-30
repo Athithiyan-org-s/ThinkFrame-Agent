@@ -3604,3 +3604,5 @@ Phase 04 · In Progress — scoped local logout, authenticated factor status and
 Phase 04 · In Progress — Python Web uses verified GoTrue factors, fresh session cookies and guarded other-session revocation. Owner validation pending.
 
 Phase 04 · In Progress — Android and iOS rotate secure credentials after MFA with authenticated subject and assurance checks. Owner validation pending.
+
+Phase 04 · In Progress — Tauri session verification and explicit other-device logout reuse the existing OS keyring and actor checks. Owner validation pending.

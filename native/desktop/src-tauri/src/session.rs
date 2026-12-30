@@ -188,6 +188,9 @@ impl Service {
     async fn exchange(&self,grant:&str,payload:Value,persistent:bool,expected:Option<&str>)->Result<Tokens,String>{
         let value=read(self.http.post(format!("{}/auth/v1/token?grant_type={}",self.auth,grant))
             .header("apikey",&self.public_key).json(&payload),65536).await?;
+        self.tokens(value,persistent,expected)
+    }
+    fn tokens(&self,value:Value,persistent:bool,expected:Option<&str>)->Result<Tokens,String>{
         let access=value["access_token"].as_str().ok_or(INVALID)?;
         let refresh=value["refresh_token"].as_str().ok_or(INVALID)?;
         let actor=value["user"]["id"].as_str().ok_or(INVALID)?;
@@ -260,6 +263,39 @@ pub(crate) async fn desktop_request(window:WebviewWindow,state:State<'_,DesktopS
     let identity=read(service.http.get(format!("{}/auth/v1/user",service.auth)).header("apikey",&service.public_key)
         .bearer_auth(token),65536).await?;
     if identity["id"]!=actor || !identity["email_confirmed_at"].is_string(){return Err(INVALID.into());}
+    if resource=="sessionSecurity" {
+        use base64::{Engine,engine::general_purpose::URL_SAFE_NO_PAD};
+        let factors:Vec<&str>=identity["factors"].as_array().into_iter().flatten()
+            .filter(|f|f["factor_type"]=="totp" && f["status"]=="verified")
+            .filter_map(|f|f["id"].as_str().filter(|id|uuid(id))).collect();
+        if payload==json!({}) {return Ok(json!({"factors":factors}));}
+        let factor=payload["factor"].as_str().filter(|id|factors.contains(id)).ok_or(INVALID)?;
+        let code=payload["code"].as_str().filter(|v|v.len()==6 && v.bytes().all(|c|c.is_ascii_digit())).ok_or(INVALID)?;
+        let others=payload["others"].as_bool().ok_or(INVALID)?;
+        if payload.as_object().ok_or(INVALID)?.len()!=3 {return Err(INVALID.into());}
+        let path=format!("{}/auth/v1/factors/{}",service.auth,factor);
+        let challenge=read(service.http.post(format!("{}/challenge",path)).header("apikey",&service.public_key)
+            .bearer_auth(token).json(&json!({})),65536).await?;
+        let id=challenge["id"].as_str().filter(|id|uuid(id)).ok_or(INVALID)?;
+        let result=read(service.http.post(format!("{}/verify",path)).header("apikey",&service.public_key)
+            .bearer_auth(token).json(&json!({"challenge_id":id,"code":code})),65536).await?;
+        let access=result["access_token"].as_str().ok_or(INVALID)?;
+        let user=read(service.http.get(format!("{}/auth/v1/user",service.auth)).header("apikey",&service.public_key)
+            .bearer_auth(access),65536).await?;
+        let bytes=URL_SAFE_NO_PAD.decode(access.split('.').nth(1).ok_or(INVALID)?).map_err(|_|INVALID)?;
+        let claims=crate::receipt::decode(&bytes).map_err(|_|INVALID)?;
+        if user["id"]!=actor || claims["sub"]!=actor || claims["aal"]!="aal2" {return Err(INVALID.into());}
+        let persistent=saved.as_ref().ok_or(INVALID)?.persistent;
+        let next=service.tokens(result,persistent,Some(&actor))?;
+        *saved=Some(next);
+        if others {
+            let response=service.http.post(format!("{}/auth/v1/logout?scope=others",service.auth))
+                .header("apikey",&service.public_key).bearer_auth(&saved.as_ref().ok_or(INVALID)?.access)
+                .send().await.map_err(|_|UNAVAILABLE)?;
+            if !response.status().is_success(){return Err(UNAVAILABLE.into());}
+        }
+        return Ok(json!({"verified":true,"others":others}));
+    }
     if resource=="workspaces"{
         let result=read(service.http.get(format!("{}/v1/workspaces",service.api)).bearer_auth(token),1048576).await?;
         let rows=result["workspaces"].as_array().ok_or(UNAVAILABLE)?;
