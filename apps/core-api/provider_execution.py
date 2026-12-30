@@ -197,7 +197,7 @@ async def discover_available_models(user_id: UUID, workspace_id: UUID | None = N
             except HTTPException:
                 continue
             maximum = price.cost(price.max_input_tokens, price.max_output_tokens)
-            if 0 < maximum < 10000 and maximum <= limits[pk]:
+            if 0 < maximum < 10000 and limits[pk].allows(maximum,price.max_input_tokens+price.max_output_tokens):
                 models.append({"provider_key": pk, "model_id": model, "tier": "paid_authorized",
                                "capabilities": ["chat"], "maximum_cost_usd": float(maximum),
                                "max_output_tokens": price.max_output_tokens})

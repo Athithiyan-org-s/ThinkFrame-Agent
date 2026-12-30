@@ -34,7 +34,10 @@ export function ProviderLimits({base,token,manage,platform}:{
     if(paid&&(!selected.length||daily<=0||monthly<=0)){
       setMessage('Select at least one provider and positive daily and monthly limits.');return;
     }
-    const summary=paid?'Allow '+selected.join(', ')+' up to $'+daily+' per day and $'+monthly+' per month':'Block paid requests';
+    const dailyTokens=fields.get('dailyTokens')?Number(fields.get('dailyTokens')):null;
+    const monthlyTokens=fields.get('monthlyTokens')?Number(fields.get('monthlyTokens')):null;
+    const summary=paid?'Allow '+selected.join(', ')+' up to $'+daily+' per day and $'+monthly+' per month. Token caps per day / month: '+
+      (dailyTokens??'unset')+' / '+(monthlyTokens??'unset'):'Block paid requests';
     if(!window.confirm(summary+' for '+scope+' '+id+'?'))return;
     setPending(true);setMessage('');
     try{
@@ -42,6 +45,7 @@ export function ProviderLimits({base,token,manage,platform}:{
         scope_type:scope,scope_id:id,expected_updated_at:typeof row.updated_at==='string'?row.updated_at:null,
         default_mode:paid?'hybrid':'free_local',paid_enabled:paid,explicit_consent:paid,
         allow_fallback_to_paid:false,daily_spend_limit_usd:daily,monthly_spend_limit_usd:monthly,
+        daily_token_limit:dailyTokens,monthly_token_limit:monthlyTokens,
         allowed_providers:['local_llama_cpp','gemini_free',...(paid?selected:[])],
       });
       if(result.policy.scope_id!==id||result.policy.scope_type!==scope)throw Error();
@@ -65,7 +69,10 @@ export function ProviderLimits({base,token,manage,platform}:{
     {row&&<form key={String(row.updated_at??'new')} onSubmit={e=>{e.preventDefault();void save(new FormData(e.currentTarget));}}>
       <p>{row.updated_at?'Last updated '+new Date(String(row.updated_at)).toLocaleString():'No policy at this scope. Saving creates a new restriction.'}</p>
       <fieldset disabled={!manage||pending} className="resource-inputs">
-        <legend>USD limits</legend>
+        <legend>Paid request limits · UTC</legend>
+        <p>Token caps are optional. Each request reserves the full model input and output ceilings until the provider reports usage. Blank fields remove the cap at this scope.</p>
+        <label>Daily tokens<input name="dailyTokens" type="number" min={1} max={1000000000000} defaultValue={String(row.daily_token_limit??'')}/></label>
+        <label>Monthly tokens<input name="monthlyTokens" type="number" min={1} max={1000000000000} defaultValue={String(row.monthly_token_limit??'')}/></label>
         <label>Daily<input name="daily" type="number" required min={0} max={100000} step="0.0001" defaultValue={String(row.daily_spend_limit_usd??0)}/></label>
         <label>Monthly<input name="monthly" type="number" required min={0} max={999999.9999} step="0.0001" defaultValue={String(row.monthly_spend_limit_usd??0)}/></label>
         <label><input type="checkbox" name="paid" defaultChecked={row.paid_enabled===true}/> Allow paid requests</label>

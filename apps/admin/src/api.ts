@@ -322,6 +322,7 @@ export const adminApi = {
       allow_fallback_to_paid: boolean;
       daily_spend_limit_usd: number;
       monthly_spend_limit_usd: number;
+      daily_token_limit:number|null;monthly_token_limit:number|null;
       allowed_providers: string[];
     },
   ) =>

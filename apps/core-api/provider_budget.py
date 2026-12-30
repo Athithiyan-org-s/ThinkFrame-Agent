@@ -165,22 +165,38 @@ async def _policies(conn, uid, workspace, org, *, lock):
     """ + (" for update" if lock else ""), str(uid), str(workspace) if workspace else None, str(org) if org else None)
 
 
+@dataclass(frozen=True)
+class Remaining:
+    usd: Decimal
+    tokens: int | None
+
+    def allows(self, amount, tokens):
+        return 0<amount<=self.usd and (self.tokens is None or tokens is not None and 0<tokens<=self.tokens)
+
+
 async def _remaining(conn, uid, workspace, org, policy):
     scope = policy["scope_type"]
     totals = await conn.fetchrow("""
         select coalesce(sum(estimated_cost_usd) filter
           (where created_at >= current_date),0) as daily,
           coalesce(sum(estimated_cost_usd),0) as monthly,
-          bool_or(settlement_status='overrun') as overrun
+          bool_or(settlement_status='overrun') as overrun,
+          coalesce(sum(case when settlement_status='reported' then input_tokens+output_tokens
+                            else coalesce(reservation_tokens::bigint,1000000000001) end)
+                   filter(where created_at>=current_date),0) as daily_tokens,
+          coalesce(sum(case when settlement_status='reported' then input_tokens+output_tokens
+                            else coalesce(reservation_tokens::bigint,1000000000001) end),0) as monthly_tokens
         from private.provider_usage_receipts
         where is_paid_execution and created_at >= date_trunc('month',now())
         and ($1::text='platform' or ($1='user' and user_id=$2)
           or ($1='workspace' and workspace_id=$3)
           or ($1='organization' and organization_id=$4))
     """, scope, uid, workspace, org)
-    if totals["overrun"]:
-        return Decimal(0)
-    return min(policy[k + "_spend_limit_usd"] - totals[k] for k in ("daily", "monthly"))
+    periods=("daily","monthly")
+    usd=min(policy[k+"_spend_limit_usd"]-totals[k] for k in periods)
+    tokens=min((policy[k+"_token_limit"]-int(totals[k+"_tokens"]) for k in periods
+                if policy[k+"_token_limit"] is not None),default=None)
+    return Remaining(Decimal(0) if totals["overrun"] else usd,tokens)
 
 
 def _consented(rows, uid, provider):
@@ -198,7 +214,8 @@ async def discovery_limits(conn, uid, workspace, org, providers):
     approved = {p for p in providers if _consented(rows, uid, p)}
     if not approved:
         return {}
-    available = min([await _remaining(conn, uid, workspace, org, r) for r in rows])
+    budgets=[await _remaining(conn,uid,workspace,org,r) for r in rows]
+    available=Remaining(min(b.usd for b in budgets),min((b.tokens for b in budgets if b.tokens is not None),default=None))
     return {p: available for p in approved}
 
 
@@ -214,8 +231,10 @@ async def reserve(uid, workspace, provider, model, amount, request_id, *, creden
             rows = await _policies(conn, uid, workspace, org, lock=True)
             if not _consented(rows, uid, provider):
                 raise HTTPException(403, "Paid provider disabled by policy")
+            tokens=(expected_price.max_input_tokens+expected_price.max_output_tokens) if expected_price else None
             for policy in rows:
-                if amount <= 0 or amount > await _remaining(conn, uid, workspace, org, policy):
+                available=await _remaining(conn,uid,workspace,org,policy)
+                if not available.allows(amount,tokens):
                     raise HTTPException(403, "Provider budget unavailable")
             if request_id is None:  # Advisory preview only.
                 return
@@ -235,10 +254,10 @@ async def reserve(uid, workspace, provider, model, amount, request_id, *, creden
             receipt = await conn.fetchval("""
                 insert into private.provider_usage_receipts
                   (user_id,workspace_id,organization_id,provider_key,model_id,is_paid_execution,
-                   estimated_cost_usd,reservation_usd,request_id,settlement_status)
-                values ($1,$2,$3,$4,$5,true,$6,$6,$7,'reserved')
+                   estimated_cost_usd,reservation_usd,request_id,settlement_status,reservation_tokens)
+                values ($1,$2,$3,$4,$5,true,$6,$6,$7,'reserved',$8)
                 on conflict (user_id,request_id) do nothing returning id
-            """, uid, workspace, org, provider, model, amount, request_id)
+            """, uid, workspace, org, provider, model, amount, request_id, tokens)
             if not receipt:
                 raise HTTPException(409, "Request already reserved")
             return receipt
@@ -276,7 +295,7 @@ async def settle(receipt, price, inputs, outputs):
         updated = await conn.fetchval("""
             update private.provider_usage_receipts set input_tokens=$2,output_tokens=$3,
               estimated_cost_usd=$4,settlement_status=case when $4>reservation_usd
-                then 'overrun' else 'reported' end
+                or $2::integer+$3::integer>reservation_tokens then 'overrun' else 'reported' end
             where id=$1 and settlement_status='reserved' returning id
         """, receipt, inputs, outputs, cost)
         if updated != receipt:

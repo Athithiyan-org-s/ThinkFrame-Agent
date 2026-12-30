@@ -25,6 +25,8 @@ class UserProviderPolicyRequest(BaseModel, extra="forbid"):
     paid_enabled: StrictBool = False
     explicit_consent: StrictBool = False
     allow_fallback_to_paid: bool = False
+    daily_token_limit: int | None = Field(default=None,strict=True,ge=1,le=1000000000000)
+    monthly_token_limit: int | None = Field(default=None,strict=True,ge=1,le=1000000000000)
     daily_spend_limit_usd: Decimal = Field(default=Decimal(0), ge=0, le=10000, decimal_places=4)
     monthly_spend_limit_usd: Decimal = Field(default=Decimal(0), ge=0, le=100000, decimal_places=4)
     allowed_providers: list[str] = Field(default_factory=lambda: ["local_llama_cpp", "gemini_free"])
@@ -104,9 +106,9 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
                 """
                 insert into private.provider_routing_policies
                   (scope_type, scope_id, default_mode, paid_enabled, explicit_consent_at, explicit_consent_by,
-                   allow_fallback_to_paid, daily_spend_limit_usd, monthly_spend_limit_usd, allowed_providers, updated_by)
+                   allow_fallback_to_paid, daily_spend_limit_usd, monthly_spend_limit_usd, allowed_providers, updated_by,daily_token_limit,monthly_token_limit)
                 values ('user', $1, $2, $3, case when $3 and $4 then now() else null end, case when $3 and $4 then $5::uuid else null::uuid end,
-                        $6, $7, $8, $9, $5::uuid)
+                        $6, $7, $8, $9, $5::uuid,$11,$12)
                 on conflict (scope_type, scope_id)
                 do update set
                   default_mode = excluded.default_mode,
@@ -116,6 +118,8 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
                   allow_fallback_to_paid = excluded.allow_fallback_to_paid,
                   daily_spend_limit_usd = excluded.daily_spend_limit_usd,
                   monthly_spend_limit_usd = excluded.monthly_spend_limit_usd,
+                  daily_token_limit=case when $13::boolean and private.provider_routing_policies.updated_at=$10::timestamptz then excluded.daily_token_limit else private.provider_routing_policies.daily_token_limit end,
+                  monthly_token_limit=case when $14::boolean and private.provider_routing_policies.updated_at=$10::timestamptz then excluded.monthly_token_limit else private.provider_routing_policies.monthly_token_limit end,
                   allowed_providers = excluded.allowed_providers,
                   updated_by = $5::uuid,
                   updated_at = clock_timestamp()
@@ -133,6 +137,8 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
                 body.monthly_spend_limit_usd,
                 body.allowed_providers,
                 body.expected_updated_at,
+                body.daily_token_limit,body.monthly_token_limit,
+                "daily_token_limit" in body.model_fields_set,"monthly_token_limit" in body.model_fields_set,
             )
             if not row:
                 raise HTTPException(409,"Policy changed. Refresh and review the latest limits and providers.")
@@ -233,7 +239,7 @@ def install_provider_policy_routes(app: FastAPI, identity) -> None:
             rows = await conn.fetch(
                 """
                 select r.id,r.provider_key,r.model_id,r.is_paid_execution,r.input_tokens,r.output_tokens,
-                       r.estimated_cost_usd,r.created_at,r.request_id,r.reservation_usd,r.settlement_status,
+                       r.estimated_cost_usd,r.created_at,r.request_id,r.reservation_usd,r.reservation_tokens,r.settlement_status,
                        case when exists(select 1 from public.workspace_members m
                            where m.workspace_id=r.workspace_id and m.user_id=$1 and m.status='active')
                             then r.workspace_id end as workspace_id

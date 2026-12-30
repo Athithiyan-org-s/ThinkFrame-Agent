@@ -1867,7 +1867,8 @@ actor NativeAPI {
         allowed: [String],
         revision: String?,
         dailyLimitUsd: Double,
-        monthlyLimitUsd: Double
+        monthlyLimitUsd: Double,
+        dailyTokens:Int?,monthlyTokens:Int?
     ) async throws {
         let url = try endpoint("ThinkFrameAPIOrigin", path: "/v1/providers/policy")
         let body: [String: Any] = [
@@ -1878,6 +1879,8 @@ actor NativeAPI {
             "allow_fallback_to_paid": false,
             "daily_spend_limit_usd": dailyLimitUsd,
             "monthly_spend_limit_usd": monthlyLimitUsd,
+            "daily_token_limit": dailyTokens as Any? ?? NSNull(),
+            "monthly_token_limit": monthlyTokens as Any? ?? NSNull(),
             "allowed_providers": ["local_llama_cpp", "gemini_free"] + (paidEnabled ?
                 allowed : []),
         ]

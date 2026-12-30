@@ -3650,3 +3650,5 @@ Phase 08–09 · AAI-08 · In Progress — Reuse workspace provider discovery an
 Phase 09 · AAI-09 · In Progress — Two separately accounted provider calls, named ceilings and consent, independent failure handling, elapsed time and receipt lookup on Android, Apple and Tauri. Owner validation pending.
 
 Phase 20 · AAI-06 · In Progress — Check workspace entitlements and operator pauses for comparison requests, local specialist execution and chat, including paid reservation and answer release. Owner validation pending.
+
+Phase 19 · AAI-09 · In Progress — UTC daily and monthly token caps in Admin and all personal clients, conservative outstanding holds, overrun protection and reported usage settlement. Schema applied only to isolated development. Owner validation pending.

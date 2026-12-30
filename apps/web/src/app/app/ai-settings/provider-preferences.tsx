@@ -32,6 +32,7 @@ interface UsageReceipt {
   request_id: string|null;
   created_at: string;
   reservation_usd: number|null;
+  reservation_tokens:number|null;
   settlement_status: string;
   id: string;
   provider_key: string;
@@ -46,6 +47,8 @@ export default function ProviderPreferences({ actorId,workspaceId }: ProviderPre
   const [defaultMode, setDefaultMode] = useState<'free_local' | 'free_cloud' | 'hybrid' | 'paid_authorized'>('free_local');
   const [paidEnabled, setPaidEnabled] = useState(false);
   const [explicitConsent, setExplicitConsent] = useState(false);
+  const [dailyTokens,setDailyTokens]=useState('');
+  const [monthlyTokens,setMonthlyTokens]=useState('');
   const [dailyLimit, setDailyLimit] = useState('0');
   const [monthlyLimit, setMonthlyLimit] = useState('0');
   const [destination,setDestination]=useState<{origin:string;revision:string}|null>(null);
@@ -103,6 +106,7 @@ export default function ProviderPreferences({ actorId,workspaceId }: ProviderPre
             updated_at?:string;
             compatible_destination?:typeof destination;
             allowed_providers?: string[];
+            daily_token_limit?:number|null;monthly_token_limit?:number|null;
             daily_spend_limit_usd?: number;
             monthly_spend_limit_usd?: number;
           };
@@ -114,6 +118,8 @@ export default function ProviderPreferences({ actorId,workspaceId }: ProviderPre
           setPaidEnabled(Boolean(polData.policy.paid_enabled));
           setAllowed(paidProviders.filter(provider=>polData.policy?.allowed_providers?.includes(provider)));
           setPolicyReady(true);
+          setDailyTokens(String(polData.policy.daily_token_limit??''));
+          setMonthlyTokens(String(polData.policy.monthly_token_limit??''));
           setDailyLimit(String(polData.policy.daily_spend_limit_usd ?? 0));
           setMonthlyLimit(String(polData.policy.monthly_spend_limit_usd ?? 0));
         }
@@ -165,6 +171,9 @@ export default function ProviderPreferences({ actorId,workspaceId }: ProviderPre
 
   const savePolicy = async () => {
     if(!policyReady)return;
+    if(![dailyTokens,monthlyTokens].every(v=>!v||(/^[1-9][0-9]{0,12}$/.test(v)&&Number(v)<=1e12))){
+      setStatus('Token limits must be positive whole numbers up to one trillion or blank.');return;
+    }
     if(paidEnabled && (!explicitConsent || !allowed.length ||
       ![dailyLimit,monthlyLimit].every(value=>/^\d+(?:\.\d{1,4})?$/.test(value)&&Number(value)>0))){
       setStatus('Choose paid providers, enter positive USD limits and confirm consent.');
@@ -180,6 +189,8 @@ export default function ProviderPreferences({ actorId,workspaceId }: ProviderPre
         paid_enabled: paidEnabled,
         explicit_consent: explicitConsent,
         allow_fallback_to_paid: false,
+        daily_token_limit:dailyTokens?Number(dailyTokens):null,
+        monthly_token_limit:monthlyTokens?Number(monthlyTokens):null,
         daily_spend_limit_usd: Number(dailyLimit) || 0,
         monthly_spend_limit_usd: Number(monthlyLimit) || 0,
         allowed_providers: paidEnabled
@@ -282,6 +293,11 @@ export default function ProviderPreferences({ actorId,workspaceId }: ProviderPre
         <label>
           <input type="checkbox" disabled={!paidEnabled} checked={explicitConsent} onChange={(e) => setExplicitConsent(e.target.checked)} /> Explicit Consent
         </label>
+        <label>Daily paid tokens<input inputMode="numeric" value={dailyTokens} placeholder="Optional"
+          onChange={e=>{setDailyTokens(e.target.value);setExplicitConsent(false);}}/></label>
+        <label>Monthly paid tokens<input inputMode="numeric" value={monthlyTokens} placeholder="Optional"
+          onChange={e=>{setMonthlyTokens(e.target.value);setExplicitConsent(false);}}/></label>
+        <p>Limits reset on UTC boundaries. Each paid request holds the full model token ceiling until reported. Leave blank to remove your personal token cap.</p>
         <input aria-label="Daily USD limit" value={dailyLimit} onChange={(e) => {setDailyLimit(e.target.value);setExplicitConsent(false);}} placeholder="Daily USD" />
         <input aria-label="Monthly USD limit" value={monthlyLimit} onChange={(e) => {setMonthlyLimit(e.target.value);setExplicitConsent(false);}} placeholder="Monthly USD" />
         <button type="button" disabled={!policyReady} onClick={() => void change(savePolicy)}>Save Policy</button>
@@ -333,6 +349,7 @@ export default function ProviderPreferences({ actorId,workspaceId }: ProviderPre
           <p>{r.settlement_status} · ${r.estimated_cost_usd}
             {r.settlement_status==='reserved' ? ' held' : ' · '+r.input_tokens+' in / '+r.output_tokens+' out'}
             {r.reservation_usd!=null && r.settlement_status!=='reserved' && ' · originally reserved $'+r.reservation_usd}</p>
+          {r.reservation_tokens!=null && <p>Original token reservation · {r.reservation_tokens.toLocaleString()}</p>}
           <p>Workspace {r.workspace_id===workspaceId?'· Current':r.workspace_id??'unavailable'}</p>
           {r.request_id&&<p>Request <code>{r.request_id}</code></p>}
           <p>Receipt <code>{r.id}</code></p>

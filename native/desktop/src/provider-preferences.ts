@@ -26,16 +26,22 @@ export function personalProviders(panel: HTMLElement, call: (payload: Row) => Pr
     paid.checked = policy.paid_enabled;
     const daily = input('Daily limit in USD', 'number', policy.daily_spend_limit_usd ?? '0');
     const monthly = input('Monthly limit in USD', 'number', policy.monthly_spend_limit_usd ?? '0');
+    line('Optional paid token limits · UTC. Requests reserve full model token ceilings. Blank removes a personal cap.');
+    const dailyTokens=input('Daily paid tokens','text',String(policy.daily_token_limit??''));
+    const monthlyTokens=input('Monthly paid tokens','text',String(policy.monthly_token_limit??''));
     const allowed=paidProviders.map(name=>{
       const field=input('Authorize '+name,'checkbox');
       field.checked=policy.allowed_providers?.includes(name)===true;
       return {name,field};
     });
     const consent = input('I authorize paid requests within these limits', 'checkbox');
-    for(const control of [daily,monthly,paid,...allowed.map(p=>p.field)]){
+    for(const control of [daily,monthly,dailyTokens,monthlyTokens,paid,...allowed.map(p=>p.field)]){
       control.oninput=()=>{consent.checked=false;};
     }
     button(panel, 'Save policy', async () => {
+      if(![dailyTokens.value,monthlyTokens.value].every(v=>!v||(/^[1-9][0-9]{0,12}$/.test(v)&&Number(v)<=1e12))){
+        line('Enter whole token limits from 1 to one trillion or leave blank.');return;
+      }
       const selected=allowed.filter(p=>p.field.checked).map(p=>p.name);
       if (paid.checked && (!consent.checked||!selected.length||!(+daily.value>0)||!(+monthly.value>0))) {
         line('Select providers and positive limits, then confirm consent.');
@@ -43,6 +49,8 @@ export function personalProviders(panel: HTMLElement, call: (payload: Row) => Pr
       }
       await call({action:'save', expected_updated_at:policy.updated_at??null, default_mode:policy.default_mode, paid_enabled:paid.checked,
         explicit_consent:consent.checked, allow_fallback_to_paid:false,
+        daily_token_limit:dailyTokens.value?Number(dailyTokens.value):null,
+        monthly_token_limit:monthlyTokens.value?Number(monthlyTokens.value):null,
         daily_spend_limit_usd:Number(daily.value), monthly_spend_limit_usd:Number(monthly.value),
         allowed_providers:['local_llama_cpp','gemini_free',...(paid.checked ? selected : [])]});
       await refresh();
@@ -138,6 +146,7 @@ export function personalProviders(panel: HTMLElement, call: (payload: Row) => Pr
       const lines=receipts.map((r:Row) => [
         r.created_at,r.provider_key,r.model_id,r.settlement_status,'$'+r.estimated_cost_usd,
         r.settlement_status==='reserved'?'Held':r.input_tokens+' in / '+r.output_tokens+' out',
+        r.reservation_tokens?'Original token reservation '+r.reservation_tokens:'',
         'Workspace '+(r.workspace_id??'unavailable'),'Receipt '+r.id,r.request_id?'Request '+r.request_id:''
       ].filter(Boolean).join(' · '));
       const show=()=>{list.textContent=lines.filter((value:string)=>value.toLowerCase()

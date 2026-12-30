@@ -18,6 +18,7 @@ struct PersonalProviders: Sendable {
         let provider_key, model_id, settlement_status: String
         let created_at:String
         let workspace_id, request_id:UUID?
+        let reservation_tokens:Int?
         let input_tokens,output_tokens:Int
         let estimated_cost_usd: Double
     }
@@ -28,6 +29,7 @@ struct PersonalProviders: Sendable {
         let paid_enabled: Bool
         let allowed_providers: [String]?
         let updated_at: String?
+        let daily_token_limit,monthly_token_limit:Int?
         let daily_spend_limit_usd, monthly_spend_limit_usd: Double?
     }
     struct Models: Decodable { let models: [Model] }
@@ -49,6 +51,13 @@ struct ProviderPolicyView: View {
     @State private var allowed = Set<String>()
     @State private var paid = false
     @State private var consent = false
+    @State private var dailyTokens=""
+    @State private var monthlyTokens=""
+    private var validCaps:Bool {
+        [dailyTokens,monthlyTokens].allSatisfy { value in
+            value.isEmpty || (1...1_000_000_000_000).contains(Int(value) ?? 0)
+        }
+    }
     @State private var daily = "0"
     @State private var monthly = "0"
     @State private var provider = "openai"
@@ -126,6 +135,8 @@ struct ProviderPolicyView: View {
                 report = value
                 paid = value.settings.paid_enabled
                 allowed = Set(value.settings.allowed_providers ?? []).intersection(choices)
+                dailyTokens=value.settings.daily_token_limit.map { String($0) } ?? ""
+                monthlyTokens=value.settings.monthly_token_limit.map { String($0) } ?? ""
                 daily = String(value.settings.daily_spend_limit_usd ?? 0)
                 monthly = String(value.settings.monthly_spend_limit_usd ?? 0)
                 consent = false
@@ -150,14 +161,19 @@ struct ProviderPolicyView: View {
                 }
                 TextField("Daily USD limit", text: $daily)
                 TextField("Monthly USD limit", text: $monthly)
+                Text("Paid tokens · UTC. Each request holds the full model ceiling. Blank removes the personal cap.")
+                TextField("Daily token cap",text:$dailyTokens).onChange(of:dailyTokens){ _,_ in consent=false }
+                TextField("Monthly token cap",text:$monthlyTokens).onChange(of:monthlyTokens){ _,_ in consent=false }
+                if !validCaps { Text("Use whole numbers from 1 to one trillion or leave blank.") }
                 Button("Save policy") {
                     run {
                         try await api.saveProviderPolicy(defaultMode: report?.settings.default_mode ?? "free_local",
                             paidEnabled: paid, explicitConsent: consent,
                             allowed: Array(allowed).sorted(), revision: report?.settings.updated_at,
-                            dailyLimitUsd: Double(daily) ?? 0, monthlyLimitUsd: Double(monthly) ?? 0)
+                            dailyLimitUsd: Double(daily) ?? 0, monthlyLimitUsd: Double(monthly) ?? 0,
+                            dailyTokens:Int(dailyTokens),monthlyTokens:Int(monthlyTokens))
                     }
-                }.disabled(report == nil || (paid && (!consent || allowed.isEmpty ||
+                }.disabled(report == nil || !validCaps || (paid && (!consent || allowed.isEmpty ||
                     (Double(daily) ?? 0) <= 0 || (Double(monthly) ?? 0) <= 0)))
                 .onChange(of:paid) { _,_ in consent = false }
                 .onChange(of:daily) { _,_ in consent = false }
@@ -220,6 +236,7 @@ struct ProviderPolicyView: View {
                         Text(item.workspace_id == workspace ? "Current workspace" : (item.workspace_id?.uuidString ?? "Workspace unavailable"))
                         if item.settlement_status=="reserved" {Text("Held against budget")}
                         else {Text("\(item.input_tokens) in / \(item.output_tokens) out")}
+                        if let reserved=item.reservation_tokens { Text("Original token reservation · "+String(reserved)) }
                         Text("Receipt "+item.id.uuidString).textSelection(.enabled)
                         if let request=item.request_id {Text("Request "+request.uuidString).textSelection(.enabled)}
                     }

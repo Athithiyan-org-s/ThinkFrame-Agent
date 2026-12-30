@@ -103,6 +103,10 @@ def install_provider_forms(app, invoke, access, ui, action, hidden, read_form, r
             f'<label>{period.title()} USD<input type="number" min="0" step="0.0001" required '
             f'name="{period}" value="{e(policy.get(period + "_spend_limit_usd", 0))}"></label>'
             for period in ("daily", "monthly"))
+        limits+="<p>Optional paid token limits · UTC. Each request reserves the full model token ceiling until reported. Blank removes the personal cap.</p>"
+        for period in ("daily","monthly"):
+            name=period+"_token_limit"
+            limits+=f'<label>{period.title()} tokens<input name="{name}" type="number" min="1" max="1000000000000" value="{e(policy.get(name) or "")}"></label>'
         choices = "".join('<label><input type="checkbox" name="allow_'+provider+'" value="yes"'+
                           (' checked' if provider in policy.get("allowed_providers",[]) else '')+
                           '> '+provider+'</label>' for provider in PAID)
@@ -156,6 +160,8 @@ def install_provider_forms(app, invoke, access, ui, action, hidden, read_form, r
             content += "<p>"+e(location)+" · Receipt "+e(item["id"])+"</p>"
             if item.get("request_id"):
                 content += "<p>Request "+e(item["request_id"])+"</p>"
+            if item.get("reservation_tokens") is not None:
+                content+="<p>Original token reservation · "+e(item["reservation_tokens"])+"</p>"
             if item["settlement_status"] != "reserved":
                 content += "<p>"+e(item["input_tokens"])+" in / "+e(item["output_tokens"])+" out</p>"
             content += "</details>"
@@ -181,13 +187,20 @@ def install_provider_forms(app, invoke, access, ui, action, hidden, read_form, r
             await invoke(session, "DELETE", core + "byok/" + uid(fields["id"]))
         elif operation == "policy":
             selected = [key for key in PAID if fields.pop("allow_"+key,None)=="yes"]
+            caps={}
+            for name in ("daily_token_limit","monthly_token_limit"):
+                if name in fields:
+                    value=fields.pop(name)
+                    if value and not (value.isascii() and value.isdigit() and len(value)<=13 and 1<=int(value)<=10**12):
+                        invalid()
+                    caps[name]=int(value) if value else None
             exact(fields, "authorization", "daily", "monthly","revision")
             paid = choice(fields["authorization"], ["off", "consent"]) == "consent"
             if paid and not selected:
                 raise HTTPException(400,"Select at least one paid provider")
             current = (await invoke(session, "GET", core + "policy"))["policy"]
             await invoke(session, "PUT", core + "policy", {
-                "expected_updated_at":fields["revision"] or None,
+                **caps,"expected_updated_at":fields["revision"] or None,
                 "default_mode": current["default_mode"], "paid_enabled": paid, "explicit_consent": paid,
                 "daily_spend_limit_usd": fields["daily"], "monthly_spend_limit_usd": fields["monthly"],
                 "allowed_providers": ["local_llama_cpp", "gemini_free"] + (selected if paid else [])})

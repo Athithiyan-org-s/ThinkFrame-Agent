@@ -1845,7 +1845,9 @@ class NativeApi(context: Context) {
                 false, policy.optString("daily_spend_limit_usd", "0"), policy.optString("monthly_spend_limit_usd", "0"),
                 allowed,policy.opt("updated_at") as? String,
                 policy.optJSONObject("compatible_destination")?.getString("origin"),
-                policy.optJSONObject("compatible_destination")?.getString("revision")),
+                policy.optJSONObject("compatible_destination")?.getString("revision"),
+                if(policy.isNull("daily_token_limit")) "" else policy.getString("daily_token_limit"),
+                if(policy.isNull("monthly_token_limit")) "" else policy.getString("monthly_token_limit")),
             rows("byok", "credentials"), page.receipts, rows("models", "models"),page.next)
     }
 
@@ -1883,7 +1885,7 @@ class NativeApi(context: Context) {
         dailyLimitUsd: Double,
         monthlyLimitUsd: Double,
         allowed:Set<String>,
-        revision:String?,
+        revision:String?,dailyTokens:Long?,monthlyTokens:Long?,
     ): String = providerCall { bearer ->
         val body = JSONObject().apply {
             put("expected_updated_at",revision?:JSONObject.NULL)
@@ -1893,6 +1895,8 @@ class NativeApi(context: Context) {
             put("allow_fallback_to_paid", false)
             put("daily_spend_limit_usd", dailyLimitUsd)
             put("monthly_spend_limit_usd", monthlyLimitUsd)
+            put("daily_token_limit",dailyTokens?:JSONObject.NULL)
+            put("monthly_token_limit",monthlyTokens?:JSONObject.NULL)
             val providers = mutableListOf("local_llama_cpp", "gemini_free")
             if (paidEnabled) providers.addAll(allowed)
             put("allowed_providers", JSONArray(providers))

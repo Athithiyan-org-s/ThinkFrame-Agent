@@ -669,6 +669,8 @@ class ProviderPolicyUpdateRequest(BaseModel):
     paid_enabled: StrictBool = False
     explicit_consent: StrictBool = False
     allow_fallback_to_paid: bool = False
+    daily_token_limit: int | None = Field(default=None,strict=True,ge=1,le=1000000000000)
+    monthly_token_limit: int | None = Field(default=None,strict=True,ge=1,le=1000000000000)
     daily_spend_limit_usd: Decimal = Field(default=Decimal(0), ge=0, le=100000, decimal_places=4)
     monthly_spend_limit_usd: Decimal = Field(default=Decimal(0), ge=0, lt=1000000, decimal_places=4)
     allowed_providers: list[str] = Field(default_factory=lambda: ["local_llama_cpp", "gemini_free"])
@@ -1915,9 +1917,9 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                     """
                     insert into private.provider_routing_policies
                       (scope_type, scope_id, default_mode, paid_enabled, explicit_consent_at, explicit_consent_by,
-                       allow_fallback_to_paid, daily_spend_limit_usd, monthly_spend_limit_usd, allowed_providers, updated_by)
+                       allow_fallback_to_paid, daily_spend_limit_usd, monthly_spend_limit_usd, allowed_providers, updated_by,daily_token_limit,monthly_token_limit)
                     values ($9, $10, $1, $2, case when $2 and $3 then now() else null end,
-                            case when $2 and $3 then $4::uuid else null::uuid end, $5, $6, $7, $8, $4::uuid)
+                            case when $2 and $3 then $4::uuid else null::uuid end, $5, $6, $7, $8, $4::uuid,$11,$12)
                     on conflict (scope_type, scope_id)
                     do update set
                       default_mode = excluded.default_mode,
@@ -1927,6 +1929,8 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                       allow_fallback_to_paid = excluded.allow_fallback_to_paid,
                       daily_spend_limit_usd = excluded.daily_spend_limit_usd,
                       monthly_spend_limit_usd = excluded.monthly_spend_limit_usd,
+                      daily_token_limit=case when $13::boolean then excluded.daily_token_limit else private.provider_routing_policies.daily_token_limit end,
+                      monthly_token_limit=case when $14::boolean then excluded.monthly_token_limit else private.provider_routing_policies.monthly_token_limit end,
                       allowed_providers = excluded.allowed_providers,
                       updated_by = $4::uuid,
                       updated_at = now()
@@ -1940,6 +1944,8 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                     body.daily_spend_limit_usd,
                     body.monthly_spend_limit_usd,
                     body.allowed_providers, body.scope_type, target,
+                    body.daily_token_limit,body.monthly_token_limit,
+                    "daily_token_limit" in body.model_fields_set,"monthly_token_limit" in body.model_fields_set,
                 )
                 await conn.execute(
                     "insert into public.audit_events (actor_user_id, event_type, metadata) values ($1, 'admin.provider_policy_updated', $2::jsonb)",
@@ -1947,6 +1953,7 @@ def install_admin_routes(app: FastAPI, identity) -> None:
                     json.dumps({"default_mode": body.default_mode, "paid_enabled": body.paid_enabled,
                                 "scope_type": body.scope_type, "scope_id": target,
                                 "daily_usd":str(body.daily_spend_limit_usd),"monthly_usd":str(body.monthly_spend_limit_usd),
+                                "daily_tokens":row["daily_token_limit"],"monthly_tokens":row["monthly_token_limit"],
                                 "providers":body.allowed_providers}),
                 )
         finally:

@@ -43,6 +43,7 @@ data class UserProviderPolicyState(
     val revision:String? = null,
     val compatibleOrigin:String?=null,
     val destinationRevision:String?=null,
+    val dailyTokens:String="",val monthlyTokens:String="",
 )
 
 @Composable
@@ -97,8 +98,17 @@ fun ProviderPolicyPanel(
             label = { Text("Monthly Spend Limit (USD)") },
             modifier = Modifier.fillMaxWidth(),
         )
-        Button(enabled = !state.paidEnabled || (state.explicitConsent && state.allowed.isNotEmpty() &&
-            (state.dailyLimitUsd.toDoubleOrNull()?:0.0)>0 && (state.monthlyLimitUsd.toDoubleOrNull()?:0.0)>0), onClick = { onSavePolicy(state) }) {
+        Text("Paid tokens · UTC. Requests hold the full model ceiling. Blank removes your cap.")
+        OutlinedTextField(value=state.dailyTokens,label={Text("Daily token cap")},
+            onValueChange={state=state.copy(dailyTokens=it,explicitConsent=false)})
+        OutlinedTextField(value=state.monthlyTokens,label={Text("Monthly token cap")},
+            onValueChange={state=state.copy(monthlyTokens=it,explicitConsent=false)})
+        val capsValid=listOf(state.dailyTokens,state.monthlyTokens).all {
+            it.isEmpty() || (it.toLongOrNull() ?: 0L) in 1L..1_000_000_000_000L
+        }
+        if(!capsValid)Text("Use whole numbers from 1 to one trillion or leave blank.")
+        Button(enabled = capsValid && (!state.paidEnabled || (state.explicitConsent && state.allowed.isNotEmpty() &&
+            (state.dailyLimitUsd.toDoubleOrNull()?:0.0)>0 && (state.monthlyLimitUsd.toDoubleOrNull()?:0.0)>0)), onClick = { onSavePolicy(state) }) {
             Text("Save Provider Policy")
         }
 
@@ -217,7 +227,8 @@ fun PersonalProviderScreen(api: NativeApi, workspace: String, back: () -> Unit) 
                     update {
                         api.saveProviderPolicy(state.defaultMode, state.paidEnabled, state.explicitConsent,
                             if(state.paidEnabled)state.dailyLimitUsd.toDouble() else 0.0,
-                            if(state.paidEnabled)state.monthlyLimitUsd.toDouble() else 0.0,state.allowed,state.revision)
+                            if(state.paidEnabled)state.monthlyLimitUsd.toDouble() else 0.0,state.allowed,state.revision,
+                            state.dailyTokens.toLongOrNull(),state.monthlyTokens.toLongOrNull())
                     }
                 }, { provider, label, key, paid ->
                     update { api.savePersonalByok(provider, label, key, paid,value.policy.destinationRevision) }
@@ -256,6 +267,7 @@ fun PersonalProviderScreen(api: NativeApi, workspace: String, back: () -> Unit) 
                     else if(receipt.getString("workspace_id")==workspace)"Current workspace"
                     else receipt.getString("workspace_id")
                 Text(receipt.getString("created_at")+" · "+location)
+                if(!receipt.isNull("reservation_tokens"))Text("Original token reservation · "+receipt.getString("reservation_tokens"))
                 Text(if(receipt.getString("settlement_status")=="reserved")"Held against budget"
                     else receipt.getString("input_tokens")+" in / "+receipt.getString("output_tokens")+" out")
                 androidx.compose.foundation.text.selection.SelectionContainer {
