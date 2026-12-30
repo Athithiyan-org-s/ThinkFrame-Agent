@@ -26,6 +26,8 @@ import redis.asyncio as aioredis
 from fastapi import APIRouter, FastAPI, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, StrictBool
 
+from fastapi import Request
+from admin_downloads import Transfer, checked_identity, sources, stage
 from admin_ssrf import SSRFBlockedError, pinned_http_probe
 
 
@@ -595,6 +597,65 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         result.extend({**value, "missing": True, "published": True} for value in existing.values())
         return {"models": result}
 
+    @router.get("/local-models/sources")
+    async def approved_sources(actor: UUID = Depends(identity)):
+        await _require_admin(actor, "models.manage")
+        roots = _approved_model_dirs()
+        return {"sources":[{"source":s, "installed":s.destination(roots[0]).is_file()}
+                           for s in sources(roots)]}
+
+    @router.post("/local-models/transfer")
+    async def transfer_model(body: Transfer, request: Request, actor: UUID = Depends(identity)):
+        await _require_admin(actor, "models.manage")
+        roots = _approved_model_dirs()
+        source = body.source
+        if source not in sources(roots):
+            raise HTTPException(403, "Unapproved model source")
+        path = source.destination(roots[0])
+        model_id = hashlib.sha256(str(path).encode()).hexdigest()[:16]
+        conn = await _db_conn()
+        staged = None
+        try:
+            if not await conn.fetchval("select pg_try_advisory_lock(hashtext('thinkframe_hf_transfer'))"):
+                raise HTTPException(409, "Another model transfer is active")
+            await conn.execute("""
+                insert into public.audit_events(actor_user_id,event_type,metadata)
+                values ($1,'admin.model_transfer_requested',$2::jsonb)
+            """, actor, body.model_dump_json())
+            if body.action == "install":
+                if os.path.lexists(path):
+                    raise HTTPException(409, "Destination already exists")
+                staged = await stage(roots[0], source)
+            else:
+                prior = await asyncio.to_thread(checked_identity, path, source)
+            async with _LLAMA_LOCK, conn.transaction():
+                if await identity(request, request.headers.get("authorization")) != actor:
+                    raise HTTPException(403, "Administrative session changed")
+                await _require_admin(actor, "models.manage")
+                await conn.execute("select pg_advisory_xact_lock(hashtext($1))", model_id)
+                if roots != _approved_model_dirs() or source not in sources(roots):
+                    raise HTTPException(409, "Model directory or source changed")
+                if path.name == _LLAMA_SERVER_MODEL or await conn.fetchval(
+                        "select 1 from private.local_catalog_publications where model_id=$1", model_id):
+                    raise HTTPException(409, "Unload and unpublish the model first")
+                if staged:
+                    os.link(staged, path)
+                else:
+                    if path.is_symlink() or not os.path.samestat(path.stat(), prior) or path.stat().st_mtime_ns != prior.st_mtime_ns:
+                        raise HTTPException(409, "Model changed during removal")
+                    path.unlink()
+                await conn.execute("""
+                    insert into public.audit_events(actor_user_id,event_type,metadata)
+                    values ($1,'admin.model_transfer_completed',$2::jsonb)
+                """, actor, body.model_dump_json())
+            return {"action":body.action, "sha256":source.sha256}
+        except (OSError, ValueError, httpx.HTTPError, TimeoutError):
+            raise HTTPException(502, "Transfer unavailable or integrity check failed. Refresh inventory.") from None
+        finally:
+            await conn.close()
+            if staged:
+                staged.unlink(missing_ok=True)
+
     @router.put("/local-models/catalog")
     async def publish_model(body: PublicationRequest, actor: UUID = Depends(identity)):
         from hf_models import _model_registry, catalog_summary
@@ -610,7 +671,10 @@ def install_admin_routes(app: FastAPI, identity) -> None:
         conn = await _db_conn()
         try:
             async with conn.transaction():
+                await conn.execute("select pg_advisory_xact_lock(hashtext($1))", body.model_id)
                 if body.published:
+                    if not Path(model.path).exists():
+                        raise HTTPException(409, "Source missing. Refresh inventory.")
                     await conn.execute("""
                         insert into private.local_catalog_publications(model_id,summary,published_by)
                         values ($1,$2::jsonb,$3) on conflict (model_id) do update set

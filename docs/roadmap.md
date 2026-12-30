@@ -2015,3 +2015,5 @@ Phase 20 · In Progress — Scoped provider edits check current versions, indivi
 Phase 20 · In Progress — Prioritize new chat and productivity, move caller-owned training to personal requests, separate model discovery and comparison, and group permission-filtered Admin tools under ThinkFrame branding. Owner validation pending.
 
 Phase 20 · S2-05 · In Progress — Admin reviews immutable training requests under training.manage with audited cancellation and database dispatch enforcement across clients. Owner validation pending.
+
+Phase 20 · S2-05 · In Progress — Operator allowlisted GGUF installation and removal require global model permission, AAL2, immutable revision and digest with audit and separate publication. Owner validation pending.

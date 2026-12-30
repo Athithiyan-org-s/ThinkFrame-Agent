@@ -122,7 +122,16 @@ export interface CatalogEntry {
   adapter_type?: string;
 }
 
+export type ApprovedSource = {
+  repository:string; revision:string; filename:string; size_bytes:number; sha256:string;
+};
 export const adminApi = {
+  sources: (base:string,token:string) =>
+    request<{sources:Array<{source:ApprovedSource;installed:boolean}>}>(base,token,'/v1/admin/local-models/sources'),
+  transfer: (base:string,token:string,source:ApprovedSource,action:'install'|'delete') =>
+    request<{action:string;sha256:string}>(base,token,'/v1/admin/local-models/transfer',{
+      method:'POST',body:JSON.stringify({source,action}),
+    }),
   inventory: (base: string, token: string) =>
     request<{models: CatalogEntry[]}>(base, token, '/v1/admin/local-models/catalog', {method: 'POST'}),
   publish: (base: string, token: string, model: CatalogEntry, published: boolean) =>
