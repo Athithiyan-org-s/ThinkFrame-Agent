@@ -4,6 +4,8 @@ The fixed loopback runtime is the only upstream. No hosted provider selection,
 model-chosen tools, network fallback, or automatic generation retry.
 """
 import asyncio
+import hashlib
+import os
 import json
 from collections.abc import AsyncIterator
 from contextlib import aclosing
@@ -34,6 +36,7 @@ MAX_TEXT = 32768
 class StreamRequest(LocalChatRequest):
     model_config = ConfigDict(extra="forbid", frozen=True)
     request_id: UUID
+    route_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     adaptive: StrictBool = False
     image: str | None = Field(default=None, min_length=4, max_length=700000, repr=False)
     use_documents: StrictBool = False
@@ -240,6 +243,8 @@ async def objective_stream(runtime, body, reauthorize):
         route,profile=await runtime.planning_context(body)
     except (ValueError,OSError,KeyError,RecursionError):
         raise LocalUnavailable("LOCAL_MODEL_RESTRICTED") from None
+    if body.route_id and body.route_id!=route_id(route):
+        raise LocalUnavailable("LOCAL_ROUTE_CHANGED")
     if not body.adaptive or len(body.messages) != 1 or not needs_planning(body, "chat"):
         async with aclosing(generate(runtime,body,route,profile,reauthorize)) as stream:
             async for value in stream:
@@ -325,8 +330,62 @@ def frame(event, value):
             allow_nan=False,separators=(",",":"))+"\n\n").encode("ascii")
 
 
+def route_id(route):
+    return hashlib.sha256(route.model_dump_json().encode()).hexdigest()
+
+
+def vision_actor(actor):
+    return str(actor) in {a.strip() for a in os.getenv("THINKFRAME_MODEL_CATALOG_ACTORS","").split(",")}
+
+
 def install_local_stream(app, runtime, credentials, authenticated_user, client):
     images = asyncio.Semaphore(2)
+
+    @app.get("/v1/local/chat-capabilities", include_in_schema=False)
+    async def chat_capabilities(workspace_id: UUID, request: Request, authorization: Bearer):
+        from local_inference import require_vision_route
+        from semantic_embeddings import semantic_enabled
+        from fastapi.responses import JSONResponse
+        if list(request.query_params.multi_items())!=[("workspace_id",str(workspace_id))]:
+            raise HTTPException(400,"Invalid workspace")
+        origin,headers=credentials(authorization)
+        if not enabled() or not local_database(origin):
+            raise HTTPException(404,"Local stream unavailable")
+        try:
+            async with asyncio.timeout(9),client(origin) as upstream:
+                actor=await authenticated_user(upstream,headers)
+                await authorize_workspace(upstream,headers,workspace_id,actor)
+                await require_execution_entitlement(upstream,headers,workspace_id,actor,
+                                                    "local_inference",durable_required=True)
+                route=active_route(workspace_id)
+                profile=await runtime.listener_profile(route.alias)
+                if profile is None:
+                    raise LocalUnavailable("LOCAL_UNAVAILABLE")
+                await check_resident_capacity(route,profile)
+                vision=False
+                if vision_actor(actor):
+                    try:
+                        require_vision_route(route,route.alias)
+                        vision=True
+                    except (LocalUnavailable,OSError,ValueError,TypeError,KeyError,AttributeError):
+                        pass
+                knowledge=semantic_enabled()
+                if knowledge:
+                    try:
+                        await require_execution_entitlement(upstream,headers,workspace_id,actor,"knowledge")
+                    except HTTPException as exc:
+                        if exc.status_code!=403:
+                            raise
+                        knowledge=False
+                await authorize_workspace(upstream,headers,workspace_id,actor)
+                if route!=active_route(workspace_id):
+                    raise LocalUnavailable("LOCAL_ROUTE_CHANGED")
+                return JSONResponse({"workspace_id":str(workspace_id),"actor_id":str(actor),
+                    "route_id":route_id(route),"vision":vision,"knowledge":knowledge,
+                    "max_output":getattr(route,"max_output",512)},headers={"Cache-Control":"no-store"})
+        except (LocalUnavailable,TimeoutError,httpx.HTTPError,ValueError,OSError,TypeError,KeyError,AttributeError):
+            raise HTTPException(503,"Local capabilities unavailable") from None
+
     @app.post("/v1/local/chat-stream", include_in_schema=False)
     async def local_chat_stream(request: Request, authorization: Bearer):
         if not enabled():
@@ -373,8 +432,7 @@ def install_local_stream(app, runtime, credentials, authenticated_user, client):
                 actor=await authenticated_user(upstream,headers)
                 await authorize(upstream,actor)
                 if body.image:
-                    import os
-                    if str(actor) not in {a.strip() for a in os.getenv("THINKFRAME_MODEL_CATALOG_ACTORS","").split(",")}:
+                    if not vision_actor(actor):
                         raise HTTPException(403,"Vision access required")
                     async with images:
                         image = await asyncio.to_thread(normalize_image, body.image)
@@ -393,7 +451,7 @@ def install_local_stream(app, runtime, credentials, authenticated_user, client):
                     evidence = {}
                     if selected:
                         from local_api import ContextChatRequest, retrieve_context
-                        context = ContextChatRequest.model_validate(body.model_dump(exclude={"adaptive", "request_id", "image"}))
+                        context = ContextChatRequest.model_validate(body.model_dump(exclude={"route_id","adaptive", "request_id", "image"}))
                         enriched, documents, saved = await retrieve_context(upstream, headers, context, actor)
                         refs.extend(documents)
                         memories.extend(saved)

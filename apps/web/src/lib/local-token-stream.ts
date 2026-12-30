@@ -18,6 +18,7 @@ const complete = z.object({
 export async function streamLocalChat(
   input: {
     actor_id:string;
+    route_id?:string;
     workspace_id: string;
     request_id: string;
     prompt: string;

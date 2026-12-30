@@ -7,6 +7,7 @@ import { localMode } from '@/server/ai/python-local';
 
 const input = z
   .object({
+    route_id:z.string().regex(/^[a-f0-9]{64}$/).optional(),
     actor_id:z.string().uuid(),
     workspace_id: z.string().uuid(),
     request_id: z.string().uuid(),
@@ -83,6 +84,7 @@ export async function POST(request: Request) {
           'Accept-Encoding': 'identity',
         },
         body: JSON.stringify({
+          route_id: command.route_id,
           adaptive: !command.image,
           image: command.image,
           use_documents: command.use_documents,

@@ -1,3 +1,4 @@
+import { getActiveWorkspaceId } from '@/server/workspaces/active-workspace';
 import { z } from 'zod';
 import { createSupabaseServerClient } from '@/server/supabase/server';
 import { privateCoreOrigin } from '@/server/python-core';
@@ -16,6 +17,7 @@ export async function GET(request: Request) {
   const query = new URL(request.url).searchParams;
   const parsed = z.string().uuid().safeParse(query.get('workspace_id'));
   const keys = [...query.keys()];
+  const chat = request.headers.get('X-ThinkFrame-View')==='chat';
   const fresh = query.get('fresh');
   if (
     !parsed.success ||
@@ -31,6 +33,8 @@ export async function GET(request: Request) {
       error,
     } = await supabase.auth.getUser();
     if (error || !user?.email_confirmed_at) return fail(401);
+    if(chat && (fresh!==null || request.headers.get('X-ThinkFrame-Actor')!==user.id ||
+       parsed.data!==await getActiveWorkspaceId())) return fail(403);
     const {
       data: { session },
       error: sessionError,
@@ -38,7 +42,7 @@ export async function GET(request: Request) {
     if (sessionError || !session || session.user.id !== user.id)
       return fail(401);
     const url = new URL(
-      '/v1/local/status',
+      chat ? '/v1/local/chat-capabilities' : '/v1/local/status',
       privateCoreOrigin(process.env.PYTHON_CORE_URL ?? ''),
     );
     url.searchParams.set('workspace_id', parsed.data);
@@ -52,6 +56,16 @@ export async function GET(request: Request) {
     if (!response.ok) {
       await response.body?.cancel();
       return fail(response.status === 403 ? 403 : 503);
+    }
+    if(chat){
+      const row=z.object({
+        actor_id:z.literal(user.id),workspace_id:z.literal(parsed.data),
+        route_id:z.string().regex(/^[a-f0-9]{64}$/),max_output:z.number().int().min(1).max(512),
+        vision:z.boolean(),knowledge:z.boolean(),
+      }).strict().parse(JSON.parse(await boundedText(response,1024)));
+      return Response.json({...row,vision:row.vision && process.env.THINKFRAME_LOCAL_VISION==='true',
+        knowledge:row.knowledge && Boolean(localMode()?.semantic)},
+        {headers:{'Cache-Control':'no-store'}});
     }
     const row = localStatus.parse(
       JSON.parse(await boundedText(response, 4096)),

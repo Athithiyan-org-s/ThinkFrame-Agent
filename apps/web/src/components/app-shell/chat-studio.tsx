@@ -14,7 +14,7 @@ import AnswerArtifact from './answer-artifact';
 import workspaceStyles from '@/app/app/[module]/workspace.module.css';
 import styles from './chat-studio.module.css';
 
-import {discoverModels, withLocal, key, type Model} from '@/lib/chat-models';
+import {discoverModels, key, type Model} from '@/lib/chat-models';
 type Reply = {model: string; answer: string; state: 'waiting'|'complete'|'partial'|'interrupted'|'imported'; usage?: string;requestId?:string;receipt?:string;references?:References;local?:DirectResult['result']};
 type Turn = {prompt: string; replies: Reply[]; privateContext?:boolean; excluded?:boolean; preferred: number};
 type Thread = {title: string; turns: Turn[]};
@@ -41,7 +41,7 @@ function compose(prompt:string,explain:boolean){
   return (instructions.trim()+(explain?'\nExplain your conclusion with a concise rationale, evidence and assumptions.':'')+evidence).trim();
 }
 
-export default function ChatStudio({workspace,actor,stream,vision,compare,semantic=false}: {
+export default function ChatStudio({workspace,actor,stream,vision:visionEnabled,compare,semantic=false}: {
   workspace:string;actor:string;stream:boolean;semantic?:boolean;vision:boolean;compare:boolean;
 }) {
   const [threads,setThreads] = useState<Thread[]>([blank()]);
@@ -60,7 +60,10 @@ export default function ChatStudio({workspace,actor,stream,vision,compare,semant
   const [documents,setDocuments]=useState(false);
   const [memories,setMemories]=useState(false);
   const [collection,setCollection]=useState('');
-  const canRetrieve=semantic && !compare && models.some(m=>key(m)===selection && m.provider_key==='local');
+  const activeLocal=models.find(m=>key(m)===selection && m.provider_key==='local');
+  const canRetrieve=semantic && !compare && Boolean(activeLocal?.knowledge);
+  const vision=visionEnabled && !compare && Boolean(activeLocal?.vision);
+  const refreshing=useRef<string[]|null>(null);
   function resetRetrieval(){
     setDocuments(false);setMemories(false);setCollection('');
   }
@@ -114,16 +117,20 @@ export default function ChatStudio({workspace,actor,stream,vision,compare,semant
     const abort = new AbortController();
     setLoading(true);
     setNotice('');
-    void discoverModels(abort.signal,{actor,workspace}).catch(() => {
-        if(!abort.signal.aborted) setNotice('Model discovery failed. Refresh models to retry.');
-        return [] as Model[];
-      }).then(values => {
+    void discoverModels(abort.signal,{actor,workspace},stream).then(({models:available,warning}) => {
         if (abort.signal.aborted) return;
-        const available = withLocal(stream,values);
         setModels(available);
+        setNotice(warning);
         const params = new URLSearchParams(window.location.hash.slice(1));
         const requested = refresh===0 ? params.getAll('model') : [];
-        if(requested.length){
+        const saved=refreshing.current;
+        refreshing.current=null;
+        if(saved){
+          const keep=saved.map(id=>available.some(m=>key(m)===id)?id:'');
+          setSelection(keep[0]);
+          setSecond(keep[1]);
+          if(saved.some((id,i)=>id!==keep[i]))setNotice('A selected model is no longer available. Choose again.');
+        }else if(requested.length){
           window.history.replaceState(window.history.state,'',window.location.pathname+window.location.search);
           const valid=requested.length===(compare?2:1)&&new Set(requested).size===requested.length&&
             requested.every(id=>available.some(m=>key(m)===id));
@@ -232,7 +239,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare,semant
     if (!prompt || chosen.length !== requested.length || (compare && selection===second)) {
       setNotice('Enter a message and select '+(compare?'two different models.':'a model.'));return;
     }
-    if (image && (retry!==undefined || chosen.some(m=>m.provider_key!=='local'))) {
+    if (image && (!vision || retry!==undefined || chosen.some(m=>m.provider_key!=='local'))) {
       setNotice('Use the local vision route alone for images.');return;
     }
     const privateContext=documents||memories;
@@ -279,7 +286,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare,semant
             for(let pos=0;pos<bytes.length;pos+=8192) raw+=String.fromCharCode(...bytes.subarray(pos,pos+8192));
             encoded=btoa(raw);
           }
-          const result=await streamLocalChat({actor_id:actor,workspace_id:workspace,request_id,prompt:message,history:prior,max_output:512,image:encoded,
+          const result=await streamLocalChat({actor_id:actor,workspace_id:workspace,request_id,prompt:message,history:prior,route_id:model.model_id,max_output:model.max_output_tokens??512,image:encoded,
               use_documents:documents,use_memories:memories,collection:documents&&collection.trim()?collection.trim():undefined},
             abort.signal,answer=>patch(i,{answer}));
           const partial=result.result.finish_reason==='length'||('steps' in result.result&&Boolean(result.result.incomplete_tasks?.length));
@@ -381,7 +388,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare,semant
     <header><strong>{compare?'Compare models':'Chat'}</strong>
       {picker(selection,setSelection,'Select model')}{compare && picker(second,setSecond,'Second model')}
       <button disabled={busy} onClick={openPlanner}>{planner?'Resume objective':'Plan objective'}</button>
-      <button disabled={busy||loading} onClick={()=>{resetRetrieval();setRefresh(refresh+1)}}>Refresh models</button>
+      <button disabled={busy||loading} onClick={()=>{refreshing.current=[selection,second];resetRetrieval();setRefresh(refresh+1)}}>Refresh models</button>
       <button disabled={busy} onClick={()=>{setHistory(!history);setPassphrase('');}} aria-expanded={history}>History</button>
       <button disabled={busy} onClick={()=>start()}>＋ New chat</button>
     </header>
@@ -413,7 +420,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare,semant
       {current.turns.map((turn,i)=><article key={i}>
         <div className={styles.question}>{turn.prompt}</div>
         <div className={styles.responses}>{turn.replies.map((r,j)=><section key={j}>
-          <strong>{r.model}</strong>
+          <strong>{/^local\/[a-f0-9]{64}$/.test(r.model)?'ThinkFrame Local · '+r.model.slice(6,14):r.model}</strong>
           <div className={styles.answer}>{r.answer || (r.state==='waiting'?'Generating…':'')}</div>
           {r.local?<LocalActivity result={r.local}/>:<small>{r.usage || r.state}</small>}
           {r.state==='partial' && <p>Incomplete response · Excluded from follow-up messages.</p>}

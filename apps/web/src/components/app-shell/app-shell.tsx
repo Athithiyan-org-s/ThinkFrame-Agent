@@ -171,7 +171,7 @@ function CommandPalette({
   const filtered = useMemo(
     () =>
       commands.map(command=>command.href && capabilities[command.href]
-        ? {...command,detail:command.detail.replace('Available',capabilities[command.href])}
+        ? {...command,detail:command.detail.split(' · ')[0]+' · '+capabilities[command.href]}
         : command).filter((command) =>
         (command.label + ' ' + command.detail)
           .toLowerCase()

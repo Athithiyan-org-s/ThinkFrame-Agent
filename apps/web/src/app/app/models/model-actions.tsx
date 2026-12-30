@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import {useEffect,useState} from 'react';
-import {discoverModels,key,withLocal,type Model} from '@/lib/chat-models';
+import {discoverModels,key,type Model} from '@/lib/chat-models';
 
 export default function ModelActions({stream,actor,workspace}:{stream:boolean;actor:string;workspace:string}) {
   const [models,setModels]=useState<Model[]>([]);
@@ -11,17 +11,16 @@ export default function ModelActions({stream,actor,workspace}:{stream:boolean;ac
   const [status,setStatus]=useState('Discovering chat models…');
   useEffect(()=>{
     const controller=new AbortController();
-    setChosen([]);
     setModels([]);
     setStatus('Discovering chat models…');
-    discoverModels(controller.signal,{actor,workspace}).then(values=>{
+    discoverModels(controller.signal,{actor,workspace},stream).then(({models:options,warning})=>{
       if(controller.signal.aborted)return;
-      const options=withLocal(stream,values);
+      setChosen(previous=>previous.filter(id=>options.some(model=>key(model)===id)));
       setModels(options);
-      setStatus(options.length?'Choose one model for chat or two for comparison.':'No chat models returned. Review your personal provider settings.');
+      setStatus([warning,options.length?'Choose one model for chat or two for comparison.':'No chat models returned. Review your personal provider settings.'].filter(Boolean).join(' '));
     }).catch(()=>{
       if(controller.signal.aborted)return;
-      setModels(withLocal(stream,[]));
+      setChosen([]);
       setStatus('Provider discovery unavailable. Refresh to retry.');
     });
     return ()=>controller.abort();
@@ -37,11 +36,11 @@ export default function ModelActions({stream,actor,workspace}:{stream:boolean;ac
       return <label key={id} style={{display:'block',overflowWrap:'anywhere'}}>
         <input type="checkbox" checked={checked} disabled={!checked&&chosen.length>=2}
           onChange={()=>setChosen(previous=>checked?previous.filter(v=>v!==id):[...previous,id])}/>
-        {' '}{model.display_name||id} · {model.maximum_cost_usd===undefined?'Local':'Paid · up to $'+model.maximum_cost_usd+' per request · confirmation required'}
+        {' '}{model.display_name||id}{model.vision?' · Vision':''}{model.knowledge?' · Private context':''} · {model.maximum_cost_usd===undefined?'Local':'Paid · up to $'+model.maximum_cost_usd+' per request · confirmation required'}
       </label>;
     })}
     <nav className="dashboard-actions" aria-label="Model actions">
-      {chosen.length>0&&<Link className="button-primary" href={'/app/'+(chosen.length===2?'compare':'chat')+'#'+params.toString()}>
+      {models.length>0&&chosen.length>0&&<Link className="button-primary" href={'/app/'+(chosen.length===2?'compare':'chat')+'#'+params.toString()}>
         {chosen.length===2?'Compare selected models':'Chat with selected model'}
       </Link>}
       <button className="button-secondary" onClick={()=>setRevision(v=>v+1)}>Refresh models</button>
