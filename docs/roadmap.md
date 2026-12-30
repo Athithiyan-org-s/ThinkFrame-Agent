@@ -2039,3 +2039,5 @@ Phase 20 · AAI-07 · In Progress — Read active durable jobs and schedules wit
 Phase 20 · S2-05 · In Progress — Reject inactive administrator identities and ineligible assignees. Require independent queue read access and fresh review after a grant interruption. Owner validation pending.
 
 Phase 20 · AAI-06 · In Progress — Enforce policy during direct execution, owner grants and agent capability evaluation. Direct local chat respects workspace membership and registered compute requirements. Owner validation pending.
+
+Phase 20 · AAI-08 · In Progress — Chat and Compare preview the actual selected exchanges, omit excluded or unconfirmed output, and send structured local history within the stream contract. Owner validation pending.

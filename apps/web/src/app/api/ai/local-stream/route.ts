@@ -12,6 +12,10 @@ const input = z
     use_documents: z.boolean().optional(),
     use_memories: z.boolean().optional(),
     collection: z.string().trim().min(1).max(80).optional(),
+    history: z.array(z.object({
+      prompt: z.string().min(1).max(8000),
+      answer: z.string().min(1).max(8000),
+    }).strict()).max(7).optional(),
     prompt: z.string().min(1).max(8000),
     max_output: z.number().int().min(1).max(512),
   })
@@ -19,7 +23,9 @@ const input = z
   .refine(
     (row) =>
       row.prompt.trim().length > 0 &&
-      new TextEncoder().encode(row.prompt).length <= 8000,
+      (!row.image || !row.history?.length) &&
+      new TextEncoder().encode(row.prompt).length + (row.history??[]).reduce((sum,item)=>
+        sum+new TextEncoder().encode(item.prompt+item.answer).length,0) <= 8000,
   );
 
 function failure(status: number) {
@@ -79,7 +85,9 @@ export async function POST(request: Request) {
           collection: command.collection,
           workspace_id: command.workspace_id,
           request_id: command.request_id,
-          messages: [{ role: 'user', content: command.prompt }],
+          messages: [...(command.history??[]).flatMap(item=>[
+            {role:'user',content:item.prompt},{role:'assistant',content:item.answer},
+          ]),{role:'user',content:command.prompt}],
           max_output_tokens: command.max_output,
         }),
         signal: AbortSignal.any([request.signal, AbortSignal.timeout(85000)]),

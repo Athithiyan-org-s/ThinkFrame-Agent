@@ -17,6 +17,23 @@ type Thread = {title: string; turns: Turn[]};
 const blank = (): Thread => ({title:'New conversation',turns:[]});
 const size = (text: string) => new TextEncoder().encode(text).length;
 
+function contextFor(turns:Turn[],message:string,vision:boolean){
+  let bytes=size(message);
+  const entries:Array<{prompt:string;answer:string;index:number}>=[];
+  for(let i=turns.length-1;i>=0&&!vision&&entries.length<7;i--){
+    const turn=turns[i],reply=turn.replies[turn.preferred];
+    if(turn.excluded||reply.state!=='complete'||!reply.answer.trim())continue;
+    const length=size(turn.prompt)+size(reply.answer);
+    if(bytes+length>8000)break;
+    entries.unshift({prompt:turn.prompt,answer:reply.answer,index:i});
+    bytes+=length;
+  }
+  return {bytes,entries};
+}
+function compose(prompt:string,explain:boolean){
+  return prompt.trim()+(explain?'\nExplain your conclusion with a concise rationale, evidence and assumptions.':'');
+}
+
 export default function ChatStudio({workspace,actor,stream,vision,compare}: {
   workspace:string;actor:string;stream:boolean;vision:boolean;compare:boolean;
 }) {
@@ -135,6 +152,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
 
   async function send(retry?:number) {
     if (controller.current || busy) return;
+    if(retry!==undefined&&draft.trim()&&!window.confirm('Discard the unsent draft and regenerate as a new chat?'))return;
     const prompt = (retry === undefined ? draft : current.turns[retry].prompt).trim();
     const requested = (compare?[selection,second]:[selection]).map(id => models.find(m=>key(m)===id));
     const chosen = requested.filter((m):m is Model => Boolean(m));
@@ -145,16 +163,14 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
       setNotice('Use the local vision route alone for images.');return;
     }
     const previous = current.turns.slice(0,retry ?? current.turns.length);
-    const context = previous.flatMap(t => {
-      const reply = t.replies[t.preferred];
-      return reply.state==='complete' ? [{role:'user',content:t.prompt},{role:'assistant',content:reply.answer}] : [];
-    });
-    const message = prompt+(explain?'\nExplain your conclusion with a concise rationale, evidence and assumptions.':'');
-    const messages = [...context,{role:'user',content:message}];
-    const input = context.length ? messages.map(m=>m.role+'\n'+m.content).join('\n\n') : message;
-    if (size(input)>8000) { setNotice('The conversation exceeds 8,000 bytes. Start a new chat or shorten the message.');return; }
+    const message=compose(prompt,explain);
+    const {entries,bytes}=contextFor(previous,message,Boolean(image));
+    if(bytes>8000){setNotice('Shorten your message or remove the rationale request to stay within 8,000 bytes.');return;}
+    const prior=entries.map(({prompt,answer})=>({prompt,answer}));
+    const messages=[...prior.flatMap(t=>[{role:'user',content:t.prompt},{role:'assistant',content:t.answer}]),
+      {role:'user',content:message}];
     const paid = chosen.filter(m=>m.maximum_cost_usd!==undefined);
-    if (paid.length && !window.confirm('Send this message, included text attachments and '+context.length/2+
+    if (paid.length && !window.confirm('Send this message, included text attachments and '+entries.length+
       ' prior exchanges to '+paid.map(m=>key(m)+' (up to $'+m.maximum_cost_usd+')').join(', ')+
       ' using your personal credentials?')) return;
     const abort = new AbortController();
@@ -182,7 +198,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
             for(let pos=0;pos<bytes.length;pos+=8192) raw+=String.fromCharCode(...bytes.subarray(pos,pos+8192));
             encoded=btoa(raw);
           }
-          const result=await streamLocalChat({workspace_id:workspace,request_id,prompt:input,max_output:512,image:encoded},
+          const result=await streamLocalChat({workspace_id:workspace,request_id,prompt:message,history:prior,max_output:512,image:encoded},
             abort.signal,answer=>patch(i,{answer}));
           patch(i,{answer:result.result.text,state:'complete',usage:result.result.completion_tokens+' output tokens · Local'});
         } else {
@@ -239,6 +255,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
     finally {setPassphrase('');setBusy(false);}
   }
 
+  const preview=contextFor(current.turns,compose(draft,explain),Boolean(image));
   function picker(id:string,change:(id:string)=>void,label:string) {
     return <select aria-label={label} disabled={busy||loading} value={id} onChange={e=>change(e.target.value)}>
       <option value="">{loading?'Loading models…':label}</option>
@@ -297,6 +314,10 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
             onClick={()=>update({...current,turns:current.turns.map((t,k)=>k===i?{...t,preferred:j}:t)})}>
             {turn.preferred===j?'Selected for context':'Use for context'}</button>}
         </section>)}</div>
+        {turn.replies[turn.preferred].state==='complete' && <button disabled={busy} aria-pressed={!!turn.excluded}
+          onClick={()=>update({...current,turns:current.turns.map((t,k)=>k===i?{...t,excluded:!t.excluded}:t)})}>
+          {turn.excluded?'Allow in context':'Exclude from context'}
+        </button>}
         <button disabled={busy} onClick={()=>branch(i)}>Edit as new chat</button>
         <button disabled={busy||!selection} onClick={()=>void send(i)}>Regenerate text</button>
       </article>)}
@@ -304,6 +325,15 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
     <footer>
       {!loading && models.length<(compare?2:1) && <p role="status">{compare?'Two active models are required.':'No local model is currently serving chat.'} <Link href="/app/ai-settings">Provider settings</Link> · <Link href="/app/models">Model catalog</Link></p>}
       {notice && <p role="status">{notice}</p>}
+      {current.turns.length>0&&<details className={styles.context}>
+        <summary>Next message · {preview.entries.length} prior exchanges · {preview.bytes.toLocaleString()} / 8,000 bytes</summary>
+        <p>{image?'Image questions use only the new message.':'Includes up to seven recent complete exchanges that fit. Imported and interrupted replies stay out. Exclude individual turns above.'}</p>
+        {preview.entries.map(entry=><details key={entry.index}>
+          <summary>Turn {entry.index+1} · {entry.prompt.slice(0,80)}</summary>
+          <div className={styles.question}>{entry.prompt}</div>
+          <div className={styles.answer}>{entry.answer}</div>
+        </details>)}
+      </details>}
       <textarea ref={composer} value={draft} maxLength={8000} rows={3} disabled={busy}
         placeholder="Message ThinkFrame" aria-label="Message" onChange={e=>setDraft(e.target.value)}
         onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send();}}}/>
@@ -312,7 +342,7 @@ export default function ChatStudio({workspace,actor,stream,vision,compare}: {
           onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void attach(f);}}/></label>
         {image && <button onClick={()=>setImage(undefined)}>Remove {image.name}</button>}
         <label><input type="checkbox" checked={explain} onChange={e=>setExplain(e.target.checked)}/> Explain reasoning</label>
-        <span>{size(draft)} bytes</span>
+        <span>{size(compose(draft,explain))} message bytes</span>
         {busy?<button disabled={!controller.current} onClick={()=>controller.current?.abort()}>Stop</button>:
           <button className={styles.send} disabled={!draft.trim()||!selection||(compare&&(!second||selection===second))} onClick={()=>void send()}>{compare?'Compare':'Send ↑'}</button>}
       </div>

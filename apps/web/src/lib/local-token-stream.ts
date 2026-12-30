@@ -20,6 +20,7 @@ export async function streamLocalChat(
     workspace_id: string;
     request_id: string;
     prompt: string;
+    history?: Array<{prompt:string;answer:string}>;
     max_output: number;
     image?: string;
     use_documents?: boolean;
