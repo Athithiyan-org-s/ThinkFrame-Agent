@@ -19,10 +19,12 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import asyncpg
 import redis.asyncio as aioredis
+from worker_secret import worker_secret
 from fastapi import APIRouter, FastAPI, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, StrictBool
 
@@ -80,13 +82,27 @@ def _llama_executable(name: str) -> Path | None:
 
 
 def _db_dsn() -> str:
-    dsn = os.getenv("ADMIN_DATABASE_URL") or os.getenv("DATABASE_URL")
+    try:
+        dsn = worker_secret("ADMIN_DATABASE_URL")
+        if os.getenv("THINKFRAME_LOCAL_ADMIN_ONLY")=="true":
+            target = urlsplit(dsn)
+            if (target.scheme not in ("postgres","postgresql") or target.hostname!="127.0.0.1"
+                    or target.port!=54322 or target.query or target.fragment
+                    or not target.username or not target.password):
+                raise ValueError
+        else:
+            dsn = dsn or os.getenv("DATABASE_URL")
+    except ValueError:
+        raise HTTPException(503,"Control database configuration unavailable") from None
     if not dsn:
         raise HTTPException(503, "Control database not configured")
     return dsn
 
 
 def _redis_url() -> str:
+    if os.getenv("THINKFRAME_REDIS_ENABLED")=="true":
+        from redis_coordination import SOCKET
+        return "unix://"+SOCKET
     return os.getenv("REDIS_URL") or "redis://127.0.0.1:56379/0"
 
 

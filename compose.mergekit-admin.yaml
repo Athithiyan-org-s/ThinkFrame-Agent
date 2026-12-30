@@ -1,6 +1,12 @@
 # Overlay compose.mergekit.yaml to require Admin dispatch of the pinned queue.
 # Use a private directory shared only by Core and this worker (uid 65532).
 services:
+  core:
+    environment:
+      THINKFRAME_MERGE_CONTROL: /control
+      THINKFRAME_MERGE_SHA256: ${THINKFRAME_MERGE_SHA256:?}
+    volumes:
+      - ${THINKFRAME_MERGE_CONTROL:?}:/control:rw
   merge-model:
     environment:
       THINKFRAME_MERGE_CONTROL: /control

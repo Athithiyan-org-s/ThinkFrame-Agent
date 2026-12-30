@@ -16,10 +16,10 @@ export const apiBase = origin(import.meta.env.VITE_CORE_API_URL || 'http://127.0
 const authBase = origin(import.meta.env.VITE_SUPABASE_URL || '');
 const publicKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || import.meta.env.VITE_SUPABASE_ANON_KEY;
 const preview = import.meta.env.DEV && window.location.origin === 'http://127.0.0.1:5173'
-  && authBase === 'http://127.0.0.1:54321' && apiBase === 'http://127.0.0.1:8099';
+  && authBase === 'http://127.0.0.1:54321' && ['http://127.0.0.1:8099','http://127.0.0.1:8000'].includes(apiBase);
 // Supabase also uses storageKey for BroadcastChannel. Keep authentication
 // events scoped to the tab even when another preview is open on this origin.
-const envelope = 'thinkframe.admin.local.v1';
+const envelope = apiBase === 'http://127.0.0.1:8000' ? 'thinkframe.admin.compose.v1' : 'thinkframe.admin.local.v1';
 function tabKey() {
   const name = envelope + '.tab';
   const id = sessionStorage.getItem(name) || crypto.randomUUID();

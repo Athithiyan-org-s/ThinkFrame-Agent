@@ -234,3 +234,7 @@
 !provider_execution.py
 !provider_budget.py
 !web_providers.py
+!admin_downloads.py
+!admin_merge.py
+!chat_copies.py
+!public_web_assets/chat-copy.js
